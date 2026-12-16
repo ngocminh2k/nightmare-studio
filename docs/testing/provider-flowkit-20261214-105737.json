@@ -1,0 +1,13 @@
+{
+  "provider_id": "flowkit",
+  "kind": "http_json",
+  "capabilities": [
+    "video",
+    "image"
+  ],
+  "endpoint": "http://127.0.0.1:8100",
+  "ok": false,
+  "size_bytes": 0,
+  "error": "ProviderInvalidInput: HTTP 404 từ http://127.0.0.1:8100: {\"detail\":\"Not Found\"}",
+  "elapsed_ms": 42.8
+}

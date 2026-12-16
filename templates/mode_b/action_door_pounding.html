@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{composition_id}} — Nightmare Studio Mode B (Action Door Pounding v1)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 1920px;
+      height: 1080px;
+      overflow: hidden;
+      background: #030306;
+    }
+
+    #root {
+      position: relative;
+      width: 1920px;
+      height: 1080px;
+      overflow: hidden;
+      background: #030306;
+    }
+
+    #camera {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      transform-origin: 50% 50%;
+      animation: cameraPoundShake {{duration_seconds}}s linear forwards;
+    }
+
+    .clip {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    /* z-index 0: Darkened stairway wall backdrop */
+    .layer-background {
+      z-index: 0;
+      animation: bgWallCreep {{duration_seconds}}s linear forwards;
+    }
+
+    .layer-background img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      filter: brightness(0.32) contrast(1.24) blur(3px);
+    }
+
+    /* z-index 10: Locked oak basement door shuddering under frantic blows */
+    .layer-character {
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      animation: doorSlamRattle {{duration_seconds}}s linear forwards;
+    }
+
+    .door-frame {
+      position: relative;
+      height: 98%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .door-frame img {
+      display: block;
+      height: 100%;
+      width: auto;
+      object-fit: contain;
+      filter: drop-shadow(0 28px 60px rgba(0, 0, 0, 0.98)) contrast(1.15) brightness(0.86);
+    }
+
+    /* Drawn metallic chain lock rattling across the door */
+    .chain-lock {
+      position: absolute;
+      top: 47%;
+      left: 50%;
+      width: 280px;
+      height: 22px;
+      margin-left: -40px;
+      background: repeating-linear-gradient(
+        90deg,
+        #5e646d 0px, #9ea7b2 7px, #2b2f36 14px, #7b8490 22px
+      );
+      border-radius: 12px;
+      border: 2px solid #16181c;
+      box-shadow: 0 10px 22px rgba(0, 0, 0, 0.92);
+      transform-origin: 10% 50%;
+      animation: chainJump {{duration_seconds}}s linear forwards;
+    }
+
+    /* z-index 20: Impact shockwaves, falling plaster dust, frantic flashlight beam */
+    .layer-foreground {
+      z-index: 20;
+      pointer-events: none;
+      animation: fgDustShake {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    .impact-ring {
+      position: absolute;
+      left: 50%;
+      top: 48%;
+      width: 220px;
+      height: 220px;
+      margin-left: -110px;
+      margin-top: -110px;
+      border-radius: 50%;
+      border: 6px solid rgba(255, 232, 198, 0.72);
+      box-shadow: 0 0 40px rgba(255, 224, 180, 0.45);
+      opacity: 0;
+      animation: shockwaveBurst {{duration_seconds}}s linear forwards;
+    }
+
+    .panic-beam {
+      position: absolute;
+      width: 3200px;
+      height: 1800px;
+      left: -640px;
+      top: -360px;
+      background: radial-gradient(
+        circle 430px at 50% 48%,
+        rgba(240, 246, 255, 0.14) 0%,
+        rgba(12, 14, 20, 0.62) 58%,
+        rgba(2, 2, 5, 0.96) 86%
+      );
+      animation: beamPanicJerk {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    /* z-index 30: Impact flashes & vignette */
+    .layer-fx {
+      z-index: 30;
+      pointer-events: none;
+    }
+
+    .pound-flash {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(circle at 50% 50%, rgba(255, 225, 190, 0.42), transparent 65%);
+      opacity: 0;
+      animation: flashBeats {{duration_seconds}}s linear forwards;
+    }
+
+    .fx-panel-frame {
+      position: absolute;
+      inset: 18px;
+      border: 5px solid rgba(8, 8, 12, 0.98);
+      box-shadow:
+        inset 0 0 0 2px rgba(215, 200, 175, 0.12),
+        0 0 0 24px rgba(3, 3, 5, 0.99);
+    }
+
+    @keyframes bgWallCreep {
+      0%   { transform: scale(1.06) translate3d(-8px, 0px, 0px); }
+      100% { transform: scale(1.12) translate3d(8px, -6px, 0px); }
+    }
+
+    @keyframes fgDustShake {
+      0%   { transform: translate3d(0px, 0px, 0px); }
+      50%  { transform: translate3d(-8px, 6px, 0px); }
+      100% { transform: translate3d(6px, -6px, 0px); }
+    }
+
+    @keyframes cameraPoundShake {
+      0%   { transform: scale(1.03) translate3d(0px, 0px, 0px); }
+      18%  { transform: scale(1.05) translate3d(0px, 0px, 0px); }
+      20%  { transform: scale(1.11) translate3d(-24px, 14px, 0px) rotate(-1.6deg); }
+      23%  { transform: scale(1.08) translate3d(18px, -10px, 0px) rotate(1.1deg); }
+      27%  { transform: scale(1.06) translate3d(0px, 0px, 0px) rotate(0deg); }
+      42%  { transform: scale(1.07) translate3d(0px, 0px, 0px); }
+      44%  { transform: scale(1.14) translate3d(26px, -16px, 0px) rotate(1.9deg); }
+      47%  { transform: scale(1.09) translate3d(-20px, 12px, 0px) rotate(-1.2deg); }
+      51%  { transform: scale(1.08) translate3d(0px, 0px, 0px) rotate(0deg); }
+      64%  { transform: scale(1.09) translate3d(0px, 0px, 0px); }
+      66%  { transform: scale(1.16) translate3d(-28px, -14px, 0px) rotate(-2.1deg); }
+      69%  { transform: scale(1.11) translate3d(16px, 10px, 0px) rotate(1.0deg); }
+      74%  { transform: scale(1.10) translate3d(0px, 0px, 0px) rotate(0deg); }
+      100% { transform: scale(1.14) translate3d(0px, -6px, 0px); }
+    }
+
+    @keyframes doorSlamRattle {
+      0%   { transform: scale(1.00) translate3d(0px, 0px, 0px); }
+      19%  { transform: scale(1.00) translate3d(0px, 0px, 0px); }
+      20%  { transform: scale(1.04) translate3d(-12px, 6px, 0px) rotate(-0.9deg); }
+      24%  { transform: scale(1.00) translate3d(6px, -4px, 0px) rotate(0.4deg); }
+      43%  { transform: scale(1.00) translate3d(0px, 0px, 0px); }
+      44%  { transform: scale(1.05) translate3d(14px, -8px, 0px) rotate(1.1deg); }
+      48%  { transform: scale(1.00) translate3d(-8px, 4px, 0px) rotate(-0.5deg); }
+      65%  { transform: scale(1.00) translate3d(0px, 0px, 0px); }
+      66%  { transform: scale(1.06) translate3d(-16px, 8px, 0px) rotate(-1.3deg); }
+      71%  { transform: scale(1.00) translate3d(0px, 0px, 0px) rotate(0deg); }
+      100% { transform: scale(1.02) translate3d(0px, 0px, 0px); }
+    }
+
+    @keyframes chainJump {
+      0%, 19%, 28%, 43%, 52%, 65%, 74%, 100% { transform: rotate(2deg) translateY(0px); }
+      20.5% { transform: rotate(-16deg) translateY(-14px); }
+      24%   { transform: rotate(9deg) translateY(6px); }
+      44.5% { transform: rotate(-20deg) translateY(-18px); }
+      48%   { transform: rotate(10deg) translateY(7px); }
+      66.5% { transform: rotate(-24deg) translateY(-22px); }
+      70%   { transform: rotate(11deg) translateY(6px); }
+    }
+
+    @keyframes shockwaveBurst {
+      0%, 19%   { transform: scale(0.4); opacity: 0; }
+      20%       { transform: scale(0.7); opacity: 0.9; }
+      28%       { transform: scale(2.8); opacity: 0; }
+      43%       { transform: scale(0.4); opacity: 0; }
+      44%       { transform: scale(0.7); opacity: 0.95; }
+      52%       { transform: scale(3.1); opacity: 0; }
+      65%       { transform: scale(0.4); opacity: 0; }
+      66%       { transform: scale(0.8); opacity: 1.0; }
+      75%       { transform: scale(3.4); opacity: 0; }
+      100%      { transform: scale(3.4); opacity: 0; }
+    }
+
+    @keyframes beamPanicJerk {
+      0%   { transform: translate3d(-90px, 40px, 0px); }
+      20%  { transform: translate3d(40px, -30px, 0px); }
+      44%  { transform: translate3d(-60px, -10px, 0px); }
+      66%  { transform: translate3d(55px, 25px, 0px); }
+      82%  { transform: translate3d(0px, -15px, 0px); }
+      100% { transform: translate3d(0px, -15px, 0px); }
+    }
+
+    @keyframes flashBeats {
+      0%, 19%, 25%, 43%, 49%, 65%, 71%, 100% { opacity: 0; }
+      20.5% { opacity: 0.80; }
+      44.5% { opacity: 0.90; }
+      66.5% { opacity: 1.00; }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"
+       data-composition-id="{{composition_id}}"
+       data-width="1920"
+       data-height="1080"
+       data-camera="door_pounding">
+    <div id="camera">
+      <div id="bg"
+           class="clip layer-background"
+           data-layer="background"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 0;">
+        <img src="{{assets.background}}" alt="" width="1920" height="1080">
+      </div>
+
+      <div id="door"
+           class="clip layer-character"
+           data-layer="character"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 10;">
+        <div class="door-frame">
+          <img src="{{assets.character}}" alt="">
+          <div class="chain-lock"></div>
+        </div>
+      </div>
+
+      <div id="foreground"
+           class="clip layer-foreground"
+           data-layer="foreground"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 20;">
+        <div class="impact-ring"></div>
+        <div class="panic-beam"></div>
+      </div>
+
+      <div id="fx"
+           class="clip layer-fx"
+           data-layer="fx"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 30;">
+        <div class="pound-flash"></div>
+        <div class="fx-panel-frame"></div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

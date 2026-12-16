@@ -1,0 +1,61 @@
+version: 1
+benchmark_channels:
+- handle: '@mrnightmare'
+  focus: photorealistic night-cam dread, left-text minimal sans-serif, 20-35m anthologies
+- handle: '@LetsReadPodcast'
+  focus: gritty VHS/flash photography, integrated horror typography, 45-70m & sleep
+    compilations
+- handle: Lighthouse Horror
+  focus: 17-20m single first-person r/nosleep narrations
+- handle: The Dark Somnium
+  focus: atmospheric creepypasta with rich sound design & dark BGM
+thumbnail_rules:
+  required_layout: text_left_subject_right
+  allowed_aesthetics:
+  - photorealistic_dread
+  - analog_found_footage
+  - night_cctv_realism
+  forbidden_aesthetics:
+  - cartoon_screamer
+  - comic_poster
+  - generic_impact_font
+  - cluttered_collage
+  max_words: 4
+  max_bytes: 2000000
+  required_width: 1280
+  required_height: 720
+title_rules:
+  min_chars: 22
+  max_chars: 78
+  forbidden_substrings:
+  - CLICK HERE
+  - YOU WON'T BELIEVE
+  - SUBSCRIBE NOW
+  max_pipe_separators: 1
+packaging_rules:
+  require_chapters_start_zero: true
+  min_tags: 8
+  max_tags_total_chars: 500
+  require_benchmark_audit: true
+  require_backup_thumbnail_for_ab: true
+checkpoint_schedule_hours:
+- 12
+- 24
+- 48
+daily_publish_schedule:
+  enabled: true
+  cadence: 1_episode_per_day
+  publish_hour_vn: 17
+  publish_minute_vn: 0
+  timezone: Asia/Ho_Chi_Minh
+  publish_utc_hour: 10
+  production_cron_local: 0 9 * * *
+  auto_queue_next_free_slot: true
+diagnostic_thresholds:
+  min_impressions_for_ctr_verdict: 200
+  min_ctr_pct: 4.0
+  healthy_ctr_pct: 6.0
+  min_views_for_retention_verdict: 50
+  min_avg_view_pct: 35.0
+  healthy_avg_view_pct: 45.0
+  min_12h_impressions_distribution: 100

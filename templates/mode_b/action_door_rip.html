@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{composition_id}} — Nightmare Studio Mode B (Action Beat: Door Rip)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 1920px;
+      height: 1080px;
+      overflow: hidden;
+      background: #050508;
+    }
+
+    #root {
+      position: relative;
+      width: 1920px;
+      height: 1080px;
+      overflow: hidden;
+      background: #050508;
+    }
+
+    /* Camera rig with slow creep + violent shake on punch (19%) and door rip (48%) */
+    #camera {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      transform-origin: 50% 48%;
+      animation: cameraActionShake {{duration_seconds}}s linear forwards;
+    }
+
+    .clip {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    /* z-index 0: Dark hallway background revealed behind the doorway */
+    .layer-background {
+      z-index: 0;
+      animation: bgCreep {{duration_seconds}}s linear forwards;
+    }
+
+    .layer-background img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      filter: contrast(1.1) brightness(0.84);
+    }
+
+    /* z-index 4: Dark apparition silhouette looming in the corridor once the door is ripped away */
+    .layer-reveal {
+      z-index: 4;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      pointer-events: none;
+      animation: entityReveal {{duration_seconds}}s ease-out forwards;
+    }
+
+    .layer-reveal img {
+      height: 86%;
+      width: auto;
+      object-fit: contain;
+      filter: drop-shadow(0 0 40px rgba(0, 0, 0, 0.95)) brightness(0.88) contrast(1.15);
+    }
+
+    /* z-index 6: Inked Victorian wood-molding wall frame surrounding the doorway */
+    .layer-doorframe {
+      z-index: 6;
+      pointer-events: none;
+    }
+
+    .wall-left, .wall-right, .wall-top {
+      position: absolute;
+      background-color: #12151a;
+      background-image:
+        repeating-linear-gradient(
+          90deg,
+          rgba(255, 255, 255, 0.02) 0px,
+          rgba(255, 255, 255, 0.02) 2px,
+          transparent 2px,
+          transparent 44px
+        ),
+        linear-gradient(180deg, #1b1f26 0%, #101318 58%, #1d1610 58.5%, #0d0a08 100%);
+      box-shadow: inset 0 0 85px rgba(0, 0, 0, 0.96);
+    }
+    .wall-left  {
+      left: -60px; top: -40px; bottom: -40px; width: 690px;
+      border-right: 26px solid #1e150e;
+      box-shadow: inset -12px 0 0 #090604, inset -20px 0 0 #38271a, inset 0 0 90px rgba(0, 0, 0, 0.94);
+    }
+    .wall-right {
+      right: -60px; top: -40px; bottom: -40px; width: 690px;
+      border-left: 26px solid #1e150e;
+      box-shadow: inset 12px 0 0 #090604, inset 20px 0 0 #38271a, inset 0 0 90px rgba(0, 0, 0, 0.94);
+    }
+    .wall-top   {
+      left: 600px; right: 600px; top: -40px; height: 112px;
+      border-bottom: 24px solid #1e150e;
+      box-shadow: inset 0 -10px 0 #090604, inset 0 -16px 0 #38271a, 0 18px 40px rgba(0,0,0,0.9);
+    }
+
+    /* z-index 8: The heavy oak door panel that shudders, cracks open, then flies off its hinges */
+    .layer-door {
+      z-index: 8;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      animation: doorRipSequence {{duration_seconds}}s linear forwards;
+      transform-origin: 36% 24%;
+    }
+
+    .door-assembly {
+      position: relative;
+      height: 980px;
+      width: 654px;
+      margin-top: 56px;
+    }
+
+    .door-assembly img.door-img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      filter: drop-shadow(0 18px 36px rgba(0, 0, 0, 0.95)) contrast(1.06);
+    }
+
+    /* Jagged splintered hole SVG punched through the oak door at t = 19% */
+    .door-hole-svg {
+      position: absolute;
+      left: 110px;
+      top: 230px;
+      width: 440px;
+      height: 440px;
+      opacity: 0;
+      animation: holeBurst {{duration_seconds}}s steps(1, end) forwards;
+    }
+
+    /* z-index 10: REQUIRED 'character' layer — the pale monstrous hand bursting through & ripping the door */
+    .layer-character {
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      animation: handPunchAndRip {{duration_seconds}}s linear forwards;
+      transform-origin: 50% 52%;
+    }
+
+    .layer-character img {
+      width: 840px;
+      height: 840px;
+      margin-top: 80px;
+      object-fit: contain;
+      filter: drop-shadow(0 20px 38px rgba(0, 0, 0, 0.96)) contrast(1.08);
+      -webkit-mask-image: linear-gradient(315deg, transparent 6%, black 22%);
+      mask-image: linear-gradient(315deg, transparent 6%, black 22%);
+    }
+
+    /* z-index 20: Flying oak wood splinters & dust burst (38 physics-baked DOM shards) */
+    .layer-foreground {
+      z-index: 20;
+      pointer-events: none;
+    }
+
+    .dust-cloud {
+      position: absolute;
+      left: 50%;
+      top: 48%;
+      width: 900px;
+      height: 900px;
+      margin-left: -450px;
+      margin-top: -450px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(168, 146, 118, 0.48) 0%, rgba(92, 82, 72, 0.25) 40%, transparent 72%);
+      opacity: 0;
+      animation: dustExplosion {{duration_seconds}}s ease-out forwards;
+    }
+
+    .dust-cloud-2 {
+      position: absolute;
+      left: 55%;
+      top: 50%;
+      width: 1200px;
+      height: 1200px;
+      margin-left: -600px;
+      margin-top: -600px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(185, 162, 130, 0.42) 0%, rgba(75, 68, 60, 0.20) 45%, transparent 74%);
+      opacity: 0;
+      animation: dustExplosion2 {{duration_seconds}}s ease-out forwards;
+    }
+
+    .shard {
+      position: absolute;
+      left: 960px;
+      top: 520px;
+      opacity: 0;
+      background: linear-gradient(135deg, #6b4c30 0%, #3d2817 48%, #1c120a 100%);
+      border: 2.5px solid #090604;
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.85), inset 1px 1px 0 rgba(215, 175, 125, 0.35);
+      will-change: transform, opacity;
+    }
+
+    /* z-index 30: Impact flash, horror vignette, comic panel border */
+    .layer-fx {
+      z-index: 30;
+      pointer-events: none;
+    }
+
+    .impact-flash {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(circle at 50% 48%, rgba(255, 240, 210, 0.85) 0%, rgba(210, 225, 245, 0.35) 55%, rgba(0, 0, 0, 0) 100%);
+      opacity: 0;
+      animation: impactFlash {{duration_seconds}}s linear forwards;
+    }
+
+    .fx-vignette {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(
+        ellipse at 50% 48%,
+        rgba(0, 0, 0, 0) 38%,
+        rgba(4, 5, 8, 0.58) 76%,
+        rgba(2, 2, 4, 0.94) 100%
+      );
+    }
+
+    .fx-panel-frame {
+      position: absolute;
+      inset: 18px;
+      border: 5px solid rgba(6, 6, 10, 0.96);
+      box-shadow:
+        inset 0 0 0 2px rgba(215, 200, 175, 0.16),
+        0 0 0 24px rgba(3, 3, 5, 0.98);
+    }
+
+    /* ── Choreographed Timeline Keyframes ──────────────────────────────────── */
+
+    @keyframes cameraActionShake {
+      0%   { transform: scale(1.00) translate3d(0px, 0px, 0px) rotate(0deg); }
+      10%  { transform: scale(1.03) translate3d(0px, -2px, 0px) rotate(0deg); }
+      12%  { transform: scale(1.04) translate3d(-8px, 4px, 0px) rotate(-0.4deg); }
+      14%  { transform: scale(1.04) translate3d(5px, -3px, 0px) rotate(0.3deg); }
+      18%  { transform: scale(1.05) translate3d(0px, -4px, 0px) rotate(0deg); }
+      /* IMPACT 1: Hand punches straight through oak door */
+      19.5% { transform: scale(1.13) translate3d(-28px, 18px, 0px) rotate(-2.2deg); }
+      21%   { transform: scale(1.11) translate3d(24px, -16px, 0px) rotate(1.9deg); }
+      22.5% { transform: scale(1.10) translate3d(-14px, 10px, 0px) rotate(-1.1deg); }
+      24.5% { transform: scale(1.09) translate3d(8px, -6px, 0px) rotate(0.5deg); }
+      28%   { transform: scale(1.09) translate3d(0px, -4px, 0px) rotate(0deg); }
+      46%   { transform: scale(1.11) translate3d(-4px, -5px, 0px) rotate(-0.3deg); }
+      /* IMPACT 2: Hand rips the oak door clean off its hinges */
+      48%   { transform: scale(1.16) translate3d(34px, -20px, 0px) rotate(2.6deg); }
+      50%   { transform: scale(1.14) translate3d(-30px, 22px, 0px) rotate(-2.3deg); }
+      52.5% { transform: scale(1.12) translate3d(18px, -12px, 0px) rotate(1.4deg); }
+      56%   { transform: scale(1.09) translate3d(-9px, 6px, 0px) rotate(-0.6deg); }
+      62%   { transform: scale(1.07) translate3d(0px, 0px, 0px) rotate(0deg); }
+      /* Aftermath slow dread push-in into dark hallway */
+      100%  { transform: scale(1.15) translate3d(0px, -14px, 0px) rotate(0deg); }
+    }
+
+    @keyframes bgCreep {
+      0%   { transform: scale(1.06) translate3d(0px, 0px, 0px); }
+      100% { transform: scale(1.14) translate3d(0px, -10px, 0px); }
+    }
+
+    @keyframes entityReveal {
+      0%   { opacity: 0; transform: scale(0.86) translate3d(0px, 35px, 0px); }
+      47%  { opacity: 0; transform: scale(0.86) translate3d(0px, 35px, 0px); }
+      54%  { opacity: 0.92; transform: scale(0.95) translate3d(0px, 14px, 0px); }
+      100% { opacity: 0.96; transform: scale(1.06) translate3d(0px, -8px, 0px); }
+    }
+
+    @keyframes doorRipSequence {
+      0%   { transform: translate3d(0px, 0px, 0px) rotate(0deg) scale(1.0); opacity: 1; }
+      9%   { transform: translate3d(0px, 0px, 0px) rotate(0deg) scale(1.0); }
+      10.5% { transform: translate3d(-9px, 3px, 0px) rotate(-0.6deg) scale(1.015); }
+      12%  { transform: translate3d(6px, -2px, 0px) rotate(0.4deg) scale(1.0); }
+      15%  { transform: translate3d(-11px, 4px, 0px) rotate(-0.8deg) scale(1.02); }
+      18%  { transform: translate3d(0px, 0px, 0px) rotate(0deg) scale(1.0); }
+      /* Punch shudder */
+      19.5% { transform: translate3d(14px, -6px, 0px) rotate(1.4deg) scale(1.04); }
+      22%  { transform: translate3d(-10px, 5px, 0px) rotate(-1.2deg) scale(1.02); }
+      28%  { transform: translate3d(4px, 2px, 0px) rotate(-1.8deg) scale(1.02); }
+      /* Strain before rip */
+      38%  { transform: translate3d(18px, 6px, 0px) rotate(-4.5deg) scale(1.03); }
+      46%  { transform: translate3d(28px, 10px, 0px) rotate(-6.5deg) scale(1.04); }
+      /* RIPPED OFF ITS HINGES! */
+      52%  { transform: translate3d(380px, 45px, 0px) rotate(14deg) scale(1.12); opacity: 1; }
+      62%  { transform: translate3d(1180px, 210px, 0px) rotate(38deg) scale(1.26); opacity: 0.92; }
+      70%  { transform: translate3d(1680px, 380px, 0px) rotate(56deg) scale(1.32); opacity: 0; }
+      100% { transform: translate3d(1680px, 380px, 0px) rotate(56deg) scale(1.32); opacity: 0; }
+    }
+
+    @keyframes holeBurst {
+      0%   { opacity: 0; }
+      19%  { opacity: 1; }
+      100% { opacity: 1; }
+    }
+
+    @keyframes handPunchAndRip {
+      0%   { opacity: 0; transform: translate3d(0px, 30px, 0px) scale(0.16) rotate(-18deg); }
+      18.5% { opacity: 0; transform: translate3d(0px, 30px, 0px) scale(0.16) rotate(-18deg); }
+      /* PUNCH THROUGH! Rapid burst + brief hit-stop */
+      19.3% { opacity: 1; transform: translate3d(-12px, -10px, 0px) scale(1.08) rotate(-4deg); }
+      21.5% { opacity: 1; transform: translate3d(-16px, -14px, 0px) scale(1.12) rotate(-2deg); }
+      26%   { opacity: 1; transform: translate3d(-6px, -4px, 0px) scale(1.00) rotate(-6deg); }
+      /* Gripping the broken wood edge & straining to yank */
+      34%   { opacity: 1; transform: translate3d(18px, 8px, 0px) scale(0.96) rotate(8deg); }
+      42%   { opacity: 1; transform: translate3d(32px, 14px, 0px) scale(0.98) rotate(12deg); }
+      46%   { opacity: 1; transform: translate3d(42px, 18px, 0px) scale(1.02) rotate(15deg); }
+      /* YANK DOOR OFF! Hand swings violently right with the torn door */
+      52%   { opacity: 1; transform: translate3d(430px, 65px, 0px) scale(1.18) rotate(28deg); }
+      62%   { opacity: 0.9; transform: translate3d(1150px, 180px, 0px) scale(1.28) rotate(44deg); }
+      69%   { opacity: 0; transform: translate3d(1550px, 260px, 0px) scale(1.32) rotate(52deg); }
+      100%  { opacity: 0; transform: translate3d(1550px, 260px, 0px) scale(1.32) rotate(52deg); }
+    }
+
+    @keyframes impactFlash {
+      0%    { opacity: 0; }
+      18.8% { opacity: 0; }
+      19.4% { opacity: 0.82; }
+      21.5% { opacity: 0; }
+      47.5% { opacity: 0; }
+      48.3% { opacity: 0.72; }
+      51.0% { opacity: 0; }
+      100%  { opacity: 0; }
+    }
+
+    @keyframes dustExplosion {
+      0%   { opacity: 0; transform: scale(0.25); }
+      18.8% { opacity: 0; transform: scale(0.25); }
+      20.5% { opacity: 0.92; transform: scale(0.85); }
+      38%  { opacity: 0.35; transform: scale(1.55); }
+      52%  { opacity: 0; transform: scale(1.9); }
+      100% { opacity: 0; transform: scale(1.9); }
+    }
+
+    @keyframes dustExplosion2 {
+      0%   { opacity: 0; transform: scale(0.3); }
+      47.5% { opacity: 0; transform: scale(0.3); }
+      50%  { opacity: 0.88; transform: scale(0.95); }
+      72%  { opacity: 0.28; transform: scale(1.75); }
+      95%  { opacity: 0; transform: scale(2.1); }
+      100% { opacity: 0; transform: scale(2.1); }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"
+       data-composition-id="{{composition_id}}"
+       data-width="1920"
+       data-height="1080"
+       data-camera="action_shake_push">
+    <div id="camera">
+      <!-- z-index 0: Dark corridor background -->
+      <div id="bg"
+           class="clip layer-background"
+           data-layer="background"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 0;">
+        <img src="{{assets.background}}" alt="" width="1920" height="1080">
+      </div>
+
+      <!-- z-index 4: Shadow apparition revealed when the door is torn away -->
+      <div id="reveal"
+           class="clip layer-reveal"
+           data-layer="reveal"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 4;">
+        <img src="{{assets.reveal}}" alt="">
+      </div>
+
+      <!-- z-index 6: Wall / doorframe surrounding the oak door -->
+      <div id="doorframe"
+           class="clip layer-doorframe"
+           data-layer="doorframe"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 6;">
+        <div class="wall-left"></div>
+        <div class="wall-right"></div>
+        <div class="wall-top"></div>
+      </div>
+
+      <!-- z-index 8: Victorian oak door + splintered hole SVG -->
+      <div id="door"
+           class="clip layer-door"
+           data-layer="door"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 8;">
+        <div class="door-assembly">
+          <img class="door-img" src="{{assets.door}}" alt="">
+          <svg class="door-hole-svg" viewBox="0 0 400 400" xmlns="http://www.w3.org/2000/svg">
+            <!-- Jagged dark breach hole with splintered raw wood rim -->
+            <polygon points="200,48 254,82 325,70 318,142 368,205 316,258 332,332 248,320 192,362 145,310 74,328 96,248 42,196 98,146 84,78 156,92"
+                     fill="#040407" stroke="#b98a55" stroke-width="8" stroke-linejoin="miter"/>
+            <polygon points="200,72 246,102 302,94 294,152 338,204 294,248 306,304 238,296 194,330 154,288 102,300 120,238 74,196 120,156 108,104 166,114"
+                     fill="#020204" stroke="#0b0806" stroke-width="6"/>
+            <!-- Radiating crack lines across the oak door -->
+            <path d="M200,48 L188,2 M325,70 L388,22 M368,205 L398,218 M332,332 L382,390 M74,328 L16,382 M42,196 L2,172 M84,78 L22,26"
+                  stroke="#080604" stroke-width="6" fill="none" stroke-linecap="round"/>
+            <path d="M200,48 L191,6 M325,70 L382,26 M332,332 L378,384 M74,328 L22,376"
+                  stroke="#9c7344" stroke-width="2" fill="none" opacity="0.65"/>
+          </svg>
+        </div>
+      </div>
+
+      <!-- z-index 10: REQUIRED 'character' layer — monstrous clawed hand punching through & ripping -->
+      <div id="action-hand"
+           class="clip layer-character"
+           data-layer="character"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 10;">
+        <img src="{{assets.character}}" alt="">
+      </div>
+
+      <!-- z-index 20: Ballistic wood splinters & dust burst -->
+      <div id="debris"
+           class="clip layer-foreground"
+           data-layer="foreground"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 20;">
+        <div class="dust-cloud"></div>
+        <div class="dust-cloud-2"></div>
+      </div>
+
+      <!-- z-index 30: Impact flash, vignette, comic panel border -->
+      <div id="fx"
+           class="clip layer-fx"
+           data-layer="fx"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 30;">
+        <div class="impact-flash"></div>
+        <div class="fx-vignette"></div>
+        <div class="fx-panel-frame"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Deterministically generate 44 inked wood splinters as pure CSS @keyframes so HyperFrames seeks every frame accurately -->
+  <script>
+    (function () {
+      var debris = document.getElementById("debris");
+      var duration = parseFloat(debris.getAttribute("data-duration")) || 6.0;
+      var styleEl = document.createElement("style");
+      var css = [];
+
+      // Deterministic PRNG (Mulberry32) so every render is reproducible
+      var seed = 133742;
+      function rand() {
+        seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+        var t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      }
+
+      var shapes = [
+        "polygon(0% 35%, 100% 0%, 88% 100%, 10% 80%)",
+        "polygon(12% 0%, 100% 25%, 92% 78%, 0% 100%)",
+        "polygon(0% 15%, 95% 0%, 100% 60%, 20% 100%)",
+        "polygon(5% 0%, 100% 40%, 75% 100%, 0% 70%)"
+      ];
+
+      function spawnWave(count, startPct, endPct, originX, originY, speedScale, sizeScale) {
+        for (var i = 0; i < count; i++) {
+          var id = "s_" + Math.round(startPct) + "_" + i;
+          var el = document.createElement("div");
+          el.className = "shard";
+          var w = Math.round((24 + rand() * 88) * sizeScale);
+          var h = Math.round((8 + rand() * 24) * sizeScale);
+          el.style.width = w + "px";
+          el.style.height = h + "px";
+          el.style.left = (originX + (rand() - 0.5) * 160) + "px";
+          el.style.top = (originY + (rand() - 0.5) * 200) + "px";
+          el.style.clipPath = shapes[i % shapes.length];
+          el.style.animation = id + " " + duration + "s linear forwards";
+          debris.appendChild(el);
+
+          var angle = rand() * Math.PI * 2;
+          var speed = (420 + rand() * 1150) * speedScale;
+          var vx = Math.cos(angle) * speed + (startPct > 40 ? 340 : 0);
+          var vy = Math.sin(angle) * speed - (220 + rand() * 440);
+          var gravity = 1550 + rand() * 650;
+          var spin = (rand() - 0.5) * 1100;
+          var endScale = 0.75 + rand() * 1.15;
+
+          var frames = [];
+          frames.push("0% { opacity: 0; transform: translate3d(0px,0px,0px) rotate(0deg) scale(0.3); }");
+          frames.push((startPct - 0.2).toFixed(2) + "% { opacity: 0; transform: translate3d(0px,0px,0px) rotate(0deg) scale(0.3); }");
+          var steps = 10;
+          for (var s = 0; s <= steps; s++) {
+            var frac = s / steps;
+            var pct = startPct + frac * (endPct - startPct);
+            var dt = frac * ((endPct - startPct) / 100) * duration;
+            var x = vx * dt;
+            var y = vy * dt + 0.5 * gravity * dt * dt;
+            var rot = spin * dt;
+            var sc = 0.5 + frac * (endScale - 0.5);
+            var op = frac < 0.78 ? 1 : Math.max(0, 1 - (frac - 0.78) / 0.22);
+            frames.push(
+              pct.toFixed(2) + "% { opacity: " + op.toFixed(2) +
+              "; transform: translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0px) rotate(" +
+              rot.toFixed(1) + "deg) scale(" + sc.toFixed(2) + "); }"
+            );
+          }
+          frames.push("100% { opacity: 0; }");
+          css.push("@keyframes " + id + " { " + frames.join(" ") + " }");
+        }
+      }
+
+      // Wave 1 (19% -> 58%): Punch-through splinters exploding out of the center of the oak door
+      spawnWave(24, 19.0, 58.0, 960, 520, 1.0, 1.0);
+      // Wave 2 (48% -> 94%): Massive door-rip wood chunks flying off to the right & across frame
+      spawnWave(22, 48.0, 94.0, 1040, 520, 1.25, 1.35);
+
+      styleEl.textContent = css.join("\n");
+      document.head.appendChild(styleEl);
+    })();
+  </script>
+</body>
+</html>

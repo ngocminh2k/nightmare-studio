@@ -1,0 +1,25 @@
+# config/strategic.yaml — chiến lược sản xuất (D-71, D-96)
+#
+# YAML là baseline; `project_strategy` trong DB đè lên trên (D-71). KHÔNG đặt
+# invariant ở đây (D-97): clip <= 10s, file phải tồn tại, audio không được rỗng,
+# composition phải có lớp background/character… vẫn là CODE + test.
+# File này chỉ chứa POLICY — đổi giá trị thì sản phẩm chỉ khác về chất lượng/thẩm mỹ.
+version: 1
+
+# Độ dài master mục tiêu của một tập, tính bằng phút.
+# Nguồn: D-43 + docs/product/PLATFORM_ARCHITECTURE.md §6.2 ("~180–300 scene, ~15 phút"),
+# thay cho con số cũ "155 scene, master ~18 phút" trong AGENTS.md §1.
+target_duration_minutes: 15
+
+# Khoảng số scene mỗi tập. DB thật đã có tập 6/9/12/155/173/345 scene (D-12: scene count
+# KHÔNG fixed) ⇒ đây là mục tiêu thiết kế, không phải ràng buộc cứng: không một gate nào
+# được chặn episode chỉ vì nó lệch khoảng này.
+scenes_per_episode:
+  min: 180
+  max: 300
+
+rationale: >
+  Dưới ~15 phút thì tập không đủ độ sâu cho truyện ngắn nhiều hồi và không đủ chỗ cho
+  mid-roll; quá ~300 scene thì một lỗi render ở cuối tập đốt nhiều giờ công, trong khi
+  nút thắt thật của máy là 1 Google account + GPU 4GB (PLATFORM_ARCHITECTURE §6.1).
+  Cả hai con số là policy: sửa YAML là xong, không cần deploy code.

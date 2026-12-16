@@ -1,0 +1,14 @@
+{
+  "voice_id": "mrkane",
+  "adapter": "voicestudio_local",
+  "dsp": "warm_broadcast_v1",
+  "max_words_per_request": 26,
+  "words": 8,
+  "output": "data\\tts-verify\\mrkane.mp3",
+  "ok": false,
+  "size_bytes": 0,
+  "error": "TtsUnavailable: không gọi được provider TTS sau 3 lần (Không kết nối được http://127.0.0.1:3900/v1/audio/speech: <urlopen error [WinError 10061] No connection could be made because the target machine actively refused it>) — voice='mrkane'",
+  "elapsed_ms": 9142.0,
+  "cache_hits": 0,
+  "cache_misses": 1
+}

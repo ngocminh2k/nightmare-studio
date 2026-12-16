@@ -2,6 +2,11 @@
 
 Design principle: every prompt must be scene-specific. Lighting, atmosphere,
 and camera framing must match the emotional beat — not a template.
+
+All *content* lives in `config/prompt/*.yaml` (D-96): the beat keywords, the
+beat → lighting table, the character vocabulary and the prompt copy. This module
+only assembles a prompt out of that data. Changing the art direction is a YAML
+edit, not a deploy.
 """
 
 from __future__ import annotations
@@ -9,121 +14,189 @@ from __future__ import annotations
 import re
 from typing import Any
 
-NANOBANANA_IMAGE_RULES = """
-NANO BANANA 2 / PRO IMAGE RULES
-- Create exactly one full-bleed 16:9 still image; never a grid, contact sheet, split screen, panel, caption, watermark, or text.
-- STYLE LOCK: 2.5D dark comic-book illustration, tightly inked linework, painterly cel shading, cinematic chiaroscuro, volumetric haze. Never photorealistic, anime, or 3D render.
-- State one clear subject with visible age, build, clothing, expression, and physical action; do not rely on a proper name for identity.
-- Lighting and color palette MUST match the scene's emotional beat: horror/dread → cold blue-grey with deep shadow; revelation/shock → harsh rim light; warmth/memory → amber; violence → red-black.
-- Keep the composition legible: one dominant action, uncluttered silhouette, no competing focal subjects.
-- Negative prompt must reject: text, watermark, collage, duplicate subjects, malformed hands or limbs, unreadable faces, oversaturation, styles outside the lock.
-- If a Victor reference image is supplied, preserve his face, hair, black coat with fur collar, red vest, and silver ring; do not copy the reference layout or force Victor into absent scenes.
-- Nano Banana 2: default for high-volume scenes. Nano Banana Pro: difficult compositions, fidelity-critical identity/style matching, final hero frames.
-""".strip()
+from app.platform.config_loader import StudioConfig, load_config
 
-NANOBANANA_STYLE_LOCK = (
-    "2.5D dark comic-book illustration, tightly inked linework, painterly cel shading, "
-    "cinematic chiaroscuro, volumetric haze"
-)
 
-NANOBANANA_NEGATIVE_PROMPT = (
-    "text, watermark, caption, title, label, logo, split screen, grid, contact sheet, montage, "
-    "multiple angles, collage, duplicate subjects, malformed limbs, deformed fingers, extra hands, "
-    "missing limbs, mutated anatomy, distorted faces, unreadable features, blurry, oversaturated colors, "
-    "photorealistic, 3D render, anime, CGI"
-)
+def _config() -> StudioConfig:
+    """The active config tree (cached by the loader, hot-reloaded on edit)."""
+    return load_config()
 
-VICTOR_KANE_CHARACTER_SPEC = (
-    "slender sharp-featured man in late 30s, slicked-back dark hair, "
-    "dark charcoal wool coat with prominent black fur collar, deep red vest, silver ring, "
-    "composed cold observant expression"
-)
 
-# Emotional beat → (lighting description, palette description)
-_BEAT_LIGHTING: dict[str, tuple[str, str]] = {
-    "horror": (
-        "low-angle lantern casting long harsh shadows upward, heavy black fill",
-        "charcoal black, cold slate blue, trace amber — no warm tones",
-    ),
-    "dread": (
-        "diffuse moonlight through broken glass, deep shadow pools, cold rim",
-        "desaturated steel grey, midnight blue, pale silver highlights",
-    ),
-    "shock": (
-        "sudden harsh overhead fluorescent, flat unforgiving exposure",
-        "bleached white highlights, deep charcoal shadows, no mid-tones",
-    ),
-    "revelation": (
-        "sharp directional key light from off-screen left, strong rim light",
-        "high contrast: white-ivory key vs. charcoal fill, warm amber rim",
-    ),
-    "memory": (
-        "warm diffuse interior glow, soft vignette edges, gentle god rays",
-        "muted amber, sepia-cream, soft charcoal shadows",
-    ),
-    "violence": (
-        "strobing red practical light, harsh side-lighting, deep black fill",
-        "crimson red accent, charcoal black, no blue — danger palette",
-    ),
-    "tension": (
-        "single narrow practical beam in darkness, most frame in black",
-        "90% black, cold grey mid-tone, thin white specular on key feature",
-    ),
-    "eerie": (
-        "cold moonlight through fog, volumetric mist, deep rim from below",
-        "blue-grey haze, muted teal, charcoal blacks, no warm accent",
-    ),
-    "action": (
-        "dynamic side-lighting, motion blur suggestion on edges, energetic rim",
-        "high contrast charcoal and blue-grey, sharp white specular",
-    ),
-    "default": (
-        "dramatic cinematic chiaroscuro, directional key light casting long shadow",
-        "charcoal black, cold slate blue, restrained amber highlight, deep-red accent",
-    ),
+#: Backwards-compatible module constants. They are resolved from `config/` on
+#: first use, so `from app.nanobanana_prompt_rules import NANOBANANA_IMAGE_RULES`
+#: keeps working for existing callers (app/jobs.py, scripts/).
+def _image_rules_text() -> str:
+    return _config().image_rules.image_rules
+
+
+def _negative_prompt_text() -> str:
+    return _config().image_rules.negative_prompt
+
+
+def _style_lock_text() -> str:
+    return _config().image_rules.style_lock
+
+
+def _character_spec_text() -> str:
+    return _config().image_rules.character_spec
+
+
+#: The four module constants whose content now lives in `config/prompt/image_rules.yaml`.
+#:
+#: They are resolved through the module ``__getattr__`` below (PEP 562) so that an
+#: *import* (``from app.nanobanana_prompt_rules import NANOBANANA_NEGATIVE_PROMPT``) still
+#: yields a plain ``str`` that survives ``json.dumps`` and f-strings.
+#:
+#: The earlier `_LazyText` trick (a `str` subclass with an empty buffer) broke
+#: serialisation: `json.dumps` reads the raw buffer of a `str` subclass and never calls
+#: `__str__`, so a scene dict carrying the negative prompt was persisted as an empty
+#: string.
+#:
+#: Inside this module the values are read through the loader functions directly. A module
+#: level ``__getattr__`` is **not** consulted for global lookups inside function bodies,
+#: so the helpers below are the in-module path.
+_CONFIG_TEXT_ATTRS: dict[str, Any] = {
+    "NANOBANANA_IMAGE_RULES": _image_rules_text,
+    "NANOBANANA_STYLE_LOCK": _style_lock_text,
+    "NANOBANANA_NEGATIVE_PROMPT": _negative_prompt_text,
+    "VICTOR_KANE_CHARACTER_SPEC": _character_spec_text,
 }
 
-_BEAT_KEYWORDS: list[tuple[str, str]] = [
-    # (keyword in text, beat key) — order matters: first match wins
-    # Replace hyphens so "blood-soaked" still matches "blood"
-    ("horror", "horror"),
-    ("scream", "horror"),
-    ("monster", "horror"),
-    ("creature", "horror"),
-    ("dread", "dread"),
-    ("fear", "dread"),
-    ("ominous", "dread"),
-    ("haunted", "dread"),
-    ("shock", "shock"),
-    ("startl", "shock"),
-    ("gasped", "shock"),
-    ("sudden", "shock"),
-    ("reveal", "revelation"),
-    ("discover", "revelation"),
-    ("truth", "revelation"),
-    ("realize", "revelation"),
-    ("memory", "memory"),
-    ("flashback", "memory"),
-    ("remember", "memory"),
-    ("past", "memory"),
-    ("blood", "violence"),
-    ("attack", "violence"),
-    ("stab", "violence"),
-    ("slaughter", "violence"),
-    ("tension", "tension"),
-    ("stalked", "tension"),
-    ("whisper", "tension"),
-    ("silent", "tension"),
-    ("eerie", "eerie"),
-    ("ghost", "eerie"),
-    ("spirit", "eerie"),
-    ("apparit", "eerie"),
-    ("chase", "action"),
-    ("fight", "action"),
-    ("escape", "action"),
-    ("running", "action"),
-    ("sprint", "action"),
-]
+
+def __getattr__(name: str) -> str:
+    """Resolve the config-backed prompt constants on attribute access (PEP 562).
+
+    Existing callers (app/jobs.py, scripts/) keep importing the constants by name and
+    now receive a plain ``str`` whose value is the current config content.
+    """
+    loader = _CONFIG_TEXT_ATTRS.get(name)
+    if loader is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return loader()
+
+
+def _image_rules() -> str:
+    """The positive-prompt rule text from config."""
+    return _image_rules_text()
+
+
+def _style_lock() -> str:
+    """The style-lock sentence from config."""
+    return _style_lock_text()
+
+
+def _negative_prompt() -> str:
+    """The negative-prompt rejection list from config."""
+    return _negative_prompt_text()
+
+
+def _character_spec() -> str:
+    """The protagonist character specification from config."""
+    return _character_spec_text()
+#: Emotional beat → (lighting description, palette description).
+#: The table itself lives in `config/prompt/beat_lighting.yaml` (D-96). This is a
+#: live view of the config, so ``_BEAT_LIGHTING["horror"]`` keeps working for
+#: existing callers while the content stays editable as data.
+class _BeatLightingView(dict):
+    """A ``dict`` view over the configured beat → lighting table.
+
+    Reads go straight to the config (hot reload on YAML edit); writes are refused
+    because the table is data, not code state.
+    """
+
+    def _table(self) -> dict[str, tuple[str, str]]:
+        return dict(_config().beat_lighting.beats)
+
+    def __getitem__(self, key):
+        return self._table()[key]
+
+    def get(self, key, default=None):
+        return self._table().get(key, default)
+
+    def __contains__(self, key) -> bool:
+        return key in self._table()
+
+    def __iter__(self):
+        return iter(self._table())
+
+    def __len__(self) -> int:
+        return len(self._table())
+
+    def keys(self):
+        return self._table().keys()
+
+    def values(self):
+        return self._table().values()
+
+    def items(self):
+        return self._table().items()
+
+    def __eq__(self, other) -> bool:
+        return self._table() == dict(other)
+
+    def __ne__(self, other) -> bool:
+        return not self.__eq__(other)
+
+    def __repr__(self) -> str:
+        return repr(self._table())
+
+    def __setitem__(self, key, value):
+        raise TypeError("_BEAT_LIGHTING là dữ liệu trong config/, không sửa được từ code")
+
+    def update(self, *args, **kwargs):
+        raise TypeError("_BEAT_LIGHTING là dữ liệu trong config/, không sửa được từ code")
+
+
+_BEAT_LIGHTING = _BeatLightingView()
+
+
+def _beat_keywords() -> tuple[tuple[str, str], ...]:
+    """The beat keyword table, in priority order, read from config.
+
+    Replaces the ``_BEAT_KEYWORDS`` literal: the order is the ``priority`` field
+    in `config/prompt/beat_keywords.yaml`, not the line order in a Python file
+    (D-96).
+    """
+    return tuple((keyword.keyword, keyword.beat) for keyword in _config().beat_keywords.keywords)
+
+
+class _BeatKeywordsView(tuple):
+    """A tuple view over the configured beat keywords.
+
+    Kept as a module-level name so existing imports (``from
+    app.nanobanana_prompt_rules import _BEAT_KEYWORDS``) keep working, while the
+    actual content comes from the YAML on every access.
+    """
+
+    def __new__(cls):
+        return super().__new__(cls, ())
+
+    def __iter__(self):
+        return iter(_beat_keywords())
+
+    def __len__(self) -> int:
+        return len(_beat_keywords())
+
+    def __getitem__(self, item):
+        return _beat_keywords()[item]
+
+    def __contains__(self, item) -> bool:
+        return item in _beat_keywords()
+
+    def __eq__(self, other) -> bool:
+        return tuple(_beat_keywords()) == tuple(other)
+
+    def __ne__(self, other) -> bool:
+        return not self.__eq__(other)
+
+    def __hash__(self) -> int:
+        return hash(tuple(_beat_keywords()))
+
+    def __repr__(self) -> str:
+        return repr(list(_beat_keywords()))
+
+
+_BEAT_KEYWORDS = _BeatKeywordsView()
 
 
 def _detect_beat(text: str, visual: str = "") -> str:
@@ -131,52 +204,33 @@ def _detect_beat(text: str, visual: str = "") -> str:
 
     Priority: explicit [BEAT:xxx] tag in visual_description (injected by storyboard LLM)
     → keyword scan of story_beat + narration → default.
+
+    The keyword table and the tag pattern come from
+    `config/prompt/beat_keywords.yaml` (D-96).
     """
+    config = _config()
+    beats = config.beat_lighting.beats
     # 1. Explicit tag wins — [BEAT:horror], [BEAT: dread], etc.
-    tag = re.search(r"\[BEAT:\s*(\w+)\]", visual, re.IGNORECASE)
-    if tag:
-        candidate = tag.group(1).lower()
-        if candidate in _BEAT_LIGHTING:
-            return candidate
+    tagged = config.beat_keywords.tagged_beat(visual)
+    if tagged and tagged in beats:
+        return tagged
     # 2. Keyword scan of story_beat + narration (NOT visual_description)
-    lower = text.lower().replace("-", " ")
-    for keyword, beat in _BEAT_KEYWORDS:
-        if keyword in lower:
-            return beat
-    return "default"
+    matched = config.beat_keywords.matched_keyword(text)
+    if matched is not None:
+        return matched.beat
+    return config.beat_keywords.default_beat
+
 
 
 def _is_environment_only(visual: str, shot: str, action: str = "") -> bool:
-    """Return True when the shot is clearly an establishing/environment frame with no subject."""
+    """Return True when the shot is clearly an establishing/environment frame with no subject.
+
+    The signals come from `config/prompt/character_identity.yaml` (D-96).
+    """
     combined = (visual + " " + shot + " " + action).lower()
-    env_signals = (
-        "wide establishing",
-        "empty",
-        "abandoned exterior",
-        "distant landscape",
-        "aerial view",
-        "cityscape",
-        "no figures",
-        "unpopulated",
-        "establishing shot",
-    )
-    # Only specific subject words — "figure" alone is too ambiguous ("no figures" hits it).
-    # First-person narration pronouns ("I", "my") are NOT on-screen presence, so they are
-    # excluded: they used to mark every scene as subject-bearing and force Victor into all of them.
-    subject_signals = (
-        "victor",
-        "investigator",
-        " man ",
-        " woman ",
-        "character",
-        " he ",
-        " she ",
-        " they ",
-        "his ",
-        "her ",
-    )
-    has_env = any(k in combined for k in env_signals)
-    has_subject = any(k in combined for k in subject_signals)
+    identity = _config().character_identity
+    has_env = any(k in combined for k in identity.environment_signals)
+    has_subject = any(k in combined for k in identity.subject_signals)
     return has_env and not has_subject
 
 
@@ -200,28 +254,12 @@ def character_present(scene: dict[str, Any]) -> bool:
     if shot_type == "close_up_detail":
         # A detail shot is a prop shot unless a body part is explicitly attributed to a
         # person. Bare nouns like "eyes" are ambiguous ("drowned eyes" is the building).
+        # The attribution tokens live in `config/prompt/character_identity.yaml` (D-96).
         detail_text = (visual + " " + action).lower()
-        if any(k in detail_text for k in ("victor", "investigator")):
+        identity = _config().character_identity
+        if any(k in detail_text for k in identity.name_tokens):
             return True
-        return any(
-            k in detail_text
-            for k in (
-                "his hand",
-                "her hand",
-                "his finger",
-                "her finger",
-                "his face",
-                "her face",
-                "his eye",
-                "her eye",
-                "his ring",
-                "her ring",
-                "his skin",
-                "her skin",
-                "his scar",
-                "her scar",
-            )
-        )
+        return any(k in detail_text for k in identity.detail_attribution_tokens)
 
     return not _is_environment_only(visual, shot, action)
 
@@ -244,13 +282,19 @@ def _extract_action_desc(scene: dict[str, Any]) -> str:
 
 
 # The protagonist by name. A scene that is not about him must not name him, or the
-# reference-anchor rule would pull him back into frame.
-_NAME_RE = re.compile(r"\b(?:victor\s+kane|victor|investigator)\b", re.IGNORECASE)
+# reference-anchor rule would pull him back into frame. The pattern and the
+# replacement come from `config/prompt/character_identity.yaml` (D-96).
+def _name_regex() -> re.Pattern[str]:
+    """The configured protagonist-name pattern (compiled, cached by the loader)."""
+    identity = _config().character_identity
+    return re.compile(identity.name_pattern, re.IGNORECASE)
 
 
 def _strip_character_names(text: str) -> str:
     """Remove protagonist proper names from a description used on a non-character shot."""
-    return re.sub(r"\s{2,}", " ", _NAME_RE.sub("the figure", text)).strip()
+    identity = _config().character_identity
+    stripped = _name_regex().sub(identity.name_replacement, text)
+    return re.sub(r"\s{2,}", " ", stripped).strip()
 
 
 def build_nanobanana_image_prompt(scene: dict[str, Any]) -> str:
@@ -272,12 +316,12 @@ def build_nanobanana_image_prompt(scene: dict[str, Any]) -> str:
         ]
     )
     beat = _detect_beat(beat_source, visual=visual)
-    lighting, palette = _BEAT_LIGHTING[beat]
+    lighting, palette = _config().beat_lighting.for_beat(beat)
 
     # Subject clause — the director's shot_type decides whether Victor is in frame.
     if character_present(scene):
         subject_clause = (
-            f"Subject: {VICTOR_KANE_CHARACTER_SPEC}, matching reference image identity. "
+            f"Subject: {_character_spec()}, matching reference image identity. "
             f"Action and context: {action_desc}."
         )
     else:
@@ -291,23 +335,24 @@ def build_nanobanana_image_prompt(scene: dict[str, Any]) -> str:
         subject_clause,
         f"Lighting: {lighting}.",
         f"Color palette: {palette}.",
-        f"STYLE LOCK: {NANOBANANA_STYLE_LOCK}. Never photorealistic, anime, 3D render, or comic panel grid.",
+        f"STYLE LOCK: {_style_lock()}. Never photorealistic, anime, 3D render, or comic panel grid.",
     ]
     prompt = " ".join(parts)
 
     # Safety check: if character keywords are present, guarantee validation requirements are met
     p_lower = prompt.lower()
-    if character_present(scene) and any(k in p_lower for k in ("victor kane", "victor", "investigator")):
-        if "reference image" not in p_lower:
-            prompt += ", matching reference image character identity"
-        if not any(k in p_lower for k in ("coat", "fur collar", "vest", "ring")):
-            prompt += ", wearing dark charcoal wool coat with prominent black fur collar, deep red vest, silver ring"
+    identity = _config().character_identity
+    if character_present(scene) and identity.mentions_character(p_lower):
+        if not identity.has_reference(p_lower):
+            prompt += identity.reference_clause
+        if not identity.has_costume(p_lower):
+            prompt += identity.costume_clause
 
     return prompt
 
 
 def build_nanobanana_negative_prompt() -> str:
-    return NANOBANANA_NEGATIVE_PROMPT
+    return _negative_prompt()
 
 
 # Self-check
@@ -377,7 +422,8 @@ if __name__ == "__main__":
 
     # A portrait shot keeps him, anchored to the reference image.
     _portrait_prompt = build_nanobanana_image_prompt(_portrait)
-    assert "reference image" in _portrait_prompt.lower()
-    assert "fur collar" in _portrait_prompt.lower()
+    _identity = _config().character_identity
+    assert any(token in _portrait_prompt.lower() for token in _identity.reference_tokens)
+    assert any(token in _portrait_prompt.lower() for token in _identity.costume_tokens)
 
     print("OK")

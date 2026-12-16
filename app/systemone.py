@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any, Protocol, runtime_checkable
 from urllib.request import Request, urlopen
 
+from .platform.config_loader import StudioConfig, load_config
 from .providers import ProviderSettings
 
 # The free 9Router model (oc/jev-1.13-free) runs out of quota, so the paid
@@ -18,6 +19,15 @@ DEFAULT_SYSTEMONE_MODEL = "openrouter/typesafe/jev-1.13"
 # Tried in order when a candidate fails; each failing model is parked for a cooldown.
 SYSTEMONE_MODEL_CANDIDATES = ("openrouter/typesafe/jev-1.13", "oc/jev-1.13-free")
 SYSTEMONE_COOLDOWN_SECONDS = 600.0
+
+
+def _config() -> StudioConfig:
+    """The active config tree (cached by the loader, hot-reloaded on edit).
+
+    The pacing/framing vocabulary lives in `config/prompt/pacing_keywords.yaml`
+    (D-96) — the code below only decides *which* question is asked.
+    """
+    return load_config()
 
 
 @runtime_checkable
@@ -30,49 +40,43 @@ class SystemOneClient(Protocol):
 
 
 class DeterministicSystemOneClient:
-    """Predictable offline mock implementation for tests & fallback."""
+    """Predictable offline mock implementation for tests & fallback.
 
-    ACTION_KEYWORDS = ("snapped", "lunged", "fell", "crashed")
-    DREAD_KEYWORDS = ("doll", "stared", "eyes", "mold", "quiet", "silence")
-    PORTRAIT_KEYWORDS = ("face", "portrait", "kane", "man", "woman", "person")
-    DETAIL_KEYWORDS = ("detail", "hand", "finger", "key", "letter", "eye", "close", "lock")
+    The pacing/framing vocabulary and the decision table live in
+    `config/prompt/pacing_keywords.yaml` (D-96). Only the *logic* — which
+    question is being asked — stays in code.
+    """
 
     @staticmethod
-    def _words(text: str, keywords: tuple[str, ...]) -> bool:
-        """Match whole words only — substring matching made "drowned eyes" read as a detail shot."""
+    def _keywords(category: str) -> tuple[str, ...]:
+        """The keyword list of a pacing category, read from config."""
+        return tuple(_config().pacing_keywords.categories.get(category, ()))
+
+    @classmethod
+    def _words(cls, text: str, keywords: tuple[str, ...] | str) -> bool:
+        """Match whole words only — substring matching made "drowned eyes" read as a detail shot.
+
+        ``keywords`` may be a category name (looked up in the config) or an
+        explicit tuple of words.
+        """
+        if isinstance(keywords, str):
+            keywords = cls._keywords(keywords)
         tokens = set(re.findall(r"[a-z]+", text.lower()))
         return any(keyword in tokens for keyword in keywords)
 
     def evaluate(self, state: str | dict[str, Any], questions: dict[str, dict[str, Any]]) -> dict[str, Any]:
         text = state if isinstance(state, str) else str(state.get("narration", state.get("current_scene", str(state))))
-        text_lower = text.lower()
         answers: dict[str, Any] = {}
 
         for q_id, q_spec in questions.items():
-            if q_id == "shot_duration":
-                if self._words(text_lower, self.ACTION_KEYWORDS):
-                    answers[q_id] = 0.0
-                elif self._words(text_lower, self.DREAD_KEYWORDS):
-                    answers[q_id] = 4.0
-                else:
-                    answers[q_id] = 2.0
-            elif q_id == "shot_type":
-                if self._words(text_lower, self.PORTRAIT_KEYWORDS):
-                    answers[q_id] = "character_portrait"
-                elif self._words(text_lower, self.DETAIL_KEYWORDS):
-                    answers[q_id] = "close_up_detail"
-                else:
-                    answers[q_id] = "wide_establishing"
-            elif q_id == "transition":
-                if isinstance(state, dict) and not state.get("next_scene"):
-                    answers[q_id] = "fade_black"
-                elif self._words(text_lower, self.ACTION_KEYWORDS):
-                    answers[q_id] = "cut"
-                elif self._words(text_lower, self.DREAD_KEYWORDS):
-                    answers[q_id] = "dissolve"
-                else:
-                    answers[q_id] = "cut"
-            else:
+            if q_id == "transition" and isinstance(state, dict) and not state.get("next_scene"):
+                # A scene with no successor fades to black — checked before the
+                # categories, exactly as the decision table declares it.
+                answers[q_id] = _config().pacing_keywords.decisions["no_next_scene"]
+                continue
+            try:
+                answers[q_id] = _config().pacing_keywords.decide(q_id, text)
+            except KeyError:
                 answers[q_id] = q_spec.get("default")
         return answers
 

@@ -1,0 +1,48 @@
+# config/prompt/beat_lighting.yaml — beat → (lighting, palette)
+#
+# Thay bảng `_BEAT_LIGHTING` trong app/nanobanana_prompt_rules.py:43-84.
+# Bảng này là art direction: mỗi scene lấy lighting/palette theo beat của nó,
+# nên sai beat ⇒ cả tập đổi một màu và gate `visual_variety` tụt.
+#
+# `default` là beat dự phòng: dùng khi không khớp keyword nào.
+# Giá trị chép NGUYÊN từ code cũ — đổi một chữ là đổi hành vi (D-96).
+version: 1
+
+default_beat: default
+
+beats:
+  horror:
+    lighting: "low-angle lantern casting long harsh shadows upward, heavy black fill"
+    palette: "charcoal black, cold slate blue, trace amber — no warm tones"
+  dread:
+    lighting: "diffuse moonlight through broken glass, deep shadow pools, cold rim"
+    palette: "desaturated steel grey, midnight blue, pale silver highlights"
+  shock:
+    lighting: "sudden harsh overhead fluorescent, flat unforgiving exposure"
+    palette: "bleached white highlights, deep charcoal shadows, no mid-tones"
+  revelation:
+    lighting: "sharp directional key light from off-screen left, strong rim light"
+    palette: "high contrast: white-ivory key vs. charcoal fill, warm amber rim"
+  memory:
+    lighting: "warm diffuse interior glow, soft vignette edges, gentle god rays"
+    palette: "muted amber, sepia-cream, soft charcoal shadows"
+  violence:
+    lighting: "strobing red practical light, harsh side-lighting, deep black fill"
+    palette: "crimson red accent, charcoal black, no blue — danger palette"
+  tension:
+    lighting: "single narrow practical beam in darkness, most frame in black"
+    palette: "90% black, cold grey mid-tone, thin white specular on key feature"
+  eerie:
+    lighting: "cold moonlight through fog, volumetric mist, deep rim from below"
+    palette: "blue-grey haze, muted teal, charcoal blacks, no warm accent"
+  action:
+    lighting: "dynamic side-lighting, motion blur suggestion on edges, energetic rim"
+    palette: "high contrast charcoal and blue-grey, sharp white specular"
+  default:
+    lighting: "dramatic cinematic chiaroscuro, directional key light casting long shadow"
+    palette: "charcoal black, cold slate blue, restrained amber highlight, deep-red accent"
+
+rationale: >
+  Lighting/palette là quyết định thẩm mỹ, không phải ràng buộc kỹ thuật: đổi một
+  mô tả lighting chỉ làm tập đẹp hơn/xấu hơn, không làm hỏng render. Vì vậy nó
+  thuộc về config — PO/agent chỉnh mood kênh mà không phải sửa và deploy code.

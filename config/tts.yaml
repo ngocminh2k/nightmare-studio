@@ -1,0 +1,133 @@
+# config/tts.yaml — TTS là provider cắm được (D-103, D-104)
+#
+# Giọng (`voice_id`) là khái niệm của CONFIG, không phải của code: ở đây "mrkane" là
+# (adapter + params + dsp + limits). Thêm nhà cung cấp thứ N = thêm một block `adapters:`
+# + một block `voices:` — KHÔNG viết class Python mới (P-4).
+#
+# Cấu trúc 4 tầng (TTS_PROVIDER_SPEC §2):
+#   1. VoiceRegistry  — đọc file này: voice → (adapter, params, dsp, limits)
+#   2. Chunker        — cắt text ≤ max_words_per_request của VOICE, tại ranh giới câu
+#   3. Adapter        — CHỈ làm I/O: text + params → bytes/file (openai_compatible | http_json | command)
+#   4. PostProcessor  — chạy DSP chain khai báo + verify (rỗng/silence ⇒ LỖI, không cứu)
+#
+# Bất biến loader:
+#   - voices.*.adapter phải tồn tại trong `adapters:` ⇒ sai thì FAIL LÚC LOAD.
+#   - voices.*.dsp phải tồn tại trong `dsp_chains:`.
+#   - KHÔNG có `voices.default` ⇒ caller bắt buộc truyền voice_id; không có fallback ngầm.
+#   - KHÔNG khai báo adapter synthetic/mock/deterministic làm nhánh mặc định
+#     (chỉ bật được bằng NIGHTMARE_ALLOW_SYNTHETIC_MEDIA=1 — AGENTS §4.1, D-102).
+#
+# `${ENV_VAR}` / `${ENV_VAR:-default}` được thay lúc load.
+version: 1
+
+# ── Providers: chỉ là I/O ───────────────────────────────────────────────────
+adapters:
+  # VoiceStudio / OmniVoice chạy LOCAL trên GPU (:3900), OpenAI-compatible.
+  voicestudio_local:
+    kind: openai_compatible
+    base_url: "${NIGHTMARE_VOICE_STUDIO_URL:-http://127.0.0.1:3900}"
+    path: /v1/audio/speech
+    method: POST
+    auth: none                       # máy local, không auth
+    timeout_s: 600                   # GPU 4GB: request có thể vượt 300s (AGENTS §6)
+    limits:
+      concurrency: 1
+      cooldown_s: 5
+    # Knob RIÊNG của OmniVoice — nằm ở đây, KHÔNG nằm trong code chung.
+    # Giá trị giữ nguyên AGENTS §4.4 / D-104.
+    extra_body:
+      num_step: 32                   # preset chất lượng (route mặc định là 16)
+      guidance_scale: 2.0
+      language: en
+    response:
+      mode: binary                   # trả thẳng bytes audio
+
+  # Ví dụ "cắm được endpoint khác": OpenAI Cloud TTS.
+  openai_tts:
+    kind: openai_compatible
+    base_url: "${NIGHTMARE_OPENAI_TTS_BASE_URL:-https://api.openai.com/v1}"
+    path: /audio/speech
+    method: POST
+    auth:
+      type: bearer
+      token: "${NIGHTMARE_OPENAI_API_KEY:-}"
+    timeout_s: 120
+    limits:
+      concurrency: 2
+      rps: 1
+    response:
+      mode: binary
+
+  # Ví dụ "cắm được endpoint khác": CLI local (không nối chuỗi shell).
+  edge_tts_cli:
+    kind: command
+    argv:
+      - edge-tts
+      - --voice
+      - "{voice}"
+      - --text
+      - "{text}"
+      - --write-media
+      - "{out}"
+    timeout_s: 120
+    limits:
+      concurrency: 1
+    response:
+      mode: file
+      path: "{out}"
+
+# ── Voices: giọng là tổ hợp (adapter + params + dsp + limits) ──────────────
+voices:
+  mrkane:
+    adapter: voicestudio_local
+    params:
+      voice: mrkane
+      model: omnivoice
+      format: mp3
+      # 0.88 = slow-burn deliberate horror. Nguồn: .env NIGHTMARE_AUDIO_SPEED=0.88
+      # (AGENTS §4.4 giữ nguyên giá trị, chỉ chuyển chỗ khai báo).
+      speed: 0.88
+    dsp: warm_broadcast_v1
+    limits:
+      max_words_per_request: 26      # đo trên GPU 4GB: >26 từ ⇒ dễ vượt 300s
+      pause_between_requests_s: 5
+    cache: true
+
+  # Ví dụ giọng cloud — cùng interface, DSP riêng (D-103: giọng là khái niệm của config).
+  en_gb_ryan:
+    adapter: edge_tts_cli
+    params:
+      voice: en-GB-RyanNeural
+      format: mp3
+      speed: 1.0
+    dsp: none
+    limits:
+      max_words_per_request: 400     # cloud không bị giới hạn VRAM
+      pause_between_requests_s: 0
+    cache: true
+
+# ── DSP: chuỗi xử lý khai báo, chạy sau khi có audio ────────────────────────
+dsp_chains:
+  # Chép NGUYÊN VĂN chuỗi ffmpeg từ scripts/regenerate-mrkane-warm-voiceover.py
+  # (WARM_DSP) — AGENTS §4.4: giá trị không đổi, chỉ chuyển chỗ khai báo.
+  warm_broadcast_v1:
+    filters:
+      - "highpass=f=60"
+      - "equalizer=f=250:t=q:w=1:g=3"
+      - "equalizer=f=1500:t=q:w=1:g=1"
+      - "equalizer=f=4000:t=q:w=1:g=-1"
+      - "acompressor=threshold=-18dB:ratio=2:attack=10:release=150:makeup=1.5"
+      - "alimiter=limit=0.85:attack=5:release=50"
+    target_lufs: -16
+    sample_rate: 48000
+    bitrate: 192k
+  none:
+    filters: []
+    target_lufs: null
+    sample_rate: 48000
+
+# ── Cache ─────────────────────────────────────────────────────────────────
+cache:
+  enabled: true
+  key: [sha256(text), voice_id, params_hash]
+  dir: data/tts-cache

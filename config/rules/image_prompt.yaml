@@ -1,0 +1,107 @@
+# config/rules/image_prompt.yaml — luật cho prompt ảnh (Nano Banana 2 / Pro)
+#
+# Thay các if/elif hardcode trong app/validation.py (16:9, STYLE LOCK, lighting,
+# palette). Đây là *port* của hành vi đã có sẵn trong code, KHÔNG phải luật mới:
+# trước D-96 chúng đã chặn cứng (block) nên giữ nguyên mức để hành vi không đổi.
+# Agent vẫn không được tự thêm luật `block` mới (D-100).
+#
+# QUY ƯỚC `when` (PLATFORM_ARCHITECTURE §3.2): điều kiện VI PHẠM.
+# `when` ĐÚNG ⇒ engine sinh Finding. `when` SAI ⇒ không có chuyện gì xảy ra.
+# Vì vậy IMAGE-001 đọc là "thiếu '16:9' ⇒ báo".
+#
+# STAGE: `image_prompt` (không phải `image`) — stage `image` dành cho luật về
+# IDENTITY nhân vật (CHAR-001). Tách stage để một prompt vi phạm cả format lẫn
+# identity vẫn trả về hai finding riêng biệt, mỗi loại một message.
+#
+# severity:  block = dừng stage, ghi rule_findings · warn = đi tiếp + ghi · log = chỉ ghi
+# scope:     global (engine, không project nào tắt được) · project · episode
+version: 1
+
+rules:
+  - id: IMAGE-001-aspect-ratio
+    stage: image_prompt
+    scope: project
+    severity: block
+    enabled: true
+    rationale: >
+      Flow render ảnh 16:9; prompt không khoá tỉ lệ thì output bị crop về khung
+      khác và tập mất nhịp hình ảnh. Đây là hành vi cũ của app/validation.py:26-27
+      (bắt buộc '16:9'), port sang dữ liệu — không đổi mức chặn.
+    message: "Prompt must enforce '16:9' aspect ratio."
+    when:
+      all_of:
+        - field: prompt
+          op: contains_none
+          tokens: ["16:9"]
+
+  - id: IMAGE-002-style-lock
+    stage: image_prompt
+    scope: project
+    severity: block
+    enabled: true
+    rationale: >
+      STYLE LOCK giữ một ngôn ngữ hình ảnh xuyên suốt tập (2.5D dark comic-book
+      illustration). Mất lock ⇒ mỗi scene ra một phong cách khác nhau. Hành vi cũ
+      ở app/validation.py:29-30 kiểm tra CẢ HAI vế bằng `or`, nên luật này cũng
+      dùng `any_of` (thiếu một trong hai ⇒ vi phạm).
+    message: "Prompt must contain 'STYLE LOCK: 2.5D dark comic-book illustration'."
+    when:
+      all_of:
+        - any_of:
+            - field: prompt
+              op: contains_none
+              tokens: ["style lock"]
+            - field: prompt
+              op: contains_none
+              tokens: ["2.5d dark comic-book illustration"]
+
+  - id: IMAGE-003-lighting
+    stage: image_prompt
+    scope: project
+    severity: block
+    enabled: true
+    rationale: >
+      Chiaroscuro là chất thẩm mỹ cốt lõi của kênh (AGENTS §1, art direction
+      D-11). Prompt không nói lighting ⇒ ảnh phẳng, mất toàn bộ mood của beat.
+      Hành vi cũ ở app/validation.py:32-33: phải có ít nhất một trong các từ
+      khoá lighting này.
+    message: "Prompt must specify lighting/chiaroscuro."
+    when:
+      all_of:
+        - field: prompt
+          op: contains_none
+          tokens: [chiaroscuro, lantern, moonlight, lighting]
+
+  - id: IMAGE-004-palette
+    stage: image_prompt
+    scope: project
+    severity: block
+    enabled: true
+    rationale: >
+      Palette bị chế (oversaturation) làm mất chất kinh dị và điểm 90% black là
+      dấu hiệu của các tập cũ đã bị gate chặn. Hành vi cũ ở
+      app/validation.py:35-53: phải có ít nhất một màu trong bảng dưới đây.
+    message: "Prompt must specify restrained horror color palette (charcoal/slate/amber)."
+    when:
+      all_of:
+        # Nguyên văn bảng màu của app/validation.py:35-52. "steel gr" ở code cũ là
+        # TIỀN TỐ để bắt cả "steel grey" và "steel gray"; engine so khớp theo
+        # RANH GIỚI TỪ nên phải tách thành hai token đầy đủ, nếu không "steel grey"
+        # sẽ không bao giờ khớp (sau "gr" là chữ 'e').
+        - field: prompt
+          op: contains_none
+          tokens:
+            - charcoal
+            - slate blue
+            - slate grey
+            - slate gray
+            - steel grey
+            - steel gray
+            - amber
+            - crimson
+            - blue-grey
+            - blue-gray
+            - midnight blue
+            - ivory
+            - "90% black"
+            - deep shadow

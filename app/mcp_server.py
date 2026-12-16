@@ -1,17 +1,9 @@
 """
 Nightmare Studio MCP Server
-Exposes tools for Claude to orchestrate episode production.
+Exposes tools for Antigravity / agent roles to orchestrate episode production.
 
 Run: python -m app.mcp_server
 Or:  uvicorn app.mcp_server:app --port 8200
-
-Tools:
-  find_story        — discover next uncrawled horror story
-  queue_story       — add a specific URL to the production queue
-  produce_episode   — run full pipeline for next queued story
-  episode_status    — get status of all episodes
-  rate_episode      — blind quality rating (agent doesn't see prior scores)
-  regenerate_scenes — re-run assets for specific scene numbers
 """
 
 from __future__ import annotations
@@ -28,6 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .audio import AudioSettings, configured_audio_provider
+from .mcp_agent_tools import AGENT_TOOL_NAMES, AGENT_TOOLS, dispatch_agent_tool
 from .media import CanvasCDPSettings, configured_media_provider
 from .production import EpisodeProductionService
 from .providers import ProviderSettings, configured_llm_provider
@@ -37,6 +30,10 @@ app = FastAPI(title="Nightmare Studio MCP", version="1.0.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 _DB = Path(os.environ.get("NIGHTMARE_STUDIO_DB", Path(__file__).parents[1] / "data" / "studio.db"))
+
+
+def _repo() -> StudioRepository:
+    return StudioRepository(_DB)
 
 
 def _deps() -> tuple[StudioRepository, EpisodeProductionService]:
@@ -134,6 +131,7 @@ TOOLS = [
             "required": ["episode_id", "scene_numbers"],
         },
     },
+    *AGENT_TOOLS,
 ]
 
 
@@ -195,6 +193,9 @@ async def _dispatch(name: str, args: dict[str, Any]) -> Any:
             args.get("reason", ""),
         )
 
+    if name in AGENT_TOOL_NAMES:
+        return await loop.run_in_executor(None, dispatch_agent_tool, _repo(), name, args)
+
     raise ValueError(f"Unknown tool: {name}")
 
 
@@ -219,14 +220,12 @@ def _find_story() -> dict:
 
 def _queue_story(url: str, title: str) -> dict:
     """Add story to queue — stores in DB as a 'selected' episode for later production."""
-    from .discovery import RedditSourceProvider
     from urllib.request import Request, urlopen
 
     repo, _ = _deps()
     if url in repo.source_urls():
         return {"status": "already_queued", "url": url}
 
-    # Scrape story text
     if not title:
         title = url.split("/")[-2].replace("_", " ").title() or "Queued Story"
     try:
@@ -268,15 +267,15 @@ def _produce_episode(episode_id: str | None, approve_all: bool) -> dict:
 
 
 def _episode_status(limit: int) -> dict:
-    repo, _ = _deps()
     import sqlite3
 
+    repo, _ = _deps()
+    _ = repo
     conn = sqlite3.connect(_DB)
     conn.row_factory = sqlite3.Row
     rows = conn.execute(
         "SELECT id, title, status, output_path, created_at FROM episodes ORDER BY created_at DESC LIMIT ?", (limit,)
     ).fetchall()
-    # Fetch quality scores from reviews
     episodes = []
     for r in rows:
         reviews = conn.execute(
@@ -299,8 +298,8 @@ def _episode_status(limit: int) -> dict:
 
 def _rate_episode(episode_id: str) -> dict:
     """Blind heuristic quality rating — scores storyboard + asset completeness without prior context."""
-    import sqlite3
     import json as _json
+    import sqlite3
 
     conn = sqlite3.connect(_DB)
     conn.row_factory = sqlite3.Row
@@ -311,26 +310,20 @@ def _rate_episode(episode_id: str) -> dict:
 
     sb = _json.loads(ep["storyboard_json"] or "[]")
     scenes = sb if isinstance(sb, list) else sb.get("scenes", [])
-    # An episode without an output path has no assets to score. Path("") would
-    # resolve to the current working directory and glob it by accident.
     out = Path(ep["output_path"]) if ep["output_path"] else None
     n = len(scenes)
 
-    # ── heuristic scoring ────────────────────────────────────────────────────
     def _clamp(v: float) -> float:
         return round(max(1.0, min(10.0, v)), 1)
 
-    # storytelling: penalise short narrations and missing beats
     narr_lens = [len(s.get("narration", "")) for s in scenes]
     avg_narr = sum(narr_lens) / n if n else 0
     storytelling = _clamp(5.0 + min(avg_narr / 200, 1) * 4 - (narr_lens.count(0) / n * 3 if n else 0))
 
-    # visual_variety: unique visual descriptions ratio
     visuals = [s.get("visual_description", "")[:60].lower() for s in scenes]
     unique_ratio = len(set(visuals)) / n if n else 0
     visual_variety = _clamp(unique_ratio * 10)
 
-    # prompt_quality: validate prompts with validation module
     from .validation import validate_image_prompt
 
     prompt_errors: list[int] = []
@@ -340,7 +333,6 @@ def _rate_episode(episode_id: str) -> dict:
             prompt_errors.append(s.get("number", 0))
     prompt_quality = _clamp(10 - (len(prompt_errors) / n * 5 if n else 0))
 
-    # pacing: variance in narration lengths (high variance = good pacing)
     if n > 1:
         mean = avg_narr
         variance = sum((length - mean) ** 2 for length in narr_lens) / n
@@ -348,7 +340,6 @@ def _rate_episode(episode_id: str) -> dict:
     else:
         pacing = 5.0
 
-    # asset_completeness: images/videos present on disk
     if out is not None and out.exists():
         images = list(out.glob("scene_*.png")) + list(out.glob("scene_*.jpg"))
         videos = list(out.glob("scene_*.mp4")) + list(out.glob("scene_*.webm"))
@@ -358,7 +349,6 @@ def _rate_episode(episode_id: str) -> dict:
     else:
         asset_completeness = 1.0
 
-    # youtube_retention: heuristic from scene count, narration density, and ending strength
     last_narr = scenes[-1].get("narration", "") if scenes else ""
     has_hook = any(
         k in (scenes[0].get("narration", "") if scenes else "").lower()
@@ -394,8 +384,8 @@ def _rate_episode(episode_id: str) -> dict:
 
 def _regenerate_scenes(episode_id: str, scene_numbers: list[int], reason: str) -> dict:
     """Mark specific scenes for regeneration and re-run assets job for them."""
-    import sqlite3
     import json as _json
+    import sqlite3
 
     conn = sqlite3.connect(_DB)
     conn.row_factory = sqlite3.Row
@@ -422,7 +412,6 @@ def _regenerate_scenes(episode_id: str, scene_numbers: list[int], reason: str) -
     conn.commit()
     conn.close()
 
-    # Re-run assets job
     repo, _ = _deps()
     job_id = repo.create_job(episode_id, "assets")
     from .jobs import JobRunner

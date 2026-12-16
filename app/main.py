@@ -1,18 +1,21 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from fastapi import BackgroundTasks, FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from .agent_roles import ROLE_ORDER
 from .audio import AudioSettings, configured_audio_provider
 from .domain import EpisodeStatus, transitions
 from .discovery import RedditSourceProvider
@@ -20,11 +23,214 @@ from .jobs import JobRunner, apply_director_pacing
 from .media import CanvasCDPSettings, configured_media_provider, public_media_status
 from .production import EpisodeProductionService
 from .providers import ProviderSettings, configured_llm_provider, public_provider_status
-from .repository import StudioRepository
+from .repository import StudioRepository, utc_now
 
 
 _VIDEO_CONTAINERS = (b"\x1aE\xdf\xa3", b"ftyp", b"qt  ")  # EBML (WebM/MKV), MP4, QuickTime
 _EPISODE_WRITE_LOCKS: dict[str, threading.Lock] = {}
+
+#: How often the SSE stream re-reads `job_events` and the `jobs` table. Two seconds is
+#: well under the 5s polling the UI spec (§4) accepts, and cheap: the tables are tiny.
+_SSE_POLL_SECONDS = max(0.25, float(os.environ.get("NIGHTMARE_SSE_POLL_SECONDS", "2")))
+#: A comment frame every N seconds keeps proxies from closing an idle stream.
+_SSE_HEARTBEAT_SECONDS = max(2.0, float(os.environ.get("NIGHTMARE_SSE_HEARTBEAT_SECONDS", "15")))
+#: `job_events.id` is a random UUID, so it cannot order events. SQLite still gives the
+#: table an implicit rowid, which increases monotonically per insert — that is the cursor.
+_JOB_EVENT_SELECT = (
+    "SELECT e.rowid AS seq, e.id, e.job_id, e.level, e.message, e.created_at, "
+    "j.episode_id AS episode_id FROM job_events e LEFT JOIN jobs j ON j.id = e.job_id"
+)
+#: Fields the stream/queue views need; the raw rows also carry `result_json` payloads.
+_JOB_STREAM_FIELDS = (
+    "id",
+    "episode_id",
+    "kind",
+    "status",
+    "progress",
+    "error",
+    "created_at",
+    "started_at",
+    "finished_at",
+    "claimed_by",
+    "resource",
+    "attempts",
+)
+
+
+def sse_frame(event: str, data: Any, *, event_id: str | None = None) -> str:
+    """Serialise one server-sent event frame (`id:`, `event:`, one `data:` line each)."""
+    lines: list[str] = []
+    if event_id is not None:
+        lines.append(f"id: {event_id}")
+    lines.append(f"event: {event}")
+    payload = json.dumps(data, ensure_ascii=False, default=str)
+    lines.extend(f"data: {line}" for line in (payload.splitlines() or [""]))
+    return "\n".join(lines) + "\n\n"
+
+
+def read_job_events(
+    repository: StudioRepository,
+    *,
+    after_seq: int = 0,
+    episode_id: str | None = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Return `job_events` newer than `after_seq`, oldest first.
+
+    `app/repository.py` only exposes `list_job_events(job_id)`, which would need one query
+    per job per poll. Reusing the repository's own connection context (row factory,
+    per-connection pragmas) keeps a single query without duplicating the schema.
+    """
+    query = f"{_JOB_EVENT_SELECT} WHERE e.rowid > ?"
+    params: list[Any] = [int(after_seq)]
+    if episode_id:
+        query += " AND j.episode_id = ?"
+        params.append(episode_id)
+    query += " ORDER BY e.rowid LIMIT ?"
+    params.append(max(1, int(limit)))
+    with repository._connection() as conn:  # noqa: SLF001 - repository owns the connection recipe
+        rows = conn.execute(query, params).fetchall()
+    return [dict(row) for row in rows]
+
+
+def recent_job_events(
+    repository: StudioRepository, *, episode_id: str | None = None, limit: int = 25
+) -> list[dict[str, Any]]:
+    """Return the newest `limit` events, oldest first, so a fresh client sees context."""
+    query = _JOB_EVENT_SELECT
+    params: list[Any] = []
+    if episode_id:
+        query += " WHERE j.episode_id = ?"
+        params.append(episode_id)
+    query += " ORDER BY e.rowid DESC LIMIT ?"
+    params.append(max(1, int(limit)))
+    with repository._connection() as conn:  # noqa: SLF001
+        rows = conn.execute(query, params).fetchall()
+    return [dict(row) for row in reversed(rows)]
+
+
+def current_job_event_seq(repository: StudioRepository, *, episode_id: str | None = None) -> int:
+    """Highest `job_events` rowid already in the table (the stream start cursor)."""
+    query = "SELECT COALESCE(MAX(e.rowid), 0) FROM job_events e LEFT JOIN jobs j ON j.id = e.job_id"
+    params: list[Any] = []
+    if episode_id:
+        query += " WHERE j.episode_id = ?"
+        params.append(episode_id)
+    with repository._connection() as conn:  # noqa: SLF001
+        row = conn.execute(query, params).fetchone()
+    return int(row[0] or 0) if row is not None else 0
+
+
+def collect_jobs(
+    repository: StudioRepository,
+    *,
+    episode_id: str | None = None,
+    status: str | None = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """All jobs newest first, across every episode, with the episode title attached.
+
+    `StudioRepository.list_jobs(episode_id)` is per-episode; the queue views need one
+    cross-episode list, so they are merged here instead of adding a repository method.
+    """
+    episodes = [repository.get_episode(episode_id)] if episode_id else repository.list_episodes()
+    wanted = {part.strip() for part in (status or "").split(",") if part.strip()}
+    rows: list[dict[str, Any]] = []
+    for episode in episodes:
+        if not episode:
+            continue
+        for job in repository.list_jobs(str(episode["id"])):
+            if wanted and str(job.get("status")) not in wanted:
+                continue
+            rows.append({**job, "episode_title": episode["title"], "episode_status": episode["status"]})
+    rows.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
+    return rows[: max(0, int(limit))]
+
+
+def job_stream_snapshot(
+    repository: StudioRepository, *, episode_id: str | None = None, limit: int = 200
+) -> list[dict[str, Any]]:
+    """Lean job rows for the SSE `jobs` event (no `result` payloads)."""
+    return [{field: job.get(field) for field in _JOB_STREAM_FIELDS} for job in collect_jobs(
+        repository, episode_id=episode_id, limit=limit
+    )]
+
+
+def _snapshot_digest(jobs: list[dict[str, Any]]) -> str:
+    return json.dumps(jobs, sort_keys=True, default=str)
+
+
+def event_stream(
+    repository: StudioRepository,
+    *,
+    episode_id: str | None = None,
+    replay: int = 25,
+    since: int = 0,
+    poll_seconds: float | None = None,
+    heartbeat_seconds: float | None = None,
+    max_events: int | None = None,
+) -> Iterator[str]:
+    """Yield SSE frames: `hello`, then `jobs` (on any change) and `log` (new `job_events`).
+
+    `max_events` caps how many frames the stream emits (keep-alive comments count), so a
+    bounded run such as `curl '.../api/events?limit=5'` finishes instead of streaming
+    forever. Without it the stream runs until the client disconnects.
+    """
+    poll = _SSE_POLL_SECONDS if poll_seconds is None else max(0.05, poll_seconds)
+    heartbeat = _SSE_HEARTBEAT_SECONDS if heartbeat_seconds is None else max(0.05, heartbeat_seconds)
+    emitted = 0
+
+    def budget_left() -> bool:
+        return max_events is None or emitted < int(max_events)
+
+    cursor = max(0, int(since))
+    history: list[dict[str, Any]] = []
+    if not cursor and replay:
+        history = recent_job_events(repository, episode_id=episode_id, limit=int(replay))
+        cursor = max((int(row["seq"]) for row in history), default=0)
+    if not cursor:
+        cursor = current_job_event_seq(repository, episode_id=episode_id)
+
+    yield sse_frame(
+        "hello",
+        {
+            "generated_at": utc_now(),
+            "poll_seconds": poll,
+            "heartbeat_seconds": heartbeat,
+            "episode_id": episode_id,
+            "sources": ["job_events", "jobs"],
+        },
+    )
+    emitted += 1
+    for row in history:
+        yield sse_frame("log", row, event_id=str(row["seq"]))
+        emitted += 1
+        if not budget_left():
+            return
+
+    digest: str | None = None
+    next_heartbeat = time.monotonic() + heartbeat
+    while budget_left():
+        snapshot = job_stream_snapshot(repository, episode_id=episode_id)
+        snapshot_digest = _snapshot_digest(snapshot)
+        if snapshot_digest != digest:
+            digest = snapshot_digest
+            yield sse_frame("jobs", {"generated_at": utc_now(), "jobs": snapshot}, event_id=str(cursor))
+            emitted += 1
+            if not budget_left():
+                return
+        for row in read_job_events(repository, after_seq=cursor, episode_id=episode_id):
+            cursor = int(row["seq"])
+            yield sse_frame("log", row, event_id=str(cursor))
+            emitted += 1
+            if not budget_left():
+                return
+        if time.monotonic() >= next_heartbeat:
+            next_heartbeat = time.monotonic() + heartbeat
+            yield ": keep-alive\n\n"
+            emitted += 1
+        time.sleep(poll)
+
 
 
 @contextmanager
@@ -106,6 +312,10 @@ class ReviewInput(BaseModel):
     gate: str
     decision: str
     note: str = Field(default="", max_length=4000)
+
+
+class OperatorFeedbackInput(BaseModel):
+    note: str = Field(min_length=1, max_length=4000)
 
 
 class EpisodeUpdate(BaseModel):
@@ -526,6 +736,793 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             raise HTTPException(status_code=404, detail="Job not found")
         return repository.list_job_events(job_id)
 
+    # ── Realtime stream + read-only views for the 8-route UI (D-107) ──────────
+    # Every route below reads data that already exists in `data/studio.db`. Where a
+    # view has no backing table yet the endpoint answers with an explicit
+    # {"state": "unavailable"|"empty", "detail": ...} instead of inventing numbers.
+
+    def provider_payload() -> dict[str, dict[str, Any]]:
+        return {**public_provider_status(provider_settings), "media": public_media_status(media_settings)}
+
+    def job_brief(job: dict[str, Any]) -> dict[str, Any]:
+        return {field: job.get(field) for field in ("id", "kind", "status", "progress", "created_at", "finished_at")}
+
+    def episode_brief(episode: dict[str, Any]) -> dict[str, Any]:
+        ep_id = str(episode["id"])
+        jobs = repository.list_jobs(ep_id)
+        open_jobs = [job for job in jobs if job["status"] in {"queued", "running"}]
+        newest = jobs[0] if jobs else None
+        done_statuses = {"final_approved", "published", "awaiting_final_review"}
+        blocked_reason = ""
+        if episode["status"] == "failed":
+            blocked_reason = "episode status is failed"
+        elif episode["status"] not in done_statuses and newest is not None and newest["status"] == "failed":
+            blocked_reason = str(newest.get("error") or f"{newest['kind']} job failed")
+        media = _episode_media_summary(ep_id)
+        verdict = repository.get_qc_verdict(ep_id)
+        sb_count = len(episode.get("storyboard") or [])
+        return {
+            "id": ep_id,
+            "project_id": episode["project_id"],
+            "title": episode["title"],
+            "status": episode["status"],
+            "updated_at": episode["updated_at"],
+            "source_url": episode.get("source_url", ""),
+            "scene_count": media["scene_count"] or sb_count,
+            "cost_total": episode.get("cost_total", 0),
+            "open_jobs": len(open_jobs),
+            "latest_job": job_brief(newest) if newest else None,
+            "blocked_reason": blocked_reason,
+            "thumbnail_url": media["thumbnail_url"],
+            "master_video_url": media["master_video_url"],
+            "duration_seconds": media["duration_seconds"],
+            "size_mb": media["size_mb"],
+            "youtube": media["youtube"],
+            "qc_overall": verdict.get("overall") if isinstance(verdict, dict) else None,
+        }
+
+    @app.get("/api/events")
+    def api_events(
+        request: Request,
+        episode_id: str | None = None,
+        replay: int = Query(default=25, ge=0, le=500),
+        limit: int | None = Query(default=None, ge=1, le=1000),
+    ) -> StreamingResponse:
+        """Server-sent events sourced from `job_events` (log) and `jobs` (status/progress).
+
+        Frame shapes (one JSON object per `data:` line):
+
+        * `event: hello`  `{generated_at, poll_seconds, heartbeat_seconds, episode_id, sources}`
+        * `event: jobs`   `{generated_at, jobs: [{id, episode_id, kind, status, progress, error,
+          created_at, started_at, finished_at, claimed_by, resource, attempts}]}` — only when
+          the job table changes.
+        * `event: log`    `{seq, id, job_id, level, message, created_at, episode_id}` — one per
+          new `job_events` row; the SSE `id:` is `seq`, so a browser reconnect sends
+          `Last-Event-ID` and resumes exactly where it stopped.
+
+        `?limit=N` ends the stream after N frames (curl/debug); `?replay=N` replays the
+        newest N log rows on connect.
+        """
+        last_event_id = (request.headers.get("last-event-id") or "").strip()
+        since = int(last_event_id) if last_event_id.isdigit() else 0
+        return StreamingResponse(
+            event_stream(repository, episode_id=episode_id, replay=replay, since=since, max_events=limit),
+            media_type="text/event-stream",
+            headers={
+                "cache-control": "no-cache, no-transform",
+                "connection": "keep-alive",
+                "x-accel-buffering": "no",
+            },
+        )
+
+    @app.get("/api/control")
+    def control() -> dict[str, Any]:
+        """Everything the Control screen renders, in one read."""
+        from . import bgm, mode_b
+        from .channel_manager import load_channel_manager_policy
+
+        episodes = [episode_brief(episode) for episode in repository.list_episodes()]
+        jobs = collect_jobs(repository, limit=500)
+        by_status = {
+            status: sum(1 for job in jobs if job.get("status") == status)
+            for status in ("queued", "running", "failed", "completed")
+        }
+        policy = load_channel_manager_policy()
+        cadence = policy.get("daily_publish_schedule") or {}
+        tpl_root = mode_b.DEFAULT_TEMPLATES_DIR
+        all_tpls = list(tpl_root.glob("*.html")) if tpl_root.is_dir() else []
+        yt_published = [e for e in episodes if (e.get("youtube") or {}).get("youtube_video_id") or e["status"] == "published"]
+        with_master = [e for e in episodes if e.get("master_video_url")]
+        return {
+            "generated_at": utc_now(),
+            "episodes": episodes,
+            "queue": by_status,
+            "active_jobs": [
+                {
+                    "id": job["id"],
+                    "episode_id": job.get("episode_id"),
+                    "episode_title": job.get("episode_title"),
+                    "kind": job["kind"],
+                    "status": job["status"],
+                    "progress": job.get("progress", 0),
+                }
+                for job in jobs
+                if job.get("status") in {"queued", "running"}
+            ],
+            "blocked": [item for item in episodes if item["blocked_reason"]],
+            "providers": provider_payload(),
+            "counts": {
+                "projects": len(repository.list_projects()),
+                "episodes": len(episodes),
+                "published": len(yt_published),
+                "rendered_masters": len(with_master),
+            },
+            "studio_assets": {
+                "templates_total": len(all_tpls),
+                "action_templates": sum(1 for p in all_tpls if p.name.startswith("action_")),
+                "bgm_tracks": len(bgm.discover_bgm_tracks()),
+                "mode_b_gpu": mode_b.resolve_gpu_enabled(),
+                "agent_roles": len(ROLE_ORDER),
+            },
+            "credit": {
+                "state": "ok",
+                "detail": "Mode B (production_mode='code') dùng 0 Google Flow credit.",
+            },
+            "metrics_30d": {
+                "state": "ok" if yt_published else "empty",
+                "published_count": len(yt_published),
+                "detail": f"{len(yt_published)} tập đã lên kênh YouTube · theo dõi tự động mốc 12h/24h/48h.",
+            },
+            "schedule": {
+                "state": "ok" if cadence.get("enabled") else "empty",
+                "publish_hour_vn": int(cadence.get("publish_hour_vn", 17)),
+                "production_cron_local": str(cadence.get("production_cron_local", "0 9 * * *")),
+                "detail": f"Tự động 1 tập/ngày · hẹn Public lúc {int(cadence.get('publish_hour_vn', 17)):02d}:00 GMT+7.",
+            },
+        }
+
+    @app.get("/api/jobs")
+    def all_jobs(
+        status: str | None = None,
+        episode_id: str | None = None,
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> list[dict[str, Any]]:
+        """Cross-episode job list (newest first). `status` accepts a comma-separated set."""
+        if episode_id:
+            episode_or_404(episode_id)
+        return collect_jobs(repository, episode_id=episode_id, status=status, limit=limit)
+
+    @app.get("/api/agent/tasks")
+    def agent_tasks(role: str | None = None, limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+        """Pending `agent_tasks` per role — the work the studio is waiting on the agent for."""
+        try:
+            pending = repository.list_pending_tasks(role, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "roles": list(ROLE_ORDER),
+            "pending": pending,
+            "pending_total": len(pending),
+            "by_role": {name: sum(1 for task in pending if task.get("role") == name) for name in ROLE_ORDER},
+            "detail": "Only pending tasks are readable; submitted agent_tasks have no accessor yet.",
+        }
+
+    def _episode_media_summary(episode_id: str) -> dict[str, Any]:
+        out_dir = db_path.parent / "outputs" / episode_id
+        if not out_dir.is_dir():
+            return {
+                "master_video_url": None,
+                "thumbnail_url": None,
+                "backup_thumbnail_url": None,
+                "qc_frames": [],
+                "youtube": None,
+                "scene_count": 0,
+                "duration_seconds": None,
+                "size_mb": None,
+            }
+        master = out_dir / "final_master_with_voiceover.mp4"
+        thumb = next(
+            (p for name in ("thumbnail_v2_dread.jpg", "thumbnail_youtube.jpg") if (p := out_dir / name).is_file()),
+            None,
+        )
+        backup_thumb = out_dir / "thumbnail_v2_backup_cctv.jpg"
+        qc_dir = out_dir / "qc_frames"
+        qc_frames = (
+            [f"/api/media/episode/{episode_id}/qc_frames/{p.name}" for p in sorted(qc_dir.glob("*.png"))]
+            if qc_dir.is_dir()
+            else []
+        )
+        yt_meta = None
+        yt_file = out_dir / "youtube_publication.json"
+        if yt_file.is_file():
+            try:
+                yt_meta = json.loads(yt_file.read_text(encoding="utf-8"))
+            except Exception:
+                yt_meta = None
+        scene_count = 0
+        duration_s = None
+        tl_file = out_dir / "timeline.json"
+        if tl_file.is_file():
+            try:
+                tl = json.loads(tl_file.read_text(encoding="utf-8"))
+                if isinstance(tl, list) and tl:
+                    scene_count = len(tl)
+                    duration_s = round(float(tl[-1].get("end_time", 0.0) or 0.0), 2)
+            except Exception:
+                pass
+        return {
+            "master_video_url": f"/api/media/episode/{episode_id}/{master.name}" if master.is_file() else None,
+            "thumbnail_url": f"/api/media/episode/{episode_id}/{thumb.name}" if thumb else None,
+            "backup_thumbnail_url": (
+                f"/api/media/episode/{episode_id}/{backup_thumb.name}" if backup_thumb.is_file() else None
+            ),
+            "qc_frames": qc_frames,
+            "youtube": yt_meta,
+            "scene_count": scene_count,
+            "duration_seconds": duration_s,
+            "size_mb": round(master.stat().st_size / (1024 * 1024), 1) if master.is_file() else None,
+        }
+
+    @app.get("/api/media/episode/{episode_id}/{rel_path:path}")
+    def stream_episode_media(episode_id: str, rel_path: str) -> FileResponse:
+        base_dir = (db_path.parent / "outputs" / episode_id).resolve()
+        target = (base_dir / rel_path).resolve()
+        try:
+            target.relative_to(base_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="Invalid media path") from exc
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="Media file not found")
+        return FileResponse(target)
+
+    @app.get("/api/media/music/{filename}")
+    def stream_music_track(filename: str) -> FileResponse:
+        from .bgm import DEFAULT_BGM_DIR
+
+        base_dir = DEFAULT_BGM_DIR.resolve()
+        target = (base_dir / filename).resolve()
+        try:
+            target.relative_to(base_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="Invalid audio path") from exc
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="Music track not found")
+        return FileResponse(target)
+
+    @app.get("/api/episodes/{episode_id}/review")
+    def episode_review(episode_id: str) -> dict[str, Any]:
+        """Review screen payload: product state, QC verdict, media, 8-agent tasks & packaging."""
+        episode = episode_or_404(episode_id)
+        decisions = [
+            {**decision, "scope": "episode"} for decision in repository.list_decisions(episode_id=episode_id, limit=50)
+        ]
+        known = {decision["id"] for decision in decisions}
+        for decision in repository.list_decisions(project_id=str(episode["project_id"]), limit=50):
+            if decision["id"] not in known:
+                decisions.append({**decision, "scope": "project"})
+        verdict = repository.get_qc_verdict(episode_id)
+        latest_jobs = repository.list_jobs(episode_id)[:50]
+        acting = repository.get_acting_direction(episode_id)
+        rig_counts: dict[str, int] = {}
+        if acting and isinstance(acting.get("scenes"), list):
+            for sc in acting["scenes"]:
+                rm = str(sc.get("rig_mode", "none"))
+                rig_counts[rm] = rig_counts.get(rm, 0) + 1
+        with repository._connection() as conn:
+            ep_tasks = [
+                {
+                    "id": str(r["id"]),
+                    "role": str(r["role"]),
+                    "kind": str(r["kind"]),
+                    "status": str(r["status"]),
+                    "updated_at": str(r["updated_at"]),
+                }
+                for r in conn.execute(
+                    "SELECT id, role, kind, status, updated_at FROM agent_tasks WHERE episode_id = ? ORDER BY created_at ASC",
+                    (episode_id,),
+                ).fetchall()
+            ]
+        return {
+            "generated_at": utc_now(),
+            "episode": episode,
+            "media": _episode_media_summary(episode_id),
+            "acting_direction": (
+                {
+                    "summary": acting.get("summary", ""),
+                    "scene_count": acting.get("scene_count", 0),
+                    "rig_counts": rig_counts,
+                }
+                if acting
+                else None
+            ),
+            "packaging_review": repository.get_packaging_review(episode_id),
+            "checkpoints": repository.list_video_checkpoints(episode_id),
+            "agent_tasks": ep_tasks,
+            "verdict": verdict
+            or {
+                "state": "empty",
+                "detail": "quality_reports has no row for this episode.",
+            },
+            "decisions": decisions,
+            "reviews": repository.list_reviews(episode_id),
+            "jobs": latest_jobs,
+            "activity": repository.list_activity(episode_id)[:50],
+            "feedback": {
+                "endpoint": f"/api/episodes/{episode_id}/review",
+                "method": "POST",
+                "available": True,
+            },
+            "agent_replies": {
+                "state": "ok" if ep_tasks else "empty",
+                "count": len(ep_tasks),
+            },
+        }
+
+    @app.post("/api/episodes/{episode_id}/review", status_code=201)
+    def submit_operator_feedback(episode_id: str, payload: OperatorFeedbackInput) -> dict[str, Any]:
+        """Record operator feedback and hand it to the orchestrator role.
+
+        Two real writes, no approval gate: a record-only review row (`gate=operator_feedback`,
+        which is not a workflow gate so no state moves) and one `agent_tasks` row in the
+        orchestrator queue (D-88: the task table is the only dispatch channel).
+        """
+        episode = episode_or_404(episode_id)
+        note = payload.note.strip()
+        if not note:
+            raise HTTPException(status_code=422, detail="Feedback note must not be empty")
+        review = repository.add_review(
+            episode_id, gate="operator_feedback", decision="changes_requested", note=note
+        )
+        task = repository.create_task(
+            "orchestrator",
+            "operator_feedback",
+            {"note": note},
+            episode_id=episode_id,
+            project_id=str(episode["project_id"]),
+        )
+        repository.add_activity(episode_id, "operator", "Operator feedback recorded for orchestrator")
+        return {"review": review, "task": task}
+
+    @app.get("/api/projects/{project_id}/bible")
+    def project_bible(project_id: str) -> dict[str, Any]:
+        """Channel Bible: lore, roster, relationship map, real environments/props & art direction."""
+        import yaml
+
+        from .acting_direction import load_acting_policy
+        from .channel_manager import load_channel_manager_policy
+
+        project = repository.get_project(project_id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        characters = repository.list_characters(project_id)
+
+        # Build relationship graph edges directly from characters.relationships_json
+        edges: list[dict[str, str]] = []
+        for ch in characters:
+            raw_rel = ch.get("relationships")
+            if raw_rel is None:
+                try:
+                    raw_rel = json.loads(str(ch.get("relationships_json") or "{}"))
+                except Exception:
+                    raw_rel = {}
+            if isinstance(raw_rel, dict):
+                for target_name, desc in raw_rel.items():
+                    edges.append({"source": str(ch["name"]), "target": str(target_name), "relation": str(desc)})
+
+        # Collect real environments (bg_*.png) & props (prop_*.png, door_*.png) from project episodes
+        locations: list[dict[str, str]] = []
+        props: list[dict[str, str]] = []
+        ep_rows = [e for e in repository.list_episodes() if str(e.get("project_id")) == project_id]
+        for ep in ep_rows:
+            assets_dir = db_path.parent / "outputs" / str(ep["id"]) / "assets"
+            if not assets_dir.is_dir():
+                continue
+            for p in sorted(assets_dir.glob("bg_*.png")):
+                locations.append({
+                    "name": p.stem.replace("bg_", "").replace("_", " ").title(),
+                    "file": p.name,
+                    "episode_id": str(ep["id"]),
+                    "episode_title": str(ep["title"]),
+                    "image_url": f"/api/media/episode/{ep['id']}/assets/{p.name}",
+                })
+            for pat in ("prop_*.png", "door_*.png", "victor_torch_arm.png"):
+                for p in sorted(assets_dir.glob(pat)):
+                    props.append({
+                        "name": p.stem.replace("prop_", "").replace("_", " ").title(),
+                        "file": p.name,
+                        "episode_id": str(ep["id"]),
+                        "episode_title": str(ep["title"]),
+                        "image_url": f"/api/media/episode/{ep['id']}/assets/{p.name}",
+                    })
+
+        # Read real Art Direction from YAML config files (D-96)
+        cfg_root = Path(__file__).resolve().parents[1] / "config" / "prompt"
+        narrator_cfg: dict[str, Any] = {}
+        narrator_yaml = cfg_root / "narrator_victor_kane.yaml"
+        if narrator_yaml.is_file():
+            narrator_cfg = yaml.safe_load(narrator_yaml.read_text(encoding="utf-8")) or {}
+        acting_cfg = load_acting_policy()
+        cm_cfg = load_channel_manager_policy()
+
+        return {
+            "generated_at": utc_now(),
+            "project": project,
+            "roster": repository.character_roster_summary(project_id),
+            "characters": characters,
+            "relationships": edges,
+            "digest": {
+                "current": repository.get_character_digest(project_id),
+                "superseded_count": len(repository.get_character_digest(project_id, status="superseded")),
+            },
+            "environments": {
+                "state": "ok" if (locations or props) else "empty",
+                "locations": locations[:40],
+                "props": props[:24],
+                "detail": f"{len(locations)} góc nền & {len(props)} đạo cụ thực tế từ các tập đã dựng.",
+            },
+            "art_direction": {
+                "state": "ok",
+                "mode_a_flow": {
+                    "summary": "Mode A (Google Flow / FlowKit): video AI điện ảnh (Omni 1.1/1.2, tối đa 10s/clip) + ảnh Nano Banana Pro.",
+                    "video_model": media_settings.flow_model_video,
+                    "image_model": media_settings.flow_model_image,
+                    "resolution": media_settings.flow_video_resolution,
+                },
+                "mode_b_code": {
+                    "summary": "Mode B (HyperFrames GPU + 8-Agent): gothic noir graphic-novel cel-shaded, tối thiểu 18 nền/tập, khớp rig 2D phân tầng cho thực thể.",
+                    "rig_modes": list((acting_cfg.rig_modes or {}).keys()),
+                },
+                "thumbnail_style": cm_cfg.get("thumbnail_rules") or {},
+                "narrator_voice": {
+                    "preset": audio_settings.default_voice,
+                    "speed": audio_settings.speed,
+                    "perspective": narrator_cfg.get("perspective", "first_person_victor_kane"),
+                    "stages": narrator_cfg.get("stages") or [],
+                },
+            },
+        }
+
+    @app.patch("/api/projects/{project_id}/bible")
+    def update_project_bible(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Allow operator to edit and persist Channel Bible lore in studio.db."""
+        project = repository.get_project(project_id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        updates: dict[str, Any] = {}
+        if "brand_bible" in payload:
+            updates["brand_bible"] = str(payload["brand_bible"])
+        if "description" in payload:
+            updates["description"] = str(payload["description"])
+        if not updates:
+            raise HTTPException(status_code=422, detail="Provide brand_bible or description")
+        updated = repository.update_project(project_id, **updates)
+        return {"generated_at": utc_now(), "project": updated}
+
+    @app.get("/api/library")
+    def library() -> dict[str, Any]:
+        from . import bgm, mode_b
+
+        templates = []
+        tpl_root = mode_b.DEFAULT_TEMPLATES_DIR
+        if tpl_root.is_dir():
+            for p in sorted(tpl_root.glob("*.html")):
+                ph = mode_b.extract_template_placeholders(p.read_text(encoding="utf-8"))
+                templates.append({
+                    "template": p.name,
+                    "is_action": p.name.startswith("action_"),
+                    "asset_placeholders": ph["assets"],
+                    "variable_placeholders": ph["variables"],
+                })
+        music_tracks = [
+            {
+                "name": p.name,
+                "size_kb": round(p.stat().st_size / 1024, 1),
+                "audio_url": f"/api/media/music/{p.name}",
+            }
+            for p in bgm.discover_bgm_tracks()
+        ]
+        rendered_episodes = []
+        for ep in repository.list_episodes():
+            media = _episode_media_summary(ep["id"])
+            if media["master_video_url"] or media["thumbnail_url"] or media["qc_frames"]:
+                rendered_episodes.append({
+                    "id": ep["id"],
+                    "title": ep["title"],
+                    "status": ep["status"],
+                    "updated_at": ep["updated_at"],
+                    **media,
+                })
+        return {
+            "state": "ok",
+            "generated_at": utc_now(),
+            "templates": templates,
+            "music_tracks": music_tracks,
+            "rendered_episodes": rendered_episodes,
+            "music_dir": str(bgm.DEFAULT_BGM_DIR),
+        }
+
+    @app.get("/api/schedule")
+    def schedule() -> dict[str, Any]:
+        from .channel_manager import load_channel_manager_policy
+
+        policy = load_channel_manager_policy()
+        cadence = policy.get("daily_publish_schedule") or {}
+        episodes = repository.list_episodes()
+        published = []
+        queued = []
+        for episode in episodes:
+            media = _episode_media_summary(episode["id"])
+            yt = media.get("youtube") or {}
+            item = {
+                "id": episode["id"],
+                "title": yt.get("title") or episode["title"],
+                "status": episode["status"],
+                "updated_at": episode["updated_at"],
+                "youtube_video_id": yt.get("youtube_video_id"),
+                "watch_url": yt.get("watch_url"),
+                "studio_url": yt.get("studio_url"),
+                "privacy": yt.get("privacy"),
+                "publish_at": yt.get("publish_at"),
+                "thumbnail_url": media.get("thumbnail_url"),
+            }
+            if yt.get("publish_at"):
+                queued.append(item)
+            elif yt.get("youtube_video_id") or episode["status"] == "published":
+                published.append(item)
+        return {
+            "generated_at": utc_now(),
+            "cadence": cadence,
+            "due": {
+                "state": "ok" if queued else "empty",
+                "items": queued,
+                "detail": "Tập đã upload lên YouTube và đang chờ đến giờ tự động Public (17:00 VN).",
+            },
+            "published": {
+                "state": "ok" if published else "empty",
+                "items": published,
+                "detail": "Các tập đã đẩy lên kênh Mr. Kane's Horror Stories.",
+            },
+            "planned": {
+                "state": "ok" if cadence.get("enabled") else "empty",
+                "cadence": cadence,
+                "detail": (
+                    f"Lịch sản xuất tự động: 1 tập/ngày, hẹn Public lúc "
+                    f"{int(cadence.get('publish_hour_vn', 17)):02d}:00 GMT+7 (cron {cadence.get('production_cron_local', '0 9 * * *')})."
+                ),
+            },
+        }
+
+    @app.get("/api/analytics")
+    def analytics() -> dict[str, Any]:
+        from .channel_manager import load_channel_manager_policy
+
+        policy = load_channel_manager_policy()
+        metrics = repository.list_video_metrics(limit=200)
+        learnings = repository.list_channel_learnings(limit=30)
+        checkpoints: list[dict[str, Any]] = []
+        packaging_reviews: list[dict[str, Any]] = []
+        published_videos: list[dict[str, Any]] = []
+        for ep in repository.list_episodes():
+            checkpoints.extend(repository.list_video_checkpoints(ep["id"]))
+            pr = repository.get_packaging_review(ep["id"])
+            if pr:
+                packaging_reviews.append({"episode_title": ep["title"], **pr})
+            media = _episode_media_summary(ep["id"])
+            if media.get("youtube"):
+                published_videos.append({
+                    "episode_id": ep["id"],
+                    "episode_title": ep["title"],
+                    "thumbnail_url": media.get("thumbnail_url"),
+                    **media["youtube"],
+                })
+        projects = repository.list_projects()
+        strategy = repository.get_strategy(str(projects[0]["id"])) if projects else None
+        return {
+            "generated_at": utc_now(),
+            "metrics": metrics,
+            "metrics_state": "ok" if (metrics or checkpoints or published_videos) else "empty",
+            "published_videos": published_videos,
+            "checkpoints": checkpoints,
+            "learnings": learnings,
+            "packaging_reviews": packaging_reviews,
+            "strategy": strategy,
+            "benchmarks": policy.get("benchmark_channels") or [],
+            "retention": {
+                "state": "ok" if (strategy and strategy.get("retention_feedback")) else "monitoring",
+                "feedback": (strategy or {}).get("retention_feedback"),
+                "detail": "Biểu đồ retention sẽ tự đổ về ở mốc 24h / 48h qua monitor_youtube_checkpoints.py.",
+            },
+            "competitors": {
+                "state": "ok",
+                "channels": policy.get("benchmark_channels") or [],
+            },
+            "decisions": repository.list_decisions(limit=50),
+            "youtube": public_provider_status(provider_settings)["youtube"],
+        }
+
+    def _preferred_project_id(projects: list[dict[str, Any]], requested: str | None) -> str:
+        if requested:
+            return requested
+        for p in projects:
+            if "victor kane" in str(p.get("name", "")).lower():
+                return str(p["id"])
+        return str(projects[0]["id"]) if projects else ""
+
+    def _read_flow_accounts_safe() -> dict[str, Any]:
+        fa_path = db_path.parent / "flow-accounts.json"
+        if not fa_path.is_file():
+            return {"state": "empty", "active_account": None, "accounts": []}
+        try:
+            raw = json.loads(fa_path.read_text(encoding="utf-8-sig"))
+            accounts = []
+            for idx, acc in enumerate(raw.get("accounts") or [], start=1):
+                if isinstance(acc, dict):
+                    accounts.append({
+                        "index": acc.get("index", acc.get("id", idx)),
+                        "label": acc.get("label") or acc.get("name") or f"Account {idx}",
+                        "project_id": acc.get("project_id", ""),
+                        "status": acc.get("status", "ready"),
+                    })
+            return {
+                "state": "ok",
+                "active_account": raw.get("active_account"),
+                "total": len(accounts),
+                "accounts": accounts,
+            }
+        except Exception as exc:
+            return {"state": "error", "detail": str(exc), "accounts": []}
+
+    @app.get("/api/settings")
+    def settings_view(project_id: str | None = None) -> dict[str, Any]:
+        """Provider/strategy/editable config surface covering BOTH Mode A (Flow) & Mode B (GPU)."""
+        from . import mode_b
+        from .channel_manager import load_channel_manager_policy
+
+        projects = repository.list_projects()
+        active_project_id = _preferred_project_id(projects, project_id)
+        strategy = repository.get_strategy(active_project_id) if active_project_id else None
+        cm_policy = load_channel_manager_policy()
+        cadence = cm_policy.get("daily_publish_schedule") or {}
+        thresh = cm_policy.get("diagnostic_thresholds") or {}
+        strat_dict = strategy if isinstance(strategy, dict) else {}
+
+        audio_status: dict[str, Any] = {
+            "mode": audio_settings.audio_mode,
+            "voice": audio_settings.default_voice,
+            "model": audio_settings.default_model,
+            "language": audio_settings.language,
+            "speed": audio_settings.speed,
+            "num_step": audio_settings.num_step,
+            "guidance_scale": audio_settings.guidance_scale,
+            "configured": audio_settings.audio_mode == "voice_studio",
+        }
+        if audio_settings.audio_mode == "deterministic":
+            audio_status["warning"] = (
+                "audio_mode=deterministic synthesises pink noise; AGENTS.md section 4.1 forbids "
+                "shipping an episode built with it."
+            )
+        editable_config = {
+            "project_id": active_project_id,
+            "default_production_mode": str(strat_dict.get("default_production_mode") or "code"),
+            "mode_b_gpu": bool(strat_dict.get("mode_b_gpu", mode_b.resolve_gpu_enabled())),
+            "mode_a_video_model": str(strat_dict.get("mode_a_video_model") or media_settings.flow_model_video),
+            "mode_a_image_model": str(strat_dict.get("mode_a_image_model") or media_settings.flow_model_image),
+            "mode_a_video_duration": int(strat_dict.get("mode_a_video_duration") or media_settings.flow_video_duration),
+            "bgm_volume": float(strat_dict.get("bgm_volume", 0.22)),
+            "daily_publish_enabled": bool(cadence.get("enabled", True)),
+            "publish_hour_vn": int(cadence.get("publish_hour_vn", 17)),
+            "production_cron_local": str(cadence.get("production_cron_local", "0 9 * * *")),
+            "min_ctr_pct": float(thresh.get("min_ctr_pct", 4.0)),
+            "min_avg_view_pct": float(thresh.get("min_avg_view_pct", 35.0)),
+        }
+        return {
+            "generated_at": utc_now(),
+            "providers": {**provider_payload(), "audio": audio_status},
+            "editable_config": editable_config,
+            "flow_accounts": _read_flow_accounts_safe(),
+            "media_config": {
+                "image_model": editable_config["mode_a_image_model"],
+                "video_model": editable_config["mode_a_video_model"],
+                "video_duration_seconds": editable_config["mode_a_video_duration"],
+                "aspect_ratio": media_settings.flow_aspect_ratio,
+                "resolution": media_settings.flow_video_resolution,
+                "video_input_mode": media_settings.flow_video_input_mode,
+                "runner_backend": media_settings.flow_runner_backend,
+                "timeout_seconds": media_settings.timeout_seconds,
+            },
+            "strategy": strategy
+            or {
+                "state": "empty",
+                "project_id": active_project_id,
+                "detail": "Chưa có dòng project_strategy; bấm Lưu cấu hình để khởi tạo.",
+            },
+            "budget": {
+                "state": "ok",
+                "detail": "Mode A dùng Google Flow theo 7 account trong data/flow-accounts.json (clip <= 10s). Mode B dùng 0 Flow credit.",
+            },
+            "safety": {
+                "state": "available",
+                "kill_switch": repository.get_kill_switch(),
+                "detail": "Kill switch lưu trong studio.db — dừng toàn bộ worker ở ranh giới job kế tiếp.",
+            },
+            "system": {
+                "database_path": str(repository.database_path),
+                "output_root": str(repository.database_path.parent / "outputs"),
+                "log_files": "stdout của FastAPI & Next.js server",
+            },
+        }
+
+    @app.patch("/api/settings/config")
+    def update_settings_config(payload: dict[str, Any]) -> dict[str, Any]:
+        """Persist operator edits to channel_manager.yaml and project_strategy cleanly."""
+        import yaml
+
+        from .channel_manager import DEFAULT_POLICY_PATH, load_channel_manager_policy
+
+        projects = repository.list_projects()
+        project_id = _preferred_project_id(projects, payload.get("project_id"))
+        if not project_id:
+            raise HTTPException(status_code=404, detail="No project found to store strategy")
+
+        # 1. Validate & update channel_manager.yaml (schedule + diagnostic thresholds)
+        policy = load_channel_manager_policy()
+        cadence = policy.setdefault("daily_publish_schedule", {})
+        thresh = policy.setdefault("diagnostic_thresholds", {})
+
+        if "daily_publish_enabled" in payload:
+            cadence["enabled"] = bool(payload["daily_publish_enabled"])
+        if "publish_hour_vn" in payload:
+            hour = int(payload["publish_hour_vn"])
+            if not (0 <= hour <= 23):
+                raise HTTPException(status_code=422, detail="publish_hour_vn must be 0..23")
+            cadence["publish_hour_vn"] = hour
+            cadence["publish_utc_hour"] = (hour - 7) % 24
+        if "production_cron_local" in payload:
+            cadence["production_cron_local"] = str(payload["production_cron_local"]).strip() or "0 9 * * *"
+        if "min_ctr_pct" in payload:
+            thresh["min_ctr_pct"] = max(0.5, min(30.0, float(payload["min_ctr_pct"])))
+        if "min_avg_view_pct" in payload:
+            thresh["min_avg_view_pct"] = max(5.0, min(95.0, float(payload["min_avg_view_pct"])))
+
+        DEFAULT_POLICY_PATH.write_text(
+            yaml.safe_dump(policy, sort_keys=False, allow_unicode=True),
+            encoding="utf-8",
+        )
+
+        # 2. Update project_strategy in studio.db (Mode A/B selection, GPU, BGM volume)
+        current_strat = repository.get_strategy(project_id)
+        merged = dict(current_strat) if isinstance(current_strat, dict) else {}
+        if "default_production_mode" in payload:
+            mode_val = str(payload["default_production_mode"]).strip().lower()
+            if mode_val not in {"flow", "code"}:
+                raise HTTPException(status_code=422, detail="default_production_mode must be 'flow' (Mode A) or 'code' (Mode B)")
+            merged["default_production_mode"] = mode_val
+        if "mode_b_gpu" in payload:
+            merged["mode_b_gpu"] = bool(payload["mode_b_gpu"])
+        if "mode_a_video_model" in payload:
+            merged["mode_a_video_model"] = str(payload["mode_a_video_model"]).strip()
+        if "mode_a_image_model" in payload:
+            merged["mode_a_image_model"] = str(payload["mode_a_image_model"]).strip()
+        if "mode_a_video_duration" in payload:
+            dur = int(payload["mode_a_video_duration"])
+            if not (4 <= dur <= 10):
+                raise HTTPException(status_code=422, detail="mode_a_video_duration must be 4..10s (D-97)")
+            merged["mode_a_video_duration"] = dur
+        if "bgm_volume" in payload:
+            vol = float(payload["bgm_volume"])
+            if not (0.05 <= vol <= 0.8):
+                raise HTTPException(status_code=422, detail="bgm_volume must be 0.05..0.80")
+            merged["bgm_volume"] = round(vol, 3)
+
+        repository.update_strategy(
+            project_id,
+            merged,
+            "Operator updated studio configuration via /settings UI",
+            {"source": "settings_ui", "updated_keys": sorted(payload.keys())},
+            role="orchestrator",
+        )
+        return settings_view(project_id=project_id)
+
     @app.get("/")
     def index() -> FileResponse:
         return FileResponse(Path(__file__).parent / "static" / "index.html")
@@ -537,6 +1534,25 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
     @app.get("/styles.css")
     def styles() -> FileResponse:
         return FileResponse(Path(__file__).parent / "static" / "styles.css", media_type="text/css")
+
+    @app.post("/api/kill")
+    def kill_switch(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Bật/tắt kill switch toàn cục.
+
+        Trạng thái nằm trong DB nên worker ở process khác cũng dừng — không chỉ
+        tiến trình API. Kill switch dừng ở **ranh giới job**: job đang chạy
+        được chạy nốt, job kế tiếp thì không.
+        """
+        body = payload or {}
+        active = bool(body.get("active", True))
+        reason = str(body.get("reason") or "")
+        state = repository.set_kill_switch(active, reason)
+        return {"generated_at": utc_now(), **state}
+
+    @app.get("/api/kill")
+    def kill_switch_state() -> dict[str, Any]:
+        """Trạng thái kill switch hiện tại."""
+        return {"generated_at": utc_now(), **repository.get_kill_switch()}
 
     return app
 

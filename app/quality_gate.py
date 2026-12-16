@@ -7,6 +7,12 @@ Flow:
   3. Return final scores + pass/fail
 
 Does NOT auto-regenerate — CLI/MCP triggers that externally.
+
+The pass threshold and the narrative vocabulary (hook/opener patterns, tension
+beats, prompt markers) are DATA (D-96):
+  · the threshold lives in `config/rules/quality.yaml` (QUALITY-001)
+  · the vocabulary lives in `config/prompt/quality_rubric.yaml`
+The scoring FORMULA stays in code — it is the gate's behaviour, not its policy.
 """
 
 from __future__ import annotations
@@ -18,25 +24,42 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .nanobanana_prompt_rules import _BEAT_LIGHTING, _detect_beat
+from .nanobanana_prompt_rules import _detect_beat
+from .platform.config_loader import ConfigError, StudioConfig, load_config
+from .platform.rules import RuleSet, load_rule_set
 
+#: Fallback pass threshold. The REAL value comes from `config/rules/quality.yaml`
+#: (QUALITY-001) — see :func:`pass_threshold`. This constant only exists so old
+#: imports (``from app.quality_gate import PASS_THRESHOLD``) keep working; it is
+#: NOT what the gate compares against.
 PASS_THRESHOLD = 8.0
 
-# Abstract opening phrases that tank YouTube retention
-_ABSTRACT_OPENERS = re.compile(
-    r"^(men (call|say|believe|claim)|people (say|believe|claim|know)|"
-    r"they (say|call|believe)|legend|legend(s)? (say|hold|claim)|"
-    r"some (say|believe|claim)|it is said|it was said|in the|there (is|are|was|were))",
-    re.IGNORECASE,
-)
+#: The rule that declares the pass line.
+PASS_THRESHOLD_RULE_ID = "QUALITY-001-pass-threshold"
 
-# Scene-1 hook signals: starts with verb, sound word, or concrete noun-action
-_STRONG_HOOK = re.compile(
-    r"^(the (moment|night|day|screaming|sound|crack|slam|flash|blood)|"
-    r"(she|he|i|we|it)\s+\w+(ed|s)\b|"
-    r"(screaming|silence|darkness|footsteps|gunshot|crash|thud|whisper))",
-    re.IGNORECASE,
-)
+#: The stage the quality rule runs at.
+QUALITY_STAGE = "quality"
+
+
+def _config() -> StudioConfig:
+    """The active config tree (cached by the loader, hot-reloaded on edit)."""
+    return load_config()
+
+
+def pass_threshold() -> float:
+    """The QC pass line, read from `config/rules/quality.yaml`.
+
+    Falls back to :data:`PASS_THRESHOLD` (8.0) only when the rule is absent or
+    carries no numeric threshold — the same value, so the gate still behaves
+    identically. A broken `config/` raises :class:`ConfigError` (never a silent
+    fallback to another threshold).
+    """
+    threshold = load_rule_set().threshold(
+        PASS_THRESHOLD_RULE_ID,
+        op="numeric_lt",
+        field="avg",
+    )
+    return PASS_THRESHOLD if threshold is None else threshold
 
 
 # ---------------------------------------------------------------------------
@@ -85,15 +108,16 @@ def _score_storytelling(narrations: list[str], story_beats: list[str]) -> tuple[
     if not narrations:
         return 1.0, "no narrations"
 
+    rubric = _config().quality_rubric
     score = 5.0
     notes: list[str] = []
 
     n1 = narrations[0].strip()
     # Hook: scene 1 has an action/sound opening
-    if _STRONG_HOOK.match(n1):
+    if rubric.strong_hook(n1):
         score += 2.0
         notes.append("strong scene-1 hook")
-    elif _ABSTRACT_OPENERS.match(n1):
+    elif rubric.abstract_opener(n1):
         score -= 2.0
         notes.append("weak abstract opener scene 1")
 
@@ -107,8 +131,7 @@ def _score_storytelling(narrations: list[str], story_beats: list[str]) -> tuple[
 
     # Tension build: at least one beat in middle scenes is horror/dread/tension/violence
     middle_beats = story_beats[1:-1] if len(story_beats) > 2 else story_beats
-    tension_beats = {"horror", "dread", "tension", "violence", "eerie", "shock"}
-    if any(b in tension_beats for b in middle_beats):
+    if any(b in rubric.tension_beats for b in middle_beats):
         score += 1.0
         notes.append("tension beat in middle")
     else:
@@ -142,13 +165,15 @@ def _score_prompt_quality(visual_descriptions: list[str], story_beats: list[str]
     if not visual_descriptions:
         return 1.0, "no visual descriptions"
 
+    rubric = _config().quality_rubric
+    beat_lighting = _config().beat_lighting.beats
     avg_len = sum(len(v) for v in visual_descriptions) / len(visual_descriptions)
-    has_style_lock = sum(1 for v in visual_descriptions if "STYLE LOCK" in v)
-    has_subject = sum(1 for v in visual_descriptions if "matching reference image identity" in v or "Subject:" in v)
+    has_style_lock = sum(1 for v in visual_descriptions if rubric.style_lock_marker in v)
+    has_subject = sum(1 for v in visual_descriptions if any(marker in v for marker in rubric.subject_markers))
     has_beat_lighting = sum(
         1
         for v, b in zip(visual_descriptions, story_beats)
-        if b in _BEAT_LIGHTING and _BEAT_LIGHTING[b][0][:20].lower() in v.lower()
+        if b in beat_lighting and beat_lighting[b][0][:20].lower() in v.lower()
     )
 
     score = 3.0
@@ -193,8 +218,9 @@ def _score_pacing(scenes: list[dict[str, Any]]) -> tuple[float, str]:
     ]
 
     violations = 0
+    long_scene_beats = _config().quality_rubric.long_scene_beats
     for dur, beat in zip(durations, beats):
-        if dur > 5.0 and beat not in {"dread", "horror", "memory"}:
+        if dur > 5.0 and beat not in long_scene_beats:
             violations += 1
 
     avg_dur = sum(durations) / len(durations)
@@ -215,10 +241,11 @@ def _score_youtube_retention(narrations: list[str]) -> tuple[float, str]:
     if not narrations:
         return 1.0, "no narrations"
 
+    rubric = _config().quality_rubric
     n1 = narrations[0].strip()
-    if _STRONG_HOOK.match(n1):
+    if rubric.strong_hook(n1):
         return 9.0, f"concrete opener: {n1[:60]!r}"
-    if _ABSTRACT_OPENERS.match(n1):
+    if rubric.abstract_opener(n1):
         return 3.0, f"abstract opener detected: {n1[:60]!r}"
     # Neutral — might be ok
     return 6.0, f"opener not classified: {n1[:60]!r}"
@@ -243,10 +270,11 @@ def _extract_eval_inputs(episode: dict[str, Any], assets: list[dict[str, Any]]) 
     ]
 
     # Build prompt → lighting/palette from beat detection
+    beat_lighting = _config().beat_lighting
     lighting_detected: list[str] = []
     palette_detected: list[str] = []
     for beat in story_beats_raw:
-        lit, pal = _BEAT_LIGHTING.get(beat, _BEAT_LIGHTING["default"])
+        lit, pal = beat_lighting.for_beat(beat)
         lighting_detected.append(lit)
         palette_detected.append(pal)
 
@@ -304,8 +332,9 @@ def _patch_prompt_for_dimension(dimension: str, score: float, inputs: dict[str, 
         action = "check story_beat field populated; verify _detect_beat returns non-default for each scene"
 
     elif dimension == "prompt_quality":
+        marker = _config().quality_rubric.style_lock_marker
         avg_len = sum(len(v) for v in visual) / max(len(visual), 1)
-        no_style = sum(1 for v in visual if "STYLE LOCK" not in v)
+        no_style = sum(1 for v in visual if marker not in v)
         patch = f"avg prompt len={avg_len:.0f}, {no_style} scenes missing STYLE LOCK"
         action = "ensure build_nanobanana_image_prompt() called for all image assets; check visual_description field not empty"
 
@@ -376,6 +405,7 @@ def evaluate_episode(episode_id: str, db_path: Path) -> dict[str, Any]:
         "youtube_retention": retention_score,
     }
     avg = round(sum(scores.values()) / len(scores), 2)
+    threshold = pass_threshold()
 
     notes = [
         f"storytelling: {storytelling_note}",
@@ -397,7 +427,7 @@ def evaluate_episode(episode_id: str, db_path: Path) -> dict[str, Any]:
         "title": episode.get("title") or "Untitled",
         "scores": scores,
         "avg": avg,
-        "pass": avg >= PASS_THRESHOLD,
+        "pass": avg >= threshold,
         "failing_scenes": failing_scenes,
         "notes": notes,
         "inputs": inputs,
@@ -413,13 +443,15 @@ def run_quality_gate(episode_id: str, db_path: Path, max_retries: int = 2) -> di
     """
     result = evaluate_episode(episode_id, db_path)
     patches_written: list[str] = []
+    threshold = pass_threshold()
 
+    failing_dims = [dim for dim, score in result["scores"].items() if score < threshold]
     if not result["pass"]:
-        failing_dims = [dim for dim, score in result["scores"].items() if score < PASS_THRESHOLD]
         for dim in failing_dims:
             action = _patch_prompt_for_dimension(dim, result["scores"][dim], result["inputs"], db_path)
             patches_written.append(f"{dim}: {action}")
 
+    result["failing_dims"] = failing_dims
     result["patches_written"] = patches_written
     result.pop("inputs")  # drop raw inputs from final return (too verbose for callers)
     return result
@@ -431,26 +463,30 @@ def run_quality_gate(episode_id: str, db_path: Path, max_retries: int = 2) -> di
 if __name__ == "__main__":
     import tempfile
 
+    # The beats come from the rubric config so this self-check carries no content
+    # vocabulary of its own (D-96).
+    _beats = list(_config().quality_rubric.tension_beats)[:3]
+
     # Minimal in-memory episode for testing
     ep = {
         "storyboard": [
             {
                 "narration": "The screaming started before anyone could see the door.",
-                "story_beat": "horror",
+                "story_beat": _beats[0],
                 "visual_description": "16:9 full-bleed single continuous still frame. Camera framing: Low-angle medium shot. Subject: slender sharp-featured man, matching reference image identity. Action: backs against wall. Lighting: low-angle lantern casting long harsh shadows upward. STYLE LOCK: 2.5D dark comic-book illustration. Never photorealistic.",
                 "target_duration_seconds": 4,
                 "shot": "Low-angle medium shot",
             },
             {
                 "narration": "He found the letter drenched in blood.",
-                "story_beat": "dread",
+                "story_beat": _beats[1],
                 "visual_description": "16:9 full-bleed frame. Subject: slender man, matching reference image identity. Lighting: diffuse moonlight through broken glass. STYLE LOCK: 2.5D dark comic-book illustration.",
                 "target_duration_seconds": 5,
                 "shot": "Close-up",
             },
             {
                 "narration": "There was no way out. Was there?",
-                "story_beat": "tension",
+                "story_beat": _beats[2],
                 "visual_description": "16:9. Subject: man, matching reference image identity. Single narrow beam in darkness. STYLE LOCK applied.",
                 "target_duration_seconds": 3,
                 "shot": "Wide shot",

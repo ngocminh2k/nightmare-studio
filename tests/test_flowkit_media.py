@@ -579,6 +579,28 @@ def test_configured_media_provider_dispatches_on_the_media_mode(monkeypatch):
         configured_media_provider(CanvasCDPSettings(media_mode="nonsense"))
 
 
+def test_media_modes_are_declared_in_the_config_not_in_python():
+    """P-4/D-101: the mode → provider mapping is data, not a Python map.
+
+    Every legacy media mode must be declared in `config/providers.yaml`, so adding
+    or retiring one is a YAML edit rather than a code change.
+    """
+    from app.platform.config_loader import load_config
+    from app.platform.registry import MEDIA_MODE_CLASSES
+
+    config = load_config()
+    declared = config.media_modes
+
+    assert declared, "config/providers.yaml phải khai báo media_modes"
+    assert set(declared) == set(MEDIA_MODE_CLASSES), (
+        "mọi mode cũ phải có trong config; nếu bỏ một mode thì bỏ ở cả hai nơi "
+        "và cập nhật docs/product/PRODUCT_DECISIONS.md"
+    )
+    for mode, entry in declared.items():
+        assert entry["class"], f"media mode {mode!r} phải khai báo class"
+        assert entry["kind"] == "media_class"
+
+
 def test_public_media_status_does_not_leak_urls():
     status = public_media_status(CanvasCDPSettings(media_mode="canvas_cdp", image_url="http://secret.test"))
 

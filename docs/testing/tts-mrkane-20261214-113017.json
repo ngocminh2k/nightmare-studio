@@ -1,0 +1,14 @@
+{
+  "voice_id": "mrkane",
+  "adapter": "voicestudio_local",
+  "dsp": "warm_broadcast_v1",
+  "max_words_per_request": 26,
+  "words": 8,
+  "output": "data\\tts-verify\\mrkane.mp3",
+  "ok": false,
+  "size_bytes": 0,
+  "error": "TtsQuotaExceeded: hết quota TTS (HTTP 403 từ http://127.0.0.1:3900/v1/audio/speech: {\"error\":{\"message\":\"Licence not accepted for k2-fsa/OmniVoice. Review and accept it in Model Catalogue.\",\"type\":\"permission_error\",\"param\":\"model\",\"code\":\"model_licence_required\"},\"detail\":{\"code\":\"model_licence_required\",\"message\":\"Licence not accepted for k2-fsa/OmniVoice. Review and accept it in Model Catalogue.\",\"models\":[{\"repo_id\":\"k2-fsa/OmniVoice\",\"license\":\"CC-BY-NC (version unspecified); Higgs Audio 2; Meta Llama 3\",\"category\":\"noncommercial\",\"fingerprint\":\"v2:d938ea928581624d57325070) — voice='mrkane'",
+  "elapsed_ms": 37.4,
+  "cache_hits": 0,
+  "cache_misses": 1
+}

@@ -83,7 +83,9 @@ def test_audio_settings_from_environment_defaults(monkeypatch):
 
     settings = AudioSettings.from_environment()
 
-    assert settings.audio_mode == "deterministic"
+    # D-102: there is no implicit default any more. A missing configuration must be a
+    # loud error, not a silent switch to synthetic media (pink noise).
+    assert settings.audio_mode == ""
     assert settings.voice_studio_url == "http://127.0.0.1:3900"
     assert settings.default_voice == "mrkane"
     assert settings.default_model == "omnivoice"
@@ -447,11 +449,33 @@ def test_configured_audio_provider_edge_tts_falls_back_to_default_voice():
     assert provider.default_voice == "en-GB-RyanNeural"
 
 
-def test_configured_audio_provider_falls_back_to_deterministic():
-    provider = configured_audio_provider(AudioSettings(audio_mode="something-else"))
+def test_configured_audio_provider_does_not_fall_back_to_synthetic_media():
+    """D-102: an unknown mode is an error, never a silent switch to pink noise.
 
-    assert isinstance(provider, DeterministicAudioProvider)
-    assert provider.name == "mock"
+    The old behaviour returned `DeterministicAudioProvider` for any unrecognised mode,
+    which meant a typo in the configuration produced a silent episode instead of an
+    error. AGENTS §4.1 calls that the most serious failure mode of the project.
+    """
+    from app.platform.config_loader import ConfigError
+
+    with pytest.raises(ConfigError) as excinfo:
+        configured_audio_provider(AudioSettings(audio_mode="something-else"))
+
+    message = str(excinfo.value)
+    assert "something-else" in message
+    assert "tts.yaml" in message, "the error must point at the file to edit"
+
+
+def test_configured_audio_provider_requires_opt_in_for_synthetic_media(monkeypatch):
+    """Synthetic media stays available for tests, but only when explicitly enabled."""
+    from app.platform.config_loader import ConfigError
+
+    monkeypatch.delenv("NIGHTMARE_ALLOW_SYNTHETIC_MEDIA", raising=False)
+
+    with pytest.raises(ConfigError) as excinfo:
+        configured_audio_provider(AudioSettings(audio_mode="deterministic"))
+
+    assert "NIGHTMARE_ALLOW_SYNTHETIC_MEDIA" in str(excinfo.value)
 
 
 def test_configured_audio_provider_uses_environment_when_no_settings(monkeypatch):

@@ -1,0 +1,75 @@
+# config/prompt/beat_keywords.yaml — keyword → emotional beat
+#
+# Thay _BEAT_KEYWORDS trong app/nanobanana_prompt_rules.py:86-126.
+# Trước đây "thứ tự khớp" là "dòng nào trước trong code"; nay là trường `priority`
+# (số nhỏ khớp trước) — hiển nhiên, sửa được, không cần deploy (D-96, §3.3).
+#
+# match: substring  = khớp chuỗi con sau khi lower + thay '-' bằng ' ' (đúng như
+#                     app/nanobanana_prompt_rules.py:142-146, cho phép 'startl' khớp
+#                     'startled' và 'blood-soaked' khớp 'blood')
+#       word       = khớp nguyên token theo ranh giới từ (dùng khi muốn chặt hơn)
+version: 1
+match: substring
+hyphen_to_space: true
+
+# Tag tường minh trong visual_description do storyboard LLM chèn vào thắng mọi keyword
+# (app/nanobanana_prompt_rules.py:136-140). Chỉ beat nằm trong allowed_beats mới nhận.
+beat_tag_pattern: '\[BEAT:\s*(\w+)\]'
+
+# 10 beat có bảng lighting/palette ở _BEAT_LIGHTING (app/nanobanana_prompt_rules.py:43-84).
+allowed_beats: [horror, dread, shock, revelation, memory, violence, tension, eerie, action, default]
+default_beat: default
+
+keywords:
+  # horror
+  - {priority: 10, keyword: horror, beat: horror}
+  - {priority: 20, keyword: scream, beat: horror}
+  - {priority: 30, keyword: monster, beat: horror}
+  - {priority: 40, keyword: creature, beat: horror}
+  # dread
+  - {priority: 50, keyword: dread, beat: dread}
+  - {priority: 60, keyword: fear, beat: dread}
+  - {priority: 70, keyword: ominous, beat: dread}
+  - {priority: 80, keyword: haunted, beat: dread}
+  # shock
+  - {priority: 90, keyword: shock, beat: shock}
+  - {priority: 100, keyword: startl, beat: shock}
+  - {priority: 110, keyword: gasped, beat: shock}
+  - {priority: 120, keyword: sudden, beat: shock}
+  # revelation — đứng trước violence để "discovers the blood-soaked letter" là revelation
+  - {priority: 130, keyword: reveal, beat: revelation}
+  - {priority: 140, keyword: discover, beat: revelation}
+  - {priority: 150, keyword: truth, beat: revelation}
+  - {priority: 160, keyword: realize, beat: revelation}
+  # memory
+  - {priority: 170, keyword: memory, beat: memory}
+  - {priority: 180, keyword: flashback, beat: memory}
+  - {priority: 190, keyword: remember, beat: memory}
+  - {priority: 200, keyword: past, beat: memory}
+  # violence
+  - {priority: 210, keyword: blood, beat: violence}
+  - {priority: 220, keyword: attack, beat: violence}
+  - {priority: 230, keyword: stab, beat: violence}
+  - {priority: 240, keyword: slaughter, beat: violence}
+  # tension
+  - {priority: 250, keyword: tension, beat: tension}
+  - {priority: 260, keyword: stalked, beat: tension}
+  - {priority: 270, keyword: whisper, beat: tension}
+  - {priority: 280, keyword: silent, beat: tension}
+  # eerie
+  - {priority: 290, keyword: eerie, beat: eerie}
+  - {priority: 300, keyword: ghost, beat: eerie}
+  - {priority: 310, keyword: spirit, beat: eerie}
+  - {priority: 320, keyword: apparit, beat: eerie}
+  # action
+  - {priority: 330, keyword: chase, beat: action}
+  - {priority: 340, keyword: fight, beat: action}
+  - {priority: 350, keyword: escape, beat: action}
+  - {priority: 360, keyword: running, beat: action}
+  - {priority: 370, keyword: sprint, beat: action}
+
+rationale: >
+  Mỗi beat quyết định lighting + palette của cả scene (nếu sai thì tập toàn một màu và
+  gate visual_variety tụt). Thứ tự khớp là một quyết định nghệ thuật thật — "discovers
+  the blood-soaked letter" phải là revelation, không phải violence — nên nó thuộc về
+  dữ liệu có thứ tự nhìn thấy được, không phải vị trí dòng trong một file .py.

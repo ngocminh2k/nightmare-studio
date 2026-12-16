@@ -18,10 +18,19 @@ from .media import (
     MediaProvider,
     build_motion_prompt,
     build_victor_kane_image_prompt,
+    clamp_video_duration,
+    generate_starting_frame,
     generate_veo_prompt_plan,
     veo_video_prompt_messages,
 )
 from .nanobanana_prompt_rules import NANOBANANA_IMAGE_RULES, NANOBANANA_NEGATIVE_PROMPT
+from .platform.scheduler import (
+    DEFAULT_PRIORITY,
+    enqueue_job,
+    job_dedupe_key,
+    stage_resource,
+    video_concurrency,
+)
 from .providers import DeterministicLLMProvider, LLMProvider
 from .repository import StudioRepository
 from .systemone import (
@@ -201,7 +210,7 @@ def edit_script_markdown(plan: list[dict[str, Any]]) -> str:
 def apply_director_pacing(
     scenes: list[dict[str, Any]], script: str, client: SystemOneClient | None = None
 ) -> list[dict[str, Any]]:
-    """Set dynamic 4s-8s visual beats for every scene before image or video production."""
+    """Set dynamic 4-8 visual beats for every scene before image or video production."""
     if not scenes:
         return []
 
@@ -341,10 +350,70 @@ def build_assemble_filters(plan: list[dict[str, Any]], has_audio_list: list[bool
     return filters
 
 
+# A starting frame is an invariant (PLATFORM_ARCHITECTURE §2.1), approval is policy
+# (D-17/D-24). Only these statuses mean "this image was asked to be replaced", so those
+# are regenerated; any other status with a real file on disk is usable as-is.
+_FRAME_STATUSES_TO_REGENERATE = frozenset({"failed", "regenerated"})
+STARTING_FRAME_BLOCKED_REASON = "starting_frame_unavailable"
+MODE_B_SPEC_BLOCKED_REASON = "missing_scene_spec"
+
+
+class StartingFrameUnavailable(RuntimeError):
+    """One or more scenes have no starting frame and none could be produced.
+
+    The pipeline stops with a machine-readable, resumable reason instead of skipping the
+    scene or rendering a clip from a placeholder image.
+    """
+
+    blocked_reason = STARTING_FRAME_BLOCKED_REASON
+
+    def __init__(self, episode_id: str, problems: dict[int, str]) -> None:
+        self.episode_id = episode_id
+        self.problems = {int(number): str(reason) for number, reason in problems.items()}
+        self.unavailable_scenes = sorted(self.problems)
+        detail = "; ".join(f"scene {number}: {reason}" for number, reason in sorted(self.problems.items()))
+        super().__init__(
+            f"{STARTING_FRAME_BLOCKED_REASON}: {len(self.problems)} scene(s) have no usable starting frame and none "
+            f"could be generated ({detail}). No clip was rendered from a placeholder image; fix the frame source and "
+            f"resume the episode."
+        )
+
+
+class ModeBSpecUnavailable(RuntimeError):
+    """One or more scenes in a Mode B episode lack an agent-submitted scene spec.
+
+    Resumable stop (D-32 / D-60): never falls back to Mode A or Flow.
+    """
+
+    blocked_reason = MODE_B_SPEC_BLOCKED_REASON
+
+    def __init__(self, episode_id: str, problems: dict[int, str]) -> None:
+        self.episode_id = episode_id
+        self.problems = {int(number): str(reason) for number, reason in problems.items()}
+        self.unavailable_scenes = sorted(self.problems)
+        detail = "; ".join(f"scene {number}: {reason}" for number, reason in sorted(self.problems.items()))
+        super().__init__(
+            f"{MODE_B_SPEC_BLOCKED_REASON}: {len(self.problems)} scene(s) in Mode B episode {episode_id} "
+            f"have no scene spec ({detail}). Submit specs via MCP upsert_spec and resume."
+        )
+
+
+def _existing_file(value: Any) -> Path | None:
+    """The path when it names a non-empty file on disk, otherwise None."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    candidate = Path(raw)
+    if candidate.is_file() and candidate.stat().st_size > 0:
+        return candidate
+    return None
+
+
 class JobRunner:
     """Deterministic local jobs. Provider adapters can replace these handlers later."""
 
-    SUPPORTED_KINDS = {"rewrite", "storyboard", "assets", "audio", "video", "assemble", "publish"}
+    SUPPORTED_KINDS = {"rewrite", "storyboard", "starting_frames", "assets", "audio", "video", "assemble", "publish"}
+
 
     def __init__(
         self,
@@ -353,19 +422,36 @@ class JobRunner:
         media_provider: MediaProvider | None = None,
         audio_provider: AudioProvider | None = None,
         systemone_client: SystemOneClient | None = None,
+        mode_b_renderer: Any | None = None,
     ):
         self.repository = repository
         self.llm_provider = llm_provider or DeterministicLLMProvider()
         self.media_provider = media_provider or DeterministicMediaProvider()
         self.audio_provider = audio_provider or configured_audio_provider()
         self.systemone_client = systemone_client
+        self.mode_b_renderer = mode_b_renderer
 
     def enqueue(self, episode_id: str, kind: str) -> dict[str, Any]:
+        """Xếp một job vào hàng đợi kèm tài nguyên + priority + dedupe key.
+
+        D-105: job mang `resource` (semaphore nó cần), `priority` (công bằng khi
+        xếp hàng) và `dedupe_key` (cùng episode + cùng stage ⇒ không xếp 2 lần).
+        """
         if kind not in self.SUPPORTED_KINDS:
             raise ValueError(f"Unsupported job kind: {kind}")
-        if not self.repository.get_episode(episode_id):
+        episode = self.repository.get_episode(episode_id)
+        if not episode:
             raise ValueError("Episode does not exist")
-        return self.repository.create_job(episode_id, kind)
+        mode = str(episode.get("production_mode") or "flow")
+        resource = stage_resource(kind, production_mode=mode)
+        return enqueue_job(
+            self.repository,
+            episode_id,
+            kind,
+            resource=resource,
+            priority=DEFAULT_PRIORITY,
+            dedupe_key=job_dedupe_key(episode_id, kind),
+        )
 
     def run(self, job_id: str) -> dict[str, Any]:
         job = self.repository.get_job(job_id)
@@ -383,7 +469,15 @@ class JobRunner:
         except Exception as exc:  # errors are part of the editorial record
             message = str(exc)
             self.repository.add_job_event(job_id, "error", message)
-            return self.repository.update_job(job_id, status="failed", progress=100, error=message)
+            blocked_reason = str(getattr(exc, "blocked_reason", "") or "")
+            blocked: dict[str, Any] | None = None
+            if blocked_reason:
+                blocked = {
+                    "blocked_reason": blocked_reason,
+                    "unavailable_scenes": list(getattr(exc, "unavailable_scenes", [])),
+                }
+                self.repository.add_job_event(job_id, "blocked", blocked_reason)
+            return self.repository.update_job(job_id, status="failed", progress=100, error=message, result=blocked)
 
     def _episode(self, job: dict[str, Any]) -> dict[str, Any]:
         episode = self.repository.get_episode(job["episode_id"])
@@ -819,13 +913,262 @@ class JobRunner:
             "provider": getattr(self.audio_provider, "name", "custom"),
         }
 
+    def starting_frame_dir(self, episode_id: str) -> Path:
+        """Folder for generated first frames of one episode."""
+        return self.repository.database_path.parent / "outputs" / episode_id / "starting_frames"
+
+    @staticmethod
+    def _starting_frame_is_usable(frame: dict[str, Any] | None) -> bool:
+        """A row is usable when it points at the real image the video stage may render from."""
+        if not frame:
+            return False
+        if str(frame.get("status") or "") in _FRAME_STATUSES_TO_REGENERATE:
+            return False
+        path = str(frame.get("path") or "").strip()
+        if not path:
+            return False
+        candidate = Path(path)
+        return candidate.is_file() and candidate.stat().st_size > 0
+
+    def _log_frame(self, episode_id: str, message: str) -> None:
+        self.repository.add_activity(episode_id, "starting_frame", message)
+
+    def ensure_starting_frames(self, episode: dict[str, Any]) -> dict[str, Any]:
+        """Give every scene a real starting frame, persisted in `starting_frames`.
+
+        This is the P0 fix. `generate_starting_frame()` used to have no caller, so the table
+        stayed empty and the video stage could never start. A frame now comes from the image
+        the operator already uploaded for the scene, or from a generated first frame. A scene
+        that gets neither is reported as unavailable — never skipped, never faked.
+        """
+        episode_id = str(episode["id"])
+        scenes = [scene for scene in (episode.get("storyboard") or []) if scene.get("number") is not None]
+        known = {int(frame["scene_number"]): frame for frame in self.repository.list_starting_frames(episode_id)}
+        output_dir = self.starting_frame_dir(episode_id)
+
+        auto_advanced: list[int] = []
+        adopted: list[int] = []
+        generated: list[int] = []
+        unavailable: dict[int, str] = {}
+        paths: dict[int, str] = {}
+
+        for scene in scenes:
+            number = int(scene["number"])
+            frame = known.get(number)
+            if self._starting_frame_is_usable(frame):
+                auto_advanced.append(number)
+                paths[number] = str(frame["path"])  # type: ignore[index]
+                scene["starting_frame_path"] = paths[number]
+                continue
+            uploaded = _existing_file(scene.get("asset_path"))
+            if uploaded is not None:
+                recorded = self.repository.upsert_starting_frame(
+                    episode_id, number, str(uploaded), prompt=str(scene.get("prompt") or ""), provider="operator_upload"
+                )
+                adopted.append(number)
+                paths[number] = str(recorded.get("path") or uploaded)
+                scene["starting_frame_path"] = paths[number]
+                self._log_frame(episode_id, f"Starting frame for scene {number} uses the uploaded scene image")
+                continue
+
+            try:
+                result = generate_starting_frame(scene, self.media_provider, output_dir)
+            except Exception as exc:  # a provider outage blocks the episode; it never skips the scene
+                unavailable[number] = f"{type(exc).__name__}: {exc}"[:300]
+                self._log_frame(
+                    episode_id,
+                    f"STARTING_FRAME_UNAVAILABLE: scene {number} has no starting frame — {unavailable[number]}",
+                )
+                continue
+            recorded = self.repository.upsert_starting_frame(
+                episode_id,
+                number,
+                str(result["path"]),
+                prompt=str(result.get("prompt") or ""),
+                provider=str(result.get("provider") or ""),
+                model=str(result.get("model") or ""),
+            )
+
+            generated.append(number)
+            paths[number] = str(recorded.get("path") or result["path"])
+            scene["starting_frame_path"] = paths[number]
+            self._log_frame(
+                episode_id,
+                f"Starting frame generated for scene {number} via {result.get('provider') or 'media provider'}",
+            )
+
+        if auto_advanced:
+            sample = ", ".join(str(number) for number in auto_advanced[:12])
+            suffix = ", …" if len(auto_advanced) > 12 else ""
+            self._log_frame(
+                episode_id,
+                f"AUTO_ADVANCE: {len(auto_advanced)} scene(s) already have a starting frame "
+                f"({sample}{suffix}); approval is not a gate (D-17/D-24)",
+            )
+        return {"auto_advanced": auto_advanced, "adopted": adopted, "generated": generated,
+                "unavailable": unavailable, "paths": paths}
+
+    def _run_starting_frames(self, job: dict[str, Any]) -> dict[str, Any]:
+        """Generate and persist the first frames a storyboard still lacks (runs before video)."""
+        episode = self._episode(job)
+        if not episode.get("storyboard"):
+            raise ValueError("Starting frames require a storyboard")
+        if episode["status"] not in {
+            EpisodeStatus.AWAITING_ASSET_REVIEW.value,
+            EpisodeStatus.ASSETS_APPROVED.value,
+            EpisodeStatus.ASSETS_READY.value,
+            EpisodeStatus.AUDIO_READY.value,
+        }:
+            raise ValueError("Starting frames can only be generated once the storyboard exists")
+        summary = self.ensure_starting_frames(episode)
+        self.repository.update_episode(episode["id"], storyboard=episode["storyboard"])
+        if summary["unavailable"]:
+            raise StartingFrameUnavailable(episode["id"], summary["unavailable"])
+        return {
+            "generated": len(summary["generated"]),
+            "adopted": len(summary["adopted"]),
+            "reused": len(summary["auto_advanced"]),
+        }
+
+    def _run_mode_b_video(self, episode: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
+        """Render Mode B clips via HyperFrames (D-30, D-32, D-41, AC-D-01/D-06).
+
+        Never calls `self.media_provider` or generates images via Flow. Missing scene
+        specs raise a resumable `ModeBSpecUnavailable` without switching modes.
+        """
+        from .mode_b import render_clip as default_mode_b_render
+        from .mode_b import resolve_template
+
+        episode_id = str(episode["id"])
+        scenes = episode.get("storyboard") or []
+        specs_by_scene = {int(row["scene_number"]): row for row in self.repository.list_specs(episode_id)}
+        frames_by_scene = self.repository.starting_frame_paths(episode_id)
+
+        missing: dict[int, str] = {}
+        for scene in scenes:
+            num = int(scene["number"])
+            if num not in specs_by_scene:
+                missing[num] = "no scene spec submitted via MCP upsert_spec"
+        if missing:
+            raise ModeBSpecUnavailable(episode_id, missing)
+
+        renderer = self.mode_b_renderer or default_mode_b_render
+        output_dir = self.repository.database_path.parent / "outputs" / episode_id
+        assets_root = output_dir / "assets"
+        clips: list[dict[str, Any]] = []
+        warning_count = 0
+
+        for scene in scenes:
+            num = int(scene["number"])
+            video_path = self._artifact_path(episode_id, "clips", num, ".mp4")
+            spec_row = specs_by_scene[num]
+            spec_payload = dict(spec_row["spec"])
+            spec_payload.setdefault("scene_number", num)
+            if "duration_seconds" not in spec_payload and scene.get("target_duration_seconds"):
+                spec_payload["duration_seconds"] = float(scene["target_duration_seconds"])
+
+            if video_path.is_file() and video_path.stat().st_size > 0:
+                scene["video_path"] = str(video_path)
+                clips.append({"scene_number": num, "path": str(video_path), "reused": True})
+                continue
+
+            frame_path = frames_by_scene.get(num)
+            if frame_path:
+                assets_map = dict(spec_payload.get("assets") or {})
+                assets_map.setdefault("background", frame_path)
+                spec_payload["assets"] = assets_map
+
+            template_ref = str(
+                spec_row.get("template") or spec_payload.get("template") or "comic_parallax_v1.html"
+            )
+            template_html = resolve_template(template_ref)
+            result = renderer(spec_payload, template_html, video_path, assets_root=assets_root)
+            for warning in getattr(result, "warnings", ()):
+                warning_count += 1
+                self.repository.add_activity(episode_id, "mode_b_motion", f"Scene {num}: {warning}")
+            rendered_path = Path(result.output_path)
+            scene["video_path"] = str(rendered_path)
+            clips.append(
+                {
+                    "scene_number": num,
+                    "path": str(rendered_path),
+                    "duration_seconds": float(getattr(result, "duration_seconds", 0.0)),
+                    "template": template_ref,
+                }
+            )
+            self.repository.update_episode(episode_id, storyboard=scenes)
+
+        self.repository.update_episode(episode_id, storyboard=scenes, blocked_reason="")
+        manifest_path = output_dir / "video_manifest.json"
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_text(
+            json.dumps(
+                {
+                    "episode_id": episode_id,
+                    "provider": "hyperframes",
+                    "production_mode": "code",
+                    "clips": clips,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        self.repository.transition_episode(
+            episode_id, EpisodeStatus.VIDEO_READY, note="Mode B video clips rendered via HyperFrames"
+        )
+        self.repository.transition_episode(
+            episode_id, EpisodeStatus.AWAITING_FINAL_REVIEW, note="Mode B video is ready for final review"
+        )
+        return {
+            "video_manifest": str(manifest_path),
+            "clip_count": len(clips),
+            "provider": "hyperframes",
+            "production_mode": "code",
+            "motion_warnings": warning_count,
+        }
+
     def _run_video(self, job: dict[str, Any]) -> dict[str, Any]:
         episode = self._episode(job)
         if episode["status"] != EpisodeStatus.AUDIO_READY.value:
             raise ValueError("Video rendering requires ready audio")
+
+        # D-32: production_mode is fixed for the episode's lifetime — Mode B never touches Flow.
+        if str(episode.get("production_mode") or "flow").strip().lower() == "code":
+            return self._run_mode_b_video(episode, job)
+
+        # D-17/D-24: the automatic path has no approval gate. What the video stage needs is a
+        # real starting frame per scene — an invariant (§2.1) — not a human approval (policy).
+        # Missing frames are generated here; a scene that cannot get one blocks the episode.
+        frames = self.ensure_starting_frames(episode)
+        if frames["unavailable"]:
+            raise StartingFrameUnavailable(episode["id"], frames["unavailable"])
+
         scenes = episode["storyboard"]
-        concurrency = int(os.getenv("NIGHTMARE_VIDEO_CONCURRENCY", "2"))
-        concurrency = max(1, min(concurrency, 6))
+        # D-105: giới hạn đồng thời đọc từ `config/resources.yaml`
+        # (`flow.render.concurrency = 1` — 1 Google account, AGENTS §4.5/§6).
+        # `NIGHTMARE_VIDEO_CONCURRENCY` chỉ còn là override khi debug.
+        concurrency = video_concurrency()
+
+        def _image_source(scene: dict[str, Any]) -> Path:
+            """starting_frames.path first, then the uploaded scene image; never a placeholder."""
+            number = int(scene["number"])
+            frame_path = _existing_file(frames["paths"].get(number))
+            if frame_path is not None:
+                return frame_path
+            asset_image = _existing_file(scene.get("asset_path"))
+            if asset_image is not None:
+                return asset_image
+            raise StartingFrameUnavailable(episode["id"], {number: "no image source for this scene"})
+
+        image_sources: dict[int, Path] = {}
+        broken: dict[int, str] = {}
+        for scene in scenes:
+            try:
+                image_sources[int(scene["number"])] = _image_source(scene)
+            except StartingFrameUnavailable as exc:
+                broken.update(exc.problems)
+        if broken:
+            raise StartingFrameUnavailable(episode["id"], broken)
 
         def _calc_duration_s(target_dur: float | None) -> int:
             if target_dur is None or target_dur <= 0:
@@ -839,9 +1182,9 @@ class JobRunner:
             return 10
 
         def _process_single_scene(scene: dict[str, Any]) -> dict[str, Any]:
-            image_path = Path(str(scene.get("asset_path", "")))
-            if not image_path.is_file():
-                raise ValueError(f"Scene {scene['number']} has no local generated image")
+            number = int(scene["number"])
+            image_path = image_sources[number]
+            scene["starting_frame_path"] = str(image_path)
             motion_prompt = str(scene.get("motion_prompt") or "")
             if not motion_prompt or scene.get("motion_prompt_plan_version", 0) < 3:
                 try:
@@ -860,7 +1203,7 @@ class JobRunner:
                 generated = video_path
             else:
                 target_dur = float(scene.get("target_duration_seconds") or 0)
-                dur_s = _calc_duration_s(target_dur)
+                dur_s = clamp_video_duration(_calc_duration_s(target_dur))
                 print(f"   [Video Gen] Rendering Scene {scene['number']}/{len(scenes)} ({dur_s}s)...", flush=True)
                 last_exc: Exception | None = None
                 for attempt in range(1, 4):
@@ -920,6 +1263,11 @@ class JobRunner:
             "video_manifest": str(manifest_path),
             "clip_count": len(scenes),
             "provider": getattr(self.media_provider, "name", "custom"),
+            "starting_frames": {
+                "generated": len(frames["generated"]),
+                "adopted": len(frames["adopted"]),
+                "reused": len(frames["auto_advanced"]),
+            },
         }
 
     def _artifact_path(self, episode_id: str, asset_kind: str, number: int, suffix: str) -> Path:
@@ -931,6 +1279,21 @@ class JobRunner:
         episode = self._episode(job)
         if episode["status"] != EpisodeStatus.FINAL_APPROVED.value:
             raise ValueError("Publishing requires final approval")
+
+        # Publishing gate: all scene videos must exist before publishing.
+        scenes = episode["storyboard"]
+        missing_clips = []
+        for scene in scenes:
+            video_path = self._artifact_path(episode["id"], "clips", int(scene["number"]), ".mp4")
+            if not video_path.is_file() or video_path.stat().st_size == 0:
+                missing_clips.append(int(scene["number"]))
+        if missing_clips:
+            missing = ", ".join(str(s) for s in missing_clips)
+            raise ValueError(
+                f"Publishing blocked: {len(missing_clips)} scene(s) have no completed video clip "
+                f"(scenes: {missing}). Render all video clips before publishing."
+            )
+
         self.repository.transition_episode(
             episode["id"], EpisodeStatus.PUBLISHED, note="Marked published; connect a YouTube provider to upload"
         )
@@ -1000,7 +1363,7 @@ _SHOT_BY_TYPE = {
 
 
 def _fallback_storyboard_scenes(script: str, client: SystemOneClient | None = None) -> list[dict[str, Any]]:
-    """Create complete-sentence storyboard scenes matching 4s-8s SystemOne visual pacing."""
+    """Create complete-sentence storyboard scenes matching 4-8 SystemOne visual pacing."""
     chunks = _segment_script_sentences(script)
     if not chunks:
         return []

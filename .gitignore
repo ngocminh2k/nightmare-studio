@@ -32,6 +32,7 @@ data/canvas-cdp-profile/
 
 # Tool & IDE Caches
 .codebase-memory/
+.xkcode/
 .vscode/
 .idea/
 *.log
@@ -47,3 +48,5 @@ data/canvas-cdp-profile/
 /*.mjs.tmp.*
 /cov_*.txt
 /.nofix.txt
+
+.next-prod/

@@ -1,0 +1,46 @@
+# config/rules/character_prompt.yaml — luật giữ identity nhân vật trong prompt ảnh
+#
+# Thay khối if/else nằm trong app/validation.py:55-64. Mức chặn GIỮ NGUYÊN (block, D-99);
+# điều thay đổi là danh sách từ và lý do nằm ở YAML, nên tạo nhân vật khác không phải
+# sửa code.
+#
+# QUY ƯỚC `when` (PLATFORM_ARCHITECTURE §3.2): điều kiện VI PHẠM — `when` đúng thì sinh
+# Finding. Luật này đọc là: "prompt nhắc tới nhân vật chính VÀ thiếu reference image hoặc
+# thiếu mô tả trang phục ⇒ chặn".
+version: 1
+
+rules:
+  - id: CHAR-001-reference-identity
+    stage: image
+    scope: project
+    # D-99: giữ block — prompt sai identity làm cả tập mất nhân vật, không chỉ "dở".
+    severity: block
+    enabled: true
+    rationale: >
+      Flow vẽ lại nhân vật từ prompt mỗi scene. Nếu prompt có Victor/investigator mà không
+      khoá "reference image" và không mô tả trang phục (coat/fur collar/vest/ring) thì mỗi
+      scene ra một người khác nhau và tập mất nhân vật chính. Khớp "victor" theo RANH GIỚI
+      TỪ để "Victorian" (kiến trúc) không bị hiểu là tên nhân vật — đó là bẫy đã sửa một
+      lần ở app/validation.py:56 và không được tái phạm.
+    # Message giữ nguyên văn phong của code cũ (app/validation.py:62 và :64 gộp
+    # thành một dòng) để log/UI đọc được như cũ.
+    message: "Character prompt must specify 'matching reference image character identity' and Victor Kane costume spec (coat, fur collar, ring)."
+    when:
+      all_of:
+        # (1) Prompt có nhắc tới nhân vật chính — app/validation.py:59.
+        - any_of:
+            - field: prompt
+              op: regex
+              pattern: '\bvictor\b'
+            - field: prompt
+              op: contains_any
+              tokens: [investigator]
+        # (2) ... và thiếu ít nhất một trong hai yêu cầu identity (app/validation.py:61-64).
+        - any_of:
+            - field: prompt
+              op: contains_none
+              tokens: [reference image]
+            - field: prompt
+              op: contains_none
+              # Nguyên văn tuple trong app/validation.py:63-64.
+              tokens: [coat, fur collar, vest, ring]

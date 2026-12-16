@@ -1,0 +1,88 @@
+# config/prompt/character_identity.yaml — từ vựng nhân vật & framing
+#
+# Thay các danh sách từ nội dung nằm trong app/nanobanana_prompt_rules.py:
+#   · tên nhân vật + regex bỏ tên        (dòng _NAME_RE)
+#   · yêu cầu reference image / trang phục (safety clause trong prompt builder)
+#   · tín hiệu "cảnh môi trường" / "có nhân vật" (app/nanobanana_prompt_rules.py:_is_environment_only)
+#   · tín hiệu "chi tiết thuộc về người"    (app/nanobanana_prompt_rules.py:character_present)
+#
+# QUY ƯỚC so khớp (giữ nguyên hành vi cũ):
+#   · `name_tokens` / `detail_name_tokens` — so khớp theo RANH GIỚI TỪ (engine).
+#   · `environment_signals` / `subject_signals` / `detail_attribution_tokens` — so khớp
+#     CHUỖI CON như code cũ, nên chúng giữ nguyên dấu cách đầu/cuối (" man ").
+#     Đổi dấu cách ở đây là đổi hành vi.
+version: 1
+
+# Nhân vật chính được nhắc tới trong prompt. Dùng cho:
+#   · safety clause của prompt builder (có nhắc tên ⇒ phải khoá identity)
+#   · detail shot (close_up_detail) — cơ thể có được gán cho một người không
+name_tokens: [victor, investigator]
+
+# Regex bỏ tên nhân vật khỏi mô tả dùng cho cảnh KHÔNG có nhân vật.
+# "the figure" là cách xưng hô trung tính trong prompt.
+name_pattern: '\b(?:victor\s+kane|victor|investigator)\b'
+name_replacement: the figure
+
+# Một prompt có nhắc tên nhân vật thì phải khoá identity bằng reference image.
+reference_tokens: [reference image]
+
+# Một trong các món đồ này là bằng chứng "đã mô tả trang phục" (không cần cả 4).
+costume_tokens: [coat, fur collar, vest, ring]
+
+# Câu bổ sung vào prompt khi có tên nhân vật. Trước đây là literal trong
+# app/nanobanana_prompt_rules.py; nay là dữ liệu để đổi câu chữ không cần sửa code.
+reference_clause: ", matching reference image character identity"
+
+# Câu bổ sung vào prompt khi chưa mô tả trang phục nào.
+costume_clause: ", wearing dark charcoal wool coat with prominent black fur collar, deep red vest, silver ring"
+
+# Tín hiệu "cảnh này chỉ có môi trường, không có nhân vật" (so chuỗi con).
+environment_signals:
+  - wide establishing
+  - empty
+  - abandoned exterior
+  - distant landscape
+  - aerial view
+  - cityscape
+  - no figures
+  - unpopulated
+  - establishing shot
+
+# Tín hiệu "có nhân vật trong khung hình" (so chuỗi con — giữ dấu cách như code cũ).
+# First-person pronouns ("I", "my") KHÔNG nằm ở đây: chúng không phải người trong
+# khung hình, và trước đây chúng kéo Victor vào mọi scene.
+subject_signals:
+  - victor
+  - investigator
+  - " man "
+  - " woman "
+  - character
+  - " he "
+  - " she "
+  - " they "
+  - "his "
+  - "her "
+
+# Detail shot: một bộ phận cơ thể chỉ thuộc về người khi được gán rõ ràng.
+# "eyes" đứng riêng là mơ hồ ("drowned eyes" là con mắt ngôi nhà).
+detail_attribution_tokens:
+  - his hand
+  - her hand
+  - his finger
+  - her finger
+  - his face
+  - her face
+  - his eye
+  - her eye
+  - his ring
+  - her ring
+  - his skin
+  - her skin
+  - his scar
+  - her scar
+
+rationale: >
+  Nhân vật chính phải trông như cùng một người trong mọi scene, và một scene
+  không có nhân vật thì không được tên. Danh sách này là *policy* (đổi được bằng
+  YAML): thêm nhân vật mới, đổi cách gọi, đổi bộ trang phục đều không cần sửa
+  app/nanobanana_prompt_rules.py (D-96, D-99).

@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{composition_id}} — Nightmare Studio Mode B (Articulated Rigged Walk / Stalk v1)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 1920px;
+      height: 1080px;
+      overflow: hidden;
+      background: #030407;
+    }
+
+    #root {
+      position: relative;
+      width: 1920px;
+      height: 1080px;
+      overflow: hidden;
+      background: #030407;
+    }
+
+    #camera {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      transform-origin: 50% 50%;
+      animation: walkCameraTrack {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    .clip {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    /* z-index 0: Atmospheric room / hallway / basement */
+    .layer-background {
+      z-index: 0;
+      animation: walkBgParallax {{duration_seconds}}s linear forwards;
+    }
+
+    .layer-background img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      filter: brightness({{bg_brightness}}) contrast(1.16);
+    }
+
+    /* z-index 10: REQUIRED 'character' layer — Full-body walking/stalking articulated rig */
+    .layer-character {
+      z-index: 10;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      animation: walkTravelPath {{duration_seconds}}s linear forwards;
+    }
+
+    .walker-bob {
+      position: relative;
+      height: {{char_height}};
+      aspect-ratio: 3 / 4;
+      animation: walkStepBob {{step_cycle_s}}s ease-in-out infinite;
+    }
+
+    /* Grounded soft contact shadow beneath boots */
+    .boot-shadow {
+      position: absolute;
+      left: 24%;
+      right: 24%;
+      bottom: 1%;
+      height: 44px;
+      border-radius: 50%;
+      background: radial-gradient(ellipse at 50% 50%, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0) 75%);
+      filter: blur(8px);
+      z-index: 0;
+    }
+
+    .part {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .part img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+
+    .leg-left {
+      z-index: 1;
+      transform-origin: {{l_hip_origin}};
+      animation: legStrideLeft {{step_cycle_s}}s ease-in-out infinite;
+    }
+
+    .leg-right {
+      z-index: 1;
+      transform-origin: {{r_hip_origin}};
+      animation: legStrideRight {{step_cycle_s}}s ease-in-out infinite;
+    }
+
+    .upper-body {
+      position: absolute;
+      inset: 0;
+      z-index: 3;
+      transform-origin: 50% 58%;
+      animation: torsoWalkSway {{step_cycle_s}}s ease-in-out infinite;
+    }
+
+    .torso-part {
+      z-index: 3;
+    }
+
+    .arm-left {
+      z-index: 2;
+      transform-origin: {{l_shoulder_origin}};
+      animation: armSwingLeft {{step_cycle_s}}s ease-in-out infinite;
+    }
+
+    .arm-right {
+      z-index: 2;
+      transform-origin: {{r_shoulder_origin}};
+      animation: armSwingRight {{step_cycle_s}}s ease-in-out infinite;
+    }
+
+    .head-rig {
+      z-index: 5;
+      transform-origin: {{neck_origin}};
+      animation: headStalkTilt {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    /* z-index 20: Atmospheric floor mist */
+    .layer-foreground {
+      z-index: 20;
+      pointer-events: none;
+      animation: walkMistDrift {{duration_seconds}}s linear forwards;
+    }
+
+    .mist-floor {
+      position: absolute;
+      left: -14%;
+      right: -14%;
+      bottom: -8%;
+      height: 44%;
+      background:
+        radial-gradient(ellipse at 36% 90%, rgba(168, 190, 212, 0.24), transparent 65%),
+        radial-gradient(ellipse at 68% 88%, rgba(120, 142, 168, 0.18), transparent 65%);
+      filter: blur(22px);
+    }
+
+    /* z-index 30: Vignette + comic frame */
+    .layer-fx {
+      z-index: 30;
+      pointer-events: none;
+    }
+
+    .fx-vignette {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(
+        ellipse at 50% 50%,
+        rgba(0, 0, 0, 0) 34%,
+        rgba(3, 4, 8, 0.66) 76%,
+        rgba(1, 2, 4, 0.97) 100%
+      );
+    }
+
+    .fx-panel-frame {
+      position: absolute;
+      inset: 18px;
+      border: 5px solid rgba(8, 8, 12, 0.96);
+      box-shadow:
+        inset 0 0 0 2px rgba(215, 200, 175, 0.14),
+        0 0 0 24px rgba(4, 4, 6, 0.98);
+    }
+
+    @keyframes walkCameraTrack {
+      0%   { transform: scale(1.00) translate3d(0px, 0px, 0px); }
+      100% { transform: scale(1.07) translate3d({{cam_drift_x}}, -8px, 0px); }
+    }
+
+    @keyframes walkBgParallax {
+      0%   { transform: scale(1.06) translate3d(-18px, 0px, 0px); }
+      100% { transform: scale(1.12) translate3d(18px, -6px, 0px); }
+    }
+
+    @keyframes walkTravelPath {
+      0%   { transform: {{walk_start_transform}}; }
+      100% { transform: {{walk_end_transform}}; }
+    }
+
+    @keyframes walkStepBob {
+      0%   { transform: translateY(0px); }
+      25%  { transform: translateY(-14px); }
+      50%  { transform: translateY(2px); }
+      75%  { transform: translateY(-14px); }
+      100% { transform: translateY(0px); }
+    }
+
+    @keyframes torsoWalkSway {
+      0%   { transform: rotate(-2.2deg); }
+      50%  { transform: rotate(2.2deg); }
+      100% { transform: rotate(-2.2deg); }
+    }
+
+    /* Natural front/back-view perspective stride: knee lift + foreshortening + subtle sway (no wide V-split!) */
+    @keyframes legStrideLeft {
+      0%   { transform: translateY(-28px) scaleY(0.91) rotate(3.2deg); }
+      50%  { transform: translateY(4px) scaleY(1.02) rotate(-2.4deg); }
+      100% { transform: translateY(-28px) scaleY(0.91) rotate(3.2deg); }
+    }
+
+    @keyframes legStrideRight {
+      0%   { transform: translateY(4px) scaleY(1.02) rotate(2.4deg); }
+      50%  { transform: translateY(-28px) scaleY(0.91) rotate(-3.2deg); }
+      100% { transform: translateY(4px) scaleY(1.02) rotate(2.4deg); }
+    }
+
+    /* Arms swing cleanly outward/back with opposing stride, tucked behind shoulders */
+    @keyframes armSwingLeft {
+      0%   { transform: rotate(18deg) scaleY(0.94); }
+      50%  { transform: rotate(2deg) scaleY(1.01); }
+      100% { transform: rotate(18deg) scaleY(0.94); }
+    }
+
+    @keyframes armSwingRight {
+      0%   { transform: rotate(-2deg) scaleY(1.01); }
+      50%  { transform: rotate(-18deg) scaleY(0.94); }
+      100% { transform: rotate(-2deg) scaleY(1.01); }
+    }
+
+    @keyframes headStalkTilt {
+      0%   { transform: rotate(-2deg); }
+      45%  { transform: rotate(4deg); }
+      100% { transform: rotate({{head_tilt_end}}); }
+    }
+
+    @keyframes walkMistDrift {
+      0%   { transform: translate3d(-46px, 0px, 0px); }
+      100% { transform: translate3d(46px, -8px, 0px); }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"
+       data-composition-id="{{composition_id}}"
+       data-width="1920"
+       data-height="1080"
+       data-camera="rigged_walk_track">
+    <div id="camera">
+      <div id="bg"
+           class="clip layer-background"
+           data-layer="background"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 0;">
+        <img src="{{assets.background}}" alt="" width="1920" height="1080">
+      </div>
+
+      <div id="walker"
+           class="clip layer-character"
+           data-layer="character"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 10;">
+        <div class="walker-bob">
+          <div class="boot-shadow"></div>
+          <div class="part leg-left"><img src="{{assets.leg_left}}" alt=""></div>
+          <div class="part leg-right"><img src="{{assets.leg_right}}" alt=""></div>
+          <div class="upper-body">
+            <div class="part arm-left"><img src="{{assets.arm_left}}" alt=""></div>
+            <div class="part arm-right"><img src="{{assets.arm_right}}" alt=""></div>
+            <div class="part torso-part"><img src="{{assets.character}}" alt=""></div>
+            <div class="part head-rig"><img src="{{assets.head}}" alt=""></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="foreground"
+           class="clip layer-foreground"
+           data-layer="foreground"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 20;">
+        <div class="mist-floor"></div>
+      </div>
+
+      <div id="fx"
+           class="clip layer-fx"
+           data-layer="fx"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 30;">
+        <div class="fx-vignette"></div>
+        <div class="fx-panel-frame"></div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

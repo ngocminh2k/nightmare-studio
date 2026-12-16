@@ -45,6 +45,28 @@ class FlowAccountBlocked(RuntimeError):
     """
 
 
+def _declared_cooldown_seconds(provider_id: str, *, default: float = 1800.0) -> float:
+    """Read a provider's declared cooldown from `config/providers.yaml`.
+
+    The duration used to be the literal ``1800`` inside this module; it is now
+    data (``providers.<id>.cooldown.seconds``) so it can be tuned without a
+    deploy (D-101).  A missing or unreadable config falls back to ``default``
+    rather than crashing a running production.
+    """
+    try:
+        from app.platform.registry import ProviderRegistry
+
+        registry = ProviderRegistry()
+        spec = registry.provider(provider_id)
+    except Exception:  # noqa: BLE001 - the config must never break a render
+        return float(default)
+    seconds = (spec.cooldown or {}).get("seconds")
+    try:
+        return float(seconds) if seconds is not None else float(default)
+    except (TypeError, ValueError):
+        return float(default)
+
+
 def clamp_video_duration(duration_s: int | None, default: int = 8) -> int:
     """Snap a requested clip length onto a duration Flow accepts, capped at 10s."""
     value = int(duration_s or default)
@@ -256,6 +278,87 @@ def generate_veo_prompt_plan(
 def build_victor_kane_image_prompt(scene: dict[str, Any]) -> str:
     """Generate image prompt strictly conforming to Nano Banana 2 style rules."""
     return build_nanobanana_image_prompt(scene)
+
+
+def generate_starting_frame(
+    scene: dict[str, Any],
+    media_provider: Any,
+    output_dir: Path,
+    settings: Any | None = None,
+) -> dict[str, Any]:
+    """Generate a starting-frame image for a single scene.
+
+    Uses the existing Nano Banana 2 prompt builder to preserve visual style.
+    The image is saved to output_dir and metadata is returned.
+
+    The provider's generate_image method is called with a prompt built from
+    the scene's shot_type, story_beat, narration, and visual_description.
+    Character presence is determined by shot_type (not narration), preserving
+    the existing identity logic.
+
+    Returns a dict with:
+    - path: absolute path to the saved PNG file
+    - prompt: the prompt that was used
+    - provider: the media provider name
+    - model: the model used (from provider settings)
+    """
+    from app.nanobanana_prompt_rules import build_nanobanana_image_prompt, character_present
+
+    # Build the prompt using the existing style-preserving function
+    prompt = build_nanobanana_image_prompt(scene)
+
+    # Determine if Victor should be in frame (shot_type authority, not narration)
+    in_frame = character_present(scene)
+
+    # Ensure the prompt respects the in-frame decision
+    # If Victor is not in frame, the prompt should say "No person in frame"
+    # The build_nanobanana_image_prompt already handles this via character_present(),
+    # but we double-check and force the correct clause if needed
+    prompt_lower = prompt.lower()
+    if not in_frame and "no person in frame" not in prompt_lower:
+        # Strip Victor's name and force "No person in frame" clause
+        import re
+        name_re = re.compile(r"\b(?:victor\s+kane|victor|investigator)\b", re.IGNORECASE)
+        prompt = name_re.sub("the figure", prompt)
+        # Ensure the subject clause indicates no person
+        if "Subject:" in prompt:
+            prompt = prompt.replace("Subject:", "Subject and environment:")
+        if "No person in frame" not in prompt:
+            # Insert after style lock
+            sl_idx = prompt.rfind("STYLE LOCK:")
+            if sl_idx >= 0:
+                prompt = prompt[: sl_idx + 11] + " No person in frame. " + prompt[sl_idx + 11 :]
+            else:
+                prompt = prompt + " No person in frame."
+
+    # Determine the output path
+    scene_num = scene.get("number", 1)
+    frame_path = output_dir / f"scene-{scene_num:03d}.png"
+    frame_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Generate the image using the media provider
+    # Most providers accept (prompt, output_path)
+    try:
+        result_path = Path(media_provider.generate_image(prompt, frame_path))
+    except TypeError:
+        # Some providers may have different signatures
+        result_path = Path(media_provider.generate_image(prompt))
+
+    # Verify the file was created
+    if not result_path.is_file() or result_path.stat().st_size == 0:
+        raise RuntimeError(f"Starting frame generation produced no file: {result_path}")
+
+    # Read back the model name from provider settings if available
+    model = getattr(getattr(media_provider, "settings", None), "model_image", "") or ""
+
+    return {
+        "path": str(result_path),
+        "prompt": prompt,
+        "provider": getattr(media_provider, "name", "unknown"),
+        "model": model,
+        "scene_number": scene.get("number", 1),
+        "in_frame": in_frame,
+    }
 
 
 def _discover_google_api_key() -> str:
@@ -1509,6 +1612,11 @@ class GoogleFlowKitMediaProvider:
         Running out of credits (USER_QUOTA_REACHED) lasts until the quota
         resets, so that account is parked for hours. A traffic block
         (unusual activity) clears much sooner.
+
+        The traffic-block duration is **declared** in `config/providers.yaml`
+        (``providers.flowkit.cooldown.seconds``) — it is no longer a constant
+        in the code (D-101).  The environment override stays available for
+        emergencies.
         """
         low = str(message).lower()
         credit_markers = (
@@ -1523,7 +1631,10 @@ class GoogleFlowKitMediaProvider:
         )
         if any(marker in low for marker in credit_markers):
             return int(os.getenv("NIGHTMARE_FLOWKIT_CREDIT_BLOCK_SECONDS", "21600"))
-        return int(os.getenv("NIGHTMARE_FLOWKIT_ACCOUNT_BLOCK_SECONDS", "1800"))
+        override = os.getenv("NIGHTMARE_FLOWKIT_ACCOUNT_BLOCK_SECONDS", "").strip()
+        if override:
+            return int(override)
+        return int(_declared_cooldown_seconds("flowkit", default=1800))
 
     def rotate_to_next_account(self, message: str = "") -> bool:
         """Sequentially rotate to the next registered Flow account.
@@ -1990,21 +2101,19 @@ class GoogleFlowKitMediaProvider:
 
 
 def configured_media_provider(settings: CanvasCDPSettings) -> MediaProvider:
-    if settings.media_mode == "canvas_cdp":
-        return CanvasCDPMediaProvider(settings)
-    if settings.media_mode == "google_flow_cdp":
-        return GoogleFlowCDPMediaProvider(settings)
-    if settings.media_mode == "flowkit":
-        return GoogleFlowKitMediaProvider(settings)
-    if settings.media_mode == "kira_api":
-        return KiraAIMediaProvider(settings)
-    if settings.media_mode in ("google_veo", "google_veo_api"):
-        return GoogleVeoMediaProvider(settings)
-    if settings.media_mode == "not_configured":
-        return MediaNotConfiguredProvider()
-    raise ValueError(
-        "NIGHTMARE_MEDIA_MODE must be 'not_configured', 'canvas_cdp', 'google_flow_cdp', 'flowkit', 'kira_api', or 'google_veo'"
-    )
+    """Build the media provider named by ``NIGHTMARE_MEDIA_MODE``.
+
+    The selection is **declaration-driven** (D-101, P-4): the mode either names
+    one of the bespoke browser/API implementations or a provider declared in
+    `config/providers.yaml` that is served by one of the generic adapter kinds.
+
+    Every existing mode is kept — flowkit is ONE option, never the only one
+    (D-70).  An unknown mode is an explicit error, never a silent fallback.
+    """
+    from app.platform.registry import ProviderRegistry
+
+    registry = ProviderRegistry()
+    return registry.media_provider(settings.media_mode, settings)
 
 
 def public_media_status(settings: CanvasCDPSettings) -> dict[str, bool | str]:
