@@ -1,3 +1,5 @@
-import { ProductionDesk } from "../components/ProductionDesk";
+import { ControlView } from "../components/ControlView";
 
-export default function Home() { return <ProductionDesk />; }
+export default function ControlPage() {
+  return <ControlView />;
+}

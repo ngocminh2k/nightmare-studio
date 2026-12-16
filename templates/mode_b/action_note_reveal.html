@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{composition_id}} — Nightmare Studio Mode B (Action Note Reveal v1)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 1920px;
+      height: 1080px;
+      overflow: hidden;
+      background: #040407;
+    }
+
+    #root {
+      position: relative;
+      width: 1920px;
+      height: 1080px;
+      overflow: hidden;
+      background: #040407;
+      perspective: 1400px;
+    }
+
+    #camera {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      transform-origin: 50% 50%;
+      animation: cameraNotePush {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    .clip {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    /* z-index 0: Blurred darkened room backdrop */
+    .layer-background {
+      z-index: 0;
+      animation: bgNoteDrift {{duration_seconds}}s linear forwards;
+    }
+
+    .layer-background img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      filter: blur(11px) brightness(0.32) contrast(1.22);
+    }
+
+    /* z-index 10: Unfolding yellowed handwritten note hero */
+    .layer-character {
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transform-style: preserve-3d;
+      animation: noteHandTremble {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    .note-stage {
+      position: relative;
+      width: 1120px;
+      min-height: 410px;
+      transform-style: preserve-3d;
+      animation: noteUnfoldBody {{duration_seconds}}s cubic-bezier(0.22, 0.85, 0.25, 1.0) forwards;
+    }
+
+    .note-paper {
+      position: relative;
+      width: 100%;
+      min-height: 410px;
+      padding: 68px 84px 64px;
+      background:
+        radial-gradient(ellipse at 18% 22%, rgba(255, 248, 224, 0.45) 0%, transparent 55%),
+        radial-gradient(ellipse at 82% 84%, rgba(138, 104, 58, 0.34) 0%, transparent 60%),
+        repeating-linear-gradient(
+          0deg,
+          transparent 0px,
+          transparent 54px,
+          rgba(122, 146, 174, 0.14) 55px,
+          transparent 56px
+        ),
+        linear-gradient(172deg, #e7d8b1 0%, #dac491 48%, #c7ac73 100%);
+      border-radius: 3px;
+      border: 2px solid rgba(92, 70, 38, 0.65);
+      box-shadow:
+        0 38px 90px rgba(0, 0, 0, 0.94),
+        0 0 0 1px rgba(255, 240, 200, 0.25) inset,
+        inset 0 0 65px rgba(90, 62, 26, 0.42);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+
+    /* Fold crease across center */
+    .note-paper::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 50%;
+      height: 16px;
+      margin-top: -8px;
+      background: linear-gradient(
+        180deg,
+        rgba(64, 42, 16, 0.0) 0%,
+        rgba(64, 42, 16, 0.28) 46%,
+        rgba(255, 248, 225, 0.34) 52%,
+        rgba(64, 42, 16, 0.0) 100%
+      );
+      pointer-events: none;
+    }
+
+    /* Aged yellowed Scotch tape at top */
+    .note-tape {
+      position: absolute;
+      top: -28px;
+      left: 50%;
+      width: 240px;
+      height: 54px;
+      margin-left: -120px;
+      background: linear-gradient(
+        90deg,
+        rgba(235, 219, 168, 0.46),
+        rgba(248, 236, 192, 0.62),
+        rgba(222, 202, 148, 0.44)
+      );
+      border-left: 2px dashed rgba(140, 114, 68, 0.35);
+      border-right: 2px dashed rgba(140, 114, 68, 0.35);
+      box-shadow: 0 6px 14px rgba(0, 0, 0, 0.32);
+      transform: rotate(-1.8deg);
+    }
+
+    .note-header {
+      font-family: "Georgia", "Times New Roman", serif;
+      font-size: 26px;
+      letter-spacing: 5px;
+      text-transform: uppercase;
+      color: rgba(74, 52, 28, 0.62);
+      margin-bottom: 26px;
+    }
+
+    .note-handwriting {
+      font-family: "Segoe Script", "Bradley Hand", "Comic Sans MS", "Georgia", cursive, serif;
+      font-size: 62px;
+      line-height: 1.28;
+      font-weight: 700;
+      color: #1f1712;
+      text-shadow: 0 1px 0 rgba(255, 245, 220, 0.35);
+      transform: rotate(-1.1deg);
+      clip-path: inset(0 100% 0 0);
+      animation: inkWriteReveal {{duration_seconds}}s ease-out forwards;
+    }
+
+    .note-sub {
+      margin-top: 26px;
+      font-family: "Georgia", serif;
+      font-style: italic;
+      font-size: 28px;
+      color: rgba(84, 34, 24, 0.85);
+      opacity: 0;
+      animation: subFadeIn {{duration_seconds}}s ease-in forwards;
+    }
+
+    /* z-index 20: Flashlight cone & dust */
+    .layer-foreground {
+      z-index: 20;
+      pointer-events: none;
+      animation: flashlightBreath {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    .torch-beam {
+      position: absolute;
+      inset: -12%;
+      background:
+        radial-gradient(ellipse at 50% 48%, rgba(255, 244, 214, 0.16) 0%, rgba(160, 190, 224, 0.06) 36%, rgba(0, 0, 0, 0.54) 72%);
+      mix-blend-mode: screen;
+    }
+
+    /* z-index 30: Danger crimson burn glow + heavy noir vignette + panel frame */
+    .layer-fx {
+      z-index: 30;
+      pointer-events: none;
+    }
+
+    .danger-burn {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(
+        ellipse at 50% 50%,
+        rgba(175, 18, 18, 0.0) 34%,
+        rgba(148, 14, 14, 0.42) 86%,
+        rgba(95, 6, 8, 0.72) 100%
+      );
+      opacity: 0;
+      animation: dangerPulse {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    .fx-vignette {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(
+        ellipse at 50% 50%,
+        rgba(0, 0, 0, 0) 34%,
+        rgba(4, 5, 8, 0.65) 76%,
+        rgba(2, 2, 4, 0.97) 100%
+      );
+    }
+
+    .fx-panel-frame {
+      position: absolute;
+      inset: 18px;
+      border: 5px solid rgba(8, 8, 12, 0.96);
+      box-shadow:
+        inset 0 0 0 2px rgba(215, 200, 175, 0.14),
+        0 0 0 24px rgba(4, 4, 6, 0.98);
+    }
+
+    @keyframes cameraNotePush {
+      0%   { transform: scale(0.97) translate3d(0px, 12px, 0px); }
+      45%  { transform: scale(1.03) translate3d(0px, 0px, 0px); }
+      52%  { transform: scale(1.06) translate3d(-5px, 3px, 0px) rotate(-0.6deg); }
+      56%  { transform: scale(1.05) translate3d(4px, -2px, 0px) rotate(0.4deg); }
+      100% { transform: scale(1.11) translate3d(0px, -6px, 0px) rotate(0.15deg); }
+    }
+
+    @keyframes bgNoteDrift {
+      0%   { transform: scale(1.12) translate3d(-12px, 0px, 0px); }
+      100% { transform: scale(1.18) translate3d(12px, -8px, 0px); }
+    }
+
+    @keyframes noteUnfoldBody {
+      0%   { transform: scaleY(0.18) rotateX(74deg) rotateZ(-4deg); opacity: 0.4; }
+      18%  { transform: scaleY(1.04) rotateX(-6deg) rotateZ(-0.6deg); opacity: 1.0; }
+      26%  { transform: scaleY(1.00) rotateX(0deg) rotateZ(-0.8deg); opacity: 1.0; }
+      100% { transform: scaleY(1.02) rotateX(0deg) rotateZ(0.5deg); opacity: 1.0; }
+    }
+
+    @keyframes noteHandTremble {
+      0%   { transform: translate3d(0px, 34px, 0px); }
+      22%  { transform: translate3d(0px, 0px, 0px); }
+      48%  { transform: translate3d(-3px, 2px, 0px) rotate(-0.3deg); }
+      53%  { transform: translate3d(5px, -3px, 0px) rotate(0.7deg); }
+      58%  { transform: translate3d(-4px, 2px, 0px) rotate(-0.5deg); }
+      64%  { transform: translate3d(3px, -1px, 0px) rotate(0.3deg); }
+      78%  { transform: translate3d(-2px, 2px, 0px) rotate(-0.2deg); }
+      100% { transform: translate3d(2px, -4px, 0px) rotate(0.2deg); }
+    }
+
+    @keyframes inkWriteReveal {
+      0%   { clip-path: inset(0 100% 0 0); }
+      14%  { clip-path: inset(0 100% 0 0); }
+      46%  { clip-path: inset(0 0% 0 0); }
+      100% { clip-path: inset(0 0% 0 0); }
+    }
+
+    @keyframes subFadeIn {
+      0%   { opacity: 0; }
+      46%  { opacity: 0; }
+      62%  { opacity: 1; }
+      100% { opacity: 1; }
+    }
+
+    @keyframes flashlightBreath {
+      0%   { transform: translate3d(-26px, 8px, 0px); opacity: 0.72; }
+      50%  { transform: translate3d(12px, -6px, 0px); opacity: 1.0; }
+      100% { transform: translate3d(30px, 4px, 0px); opacity: 0.88; }
+    }
+
+    @keyframes dangerPulse {
+      0%   { opacity: 0; }
+      48%  { opacity: 0; }
+      62%  { opacity: calc({{danger_tint}} * 0.92); }
+      82%  { opacity: calc({{danger_tint}} * 0.55); }
+      100% { opacity: calc({{danger_tint}} * 0.95); }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"
+       data-composition-id="{{composition_id}}"
+       data-width="1920"
+       data-height="1080"
+       data-camera="note_unfold_tremble">
+    <div id="camera">
+      <div id="bg"
+           class="clip layer-background"
+           data-layer="background"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 0;">
+        <img src="{{assets.background}}" alt="" width="1920" height="1080">
+      </div>
+
+      <div id="note"
+           class="clip layer-character"
+           data-layer="character"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 10;">
+        <div class="note-stage">
+          <div class="note-paper">
+            <div class="note-tape"></div>
+            <div class="note-header">{{note_label}}</div>
+            <div class="note-handwriting">{{note_text}}</div>
+            <div class="note-sub">{{note_subtext}}</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="foreground"
+           class="clip layer-foreground"
+           data-layer="foreground"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 20;">
+        <div class="torch-beam"></div>
+      </div>
+
+      <div id="fx"
+           class="clip layer-fx"
+           data-layer="fx"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 30;">
+        <div class="danger-burn"></div>
+        <div class="fx-vignette"></div>
+        <div class="fx-panel-frame"></div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

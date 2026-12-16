@@ -1,0 +1,13 @@
+{
+  "provider_id": "flowkit",
+  "kind": "http_json",
+  "capabilities": [
+    "video",
+    "image"
+  ],
+  "endpoint": "http://127.0.0.1:8100",
+  "ok": false,
+  "size_bytes": 0,
+  "error": "ProviderUnavailable: Không kết nối được http://127.0.0.1:8100: <urlopen error [WinError 10061] No connection could be made because the target machine actively refused it>",
+  "elapsed_ms": 2072.8
+}

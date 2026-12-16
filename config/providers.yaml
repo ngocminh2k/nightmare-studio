@@ -1,0 +1,136 @@
+# config/providers.yaml — registry nhà cung cấp khai báo (P-4, D-101)
+#
+# Thêm nhà cung cấp thứ N = thêm một block ở đây + dùng một adapter kind có sẵn.
+# KHÔNG viết class mới trong app/audio.py hay app/media.py để "cắm" provider.
+#
+# adapter kind hợp lệ (loader từ chối mọi giá trị khác):
+#   http_json         — POST JSON → JSON, đọc kết quả bằng JSON pointer, có submit/poll
+#   openai_compatible — POST JSON → bytes (OpenAI /v1/audio/speech, ảnh base64)
+#   command           — subprocess argv có placeholder, KHÔNG nối chuỗi shell
+#
+# `${ENV_VAR}` / `${ENV_VAR:-default}` được thay lúc load. Placeholder chữ thường
+# (ví dụ "${request_id}") là template của response, KHÔNG phải biến môi trường.
+version: 1
+
+providers:
+  flowkit:
+    kind: http_json
+    # Google Flow qua flowkit (F:\truyen_ma\flowkit, port 8100) — ảnh + video.
+    capabilities: [video, image]
+    base_url: "${NIGHTMARE_FLOWKIT_URL:-http://127.0.0.1:8100}"
+    limits:
+      concurrency: 1
+      rps: 0.5
+      timeout_s: 600
+    cost:
+      unit: credit
+      per: second
+    # Thay hai hằng rải trong code/AGENTS §6: throttle Google là anti-abuse THEO ACCOUNT
+    # (PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC), không phải hết quota ngày.
+    cooldown:
+      on: [unusual_activity, quota]
+      seconds: 1800
+    health:
+      path: /health
+      expect_status: 200
+    request:
+      image:
+        method: POST
+        path: /api/flow/generate-image
+      video:
+        method: POST
+        path: /api/flow/generate-video
+      status:
+        method: POST
+        path: /api/flow/check-status
+      upload:
+        method: POST
+        path: /api/flow/upload-image-file
+    response:
+      mode: json_pointer
+      video: "$.urls[0]"
+      poll: "${request_id}"
+
+  voicestudio:
+    kind: openai_compatible
+    capabilities: [tts]
+    base_url: "${NIGHTMARE_VOICE_STUDIO_URL:-http://127.0.0.1:3900}"
+    path: /v1/audio/speech
+    limits:
+      concurrency: 1
+      timeout_s: 600
+      cooldown_s: 5
+    cost:
+      unit: gpu_second
+      per: second
+    health:
+      path: /profiles
+      expect_status: 200
+    # Knob RIÊNG của OmniVoice/VoiceStudio — không được nằm trong settings chung
+    # (app/audio.py:130-134 cũ). Giá trị giữ nguyên AGENTS §4.4 / D-104.
+    extra_body:
+      num_step: 32
+      guidance_scale: 2.0
+      language: en
+
+capabilities:
+  # fallback RỖNG = không fallback (P-5, D-101). Hết provider ⇒ lỗi tường minh,
+  # KHÔNG tự nhảy sang nhà khác và TUYỆT ĐỐI không sinh pink noise/silence (AGENTS §4.1).
+  video:
+    primary: flowkit
+    fallback: []
+  image:
+    primary: flowkit
+    fallback: []
+  tts:
+    primary: voicestudio
+    fallback: []
+
+# Media mode cũ — mỗi mode là một provider riêng, khai báo ở đây thay vì nằm trong
+# map Python (D-101, P-4). `kind: media_class` = dùng class Python đã có trong
+# app/media.py; `class:` là tên class. Không provider nào bị xoá (D-70: flowkit chỉ
+# là MỘT option) và `kira_api` vẫn còn dù D-22 đã loại nó làm provider mới.
+media_modes:
+  canvas_cdp:
+    kind: media_class
+    class: CanvasCDPMediaProvider
+    capabilities: [image, video]
+    reason: "Chrome CDP + canvas render (browser automation)"
+  google_flow_cdp:
+    kind: media_class
+    class: GoogleFlowCDPMediaProvider
+    capabilities: [image, video]
+    reason: "Chrome CDP điều khiển thẳng flow.google.com"
+  flowkit:
+    kind: media_class
+    class: GoogleFlowKitMediaProvider
+    capabilities: [image, video]
+    reason: "flowkit :8100 → WS → extension → flow.google.com (provider ĐANG chạy thật)"
+  kira_api:
+    kind: media_class
+    class: KiraAIMediaProvider
+    capabilities: [image, video]
+    reason: "legacy — Kira AI lỗi thời (D-22), giữ để không phá code cũ"
+  google_veo:
+    kind: media_class
+    class: GoogleVeoMediaProvider
+    capabilities: [image, video]
+    reason: "Google Veo API qua REST"
+  google_veo_api:
+    kind: media_class
+    class: GoogleVeoMediaProvider
+    capabilities: [image, video]
+    reason: "tên cũ của google_veo, giữ tương thích"
+  not_configured:
+    kind: media_class
+    class: MediaNotConfiguredProvider
+    capabilities: [image, video]
+    reason: "fail-closed — chưa cấu hình provider thì báo lỗi, không sinh media giả"
+
+rationale: >
+  Nhà cung cấp từng được chọn bằng if/elif trong app/audio.py:375-379, và nhánh cuối là
+  DeterministicAudioProvider sinh pink noise (AGENTS §4.1 gọi đây là lỗi nghiêm trọng
+  nhất của dự án). Khai báo provider + fallback rỗng khiến "thiếu cấu hình" thành lỗi
+  nhìn thấy được thay vì một tập không tiếng. limits/cost/cooldown ở đây thay các hằng
+  1800 và 5s rải trong app/media.py và các script. `media_modes` đưa nốt 7 mode media
+  cũ ra khỏi map Python — danh sách mode là dữ liệu, không phải code.

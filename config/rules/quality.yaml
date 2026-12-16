@@ -1,0 +1,30 @@
+# config/rules/quality.yaml — quality gate (thay hằng PASS_THRESHOLD trong code)
+#
+# Thay app/quality_gate.py:23 (PASS_THRESHOLD = 8.0). Ngưỡng là policy: PO đổi được
+# bằng YAML, không cần deploy code (D-96, AGENTS §4.6).
+#
+# QUY ƯỚC `when` (PLATFORM_ARCHITECTURE §3.2): điều kiện VI PHẠM — `when` đúng thì sinh
+# Finding. Ngưỡng đạt là 8.0 nên vi phạm là "điểm THẤP HƠN 8.0" ⇒ dùng op `numeric_lt`
+# (mở rộng của engine; §3.2 chỉ có `numeric_gte`/`numeric_lte`, cả hai đều không diễn tả
+# được "dưới ngưỡng là vi phạm" mà không bọc thêm `not_`).
+version: 1
+
+rules:
+  - id: QUALITY-001-pass-threshold
+    stage: quality
+    scope: episode
+    # Chặn đúng episode đó, không chặn cả kênh.
+    severity: block
+    enabled: true
+    rationale: >
+      Gate heuristic blind 5 dimension (storytelling, visual_variety, prompt_quality,
+      pacing, youtube_retention) đã có trong app/quality_gate.py; dưới 8.0 là tập chưa
+      đủ chất lượng để đăng theo AGENTS §4.6. Giá trị giữ nguyên 8.0 — chỉ chuyển chỗ
+      khai báo, không đổi hành vi (D-99/§8.4).
+    message: "Điểm QC trung bình dưới 8.0 — tập chưa đạt quality gate."
+    when:
+      # `avg` = trung bình 5 dimension, đúng key mà app/quality_gate.evaluate_episode()
+      # trả về (app/quality_gate.py:384).
+      field: avg
+      op: numeric_lt
+      value: 8.0

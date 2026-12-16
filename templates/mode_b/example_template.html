@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Scene 042 — Nightmare Studio Mode B (minimal example)</title>
+  <style>
+    /* Paint order is decided by CSS z-index. data-track-index is display-only. */
+    .layer-background { position: absolute; inset: 0; z-index: 0; }
+    .layer-character { position: absolute; inset: 0; z-index: 10; }
+  </style>
+</head>
+<body>
+  <!-- Root composition: data-composition-id + data-width + data-height are required. -->
+  <div id="root" data-composition-id="scene-042" data-width="1920" data-height="1080">
+
+    <!-- Required layer 1: background -->
+    <div id="bg"
+         class="clip layer-background"
+         data-layer="background"
+         data-start="0"
+         data-duration="4.2"
+         data-track-index="0"
+         style="z-index: 0;">
+      <img src="./assets/scene-042-background.png" alt="" width="1920" height="1080">
+    </div>
+
+    <!-- Required layer 2: character (>= 1) -->
+    <div id="victor"
+         class="clip layer-character"
+         data-layer="character"
+         data-start="0"
+         data-duration="4.2"
+         style="z-index: 10;">
+      <img src="./assets/victor.png" alt="" width="1920" height="1080">
+    </div>
+
+  </div>
+</body>
+</html>

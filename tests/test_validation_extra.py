@@ -14,6 +14,7 @@ from app.validation import (
     validate_generated_video,
     validate_image_prompt,
     validate_motion_prompt,
+    validate_motion_prompt_warnings,
     validate_reference_image,
 )
 
@@ -118,9 +119,18 @@ def test_motion_prompt_rejects_an_empty_prompt():
     assert validate_motion_prompt("   ") == ["Motion prompt cannot be empty."]
 
 
-def test_motion_prompt_requires_a_camera_keyword():
+def test_motion_prompt_only_warns_when_camera_language_is_missing():
+    # D-98: MOTION-001 hạ từ `block` xuống `warn` — thiếu ngôn ngữ camera KHÔNG
+    # còn làm fail cứng, chỉ là cảnh báo (clip vẫn ra, lỗi là thẩm mỹ).
     errors = validate_motion_prompt("The room is very dark and quiet.")
-    assert any("camera movement" in e for e in errors)
+    assert errors == []
+    warnings = validate_motion_prompt_warnings("The room is very dark and quiet.")
+    assert any("camera" in w for w in warnings)
+
+
+def test_motion_prompt_is_silent_when_camera_language_is_present():
+    assert validate_motion_prompt("slow push-in on the door") == []
+    assert validate_motion_prompt_warnings("slow push-in on the door") == []
 
 
 def test_motion_prompt_reports_the_actual_length():

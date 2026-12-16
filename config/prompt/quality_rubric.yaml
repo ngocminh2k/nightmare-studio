@@ -1,0 +1,39 @@
+# config/prompt/quality_rubric.yaml — từ vựng cho quality gate blind
+#
+# Thay các hằng từ nội dung trong app/quality_gate.py:
+#   · _ABSTRACT_OPENERS (app/quality_gate.py:26-31) — mở đầu trừu tượng
+#   · _STRONG_HOOK      (app/quality_gate.py:34-39) — mở đầu cụ thể (hook mạnh)
+#   · tension_beats     (app/quality_gate.py:110)   — beat tạo tension ở giữa tập
+#   · marker "STYLE LOCK" + mệnh đề subject (app/quality_gate.py:146-147)
+#
+# QUY ƯỚC: hai regex dùng `re.match` ⇒ chỉ khớp ở ĐẦU chuỗi (đúng như code cũ).
+# Chúng không có cờ IGNORECASE nào vì pattern viết thường; loader/consumer tự
+# thêm IGNORECASE.
+version: 1
+
+# Mở đầu trừu tượng — dạng "người ta nói…" — làm tụt retention YouTube.
+abstract_openers_pattern: '^(men (call|say|believe|claim)|people (say|believe|claim|know)|they (say|call|believe)|legend|legend(s)? (say|hold|claim)|some (say|believe|claim)|it is said|it was said|in the|there (is|are|was|were))'
+
+# Mở đầu mạnh — bắt đầu bằng động từ, âm thanh, hoặc danh từ cụ thể hành động.
+strong_hook_pattern: '^(the (moment|night|day|screaming|sound|crack|slam|flash|blood)|(she|he|i|we|it)\s+\w+(ed|s)\b|(screaming|silence|darkness|footsteps|gunshot|crash|thud|whisper))'
+
+# Beat giữa tập tạo tension (cộng điểm storytelling).
+tension_beats: [horror, dread, tension, violence, eerie, shock]
+
+# Beat được phép kéo dài quá 5s (cảnh chậm cố ý). Beat còn lại là "vi phạm
+# nhịp" và bị trừ điểm pacing.
+long_scene_beats: [dread, horror, memory]
+
+# Marker bắt buộc trong prompt ảnh (điểm prompt_quality).
+style_lock_marker: "STYLE LOCK"
+
+# Mệnh đề subject trong prompt (một trong hai là đủ).
+subject_markers:
+  - matching reference image identity
+  - "Subject:"
+
+rationale: >
+  Quality gate là heuristic blind (AGENTS §4.6) — nó không hiểu truyện, nó đếm
+  dấu hiệu hình thức. Bộ từ khoá/dấu hiệu nó đếm là *policy* (đổi được bằng YAML);
+  công thức chấm điểm vẫn nằm trong app/quality_gate.py vì đổi công thức là đổi
+  hành vi gate, không chỉ đổi ngưỡng (D-97).

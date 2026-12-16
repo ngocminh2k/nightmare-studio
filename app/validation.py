@@ -1,8 +1,44 @@
-"""Per-step production quality validation engine for Nightmare Studio."""
+"""Per-step production quality validation engine for Nightmare Studio.
+
+The *content* rules (which words a prompt must contain, how long a motion prompt
+may be) live in `config/rules/*.yaml` — this module only evaluates them through
+the platform rules engine (D-96). No keyword list is hardcoded here any more:
+changing a rule is a YAML edit, not a deploy.
+
+Behaviour notes:
+
+* `validate_image_prompt` / `validate_motion_prompt` keep their signature: they
+  return a list of human-readable error strings (empty = compliant).
+* A `block` finding becomes an error entry. A `warn` finding does **not** fail the
+  call — it is reported in the result's `warnings` list (see
+  :func:`validate_motion_prompt_warnings`); D-98 downgraded MOTION-001 from
+  `block` to `warn` because a missing camera word is an aesthetic flaw, not a
+  broken render.
+* A broken `config/` raises :class:`~app.platform.config_loader.ConfigError`.
+  Callers must never silently fall back to a hard-coded word list.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
+
+from .platform.config_loader import ConfigError
+from .platform.rules import Finding, RuleSet, findings_to_messages, load_rule_set
+
+#: Stage the image-prompt *format* rules run at (see `config/rules/image_prompt.yaml`).
+IMAGE_FORMAT_STAGE = "image_prompt"
+
+#: Stage the character *identity* rules run at (see `config/rules/character_prompt.yaml`).
+IMAGE_STAGE = "image"
+
+#: Stage the motion-prompt rules run at (see `config/rules/motion_prompt.yaml`).
+MOTION_STAGE = "storyboard"
+
+#: Rule ids that used to be hardcoded in this module. Kept as documentation and
+#: for callers that want to filter; the *behaviour* comes from the YAML.
+CHARACTER_RULE_ID = "CHAR-001-reference-identity"
+MOTION_CAMERA_RULE_ID = "MOTION-001-camera-language"
+MOTION_MAX_CHARS_RULE_ID = "MOTION-002-max-chars"
 
 
 class ValidationError(Exception):
@@ -11,103 +47,120 @@ class ValidationError(Exception):
     pass
 
 
+def _rule_set() -> RuleSet:
+    """The compiled rule set of the active config tree.
+
+    Raises:
+        ConfigError: when `config/` is missing or malformed. A broken config is
+            a loud failure, never a silent fallback to the old keyword lists.
+    """
+    return load_rule_set()
+
+
+def _split(findings: list[Finding]) -> tuple[list[str], list[str]]:
+    """Split findings into (errors from `block`, warnings from `warn`/`log`)."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    for finding in findings:
+        if finding.severity == "block":
+            errors.append(finding.message)
+        else:
+            warnings.append(finding.message)
+    return errors, warnings
+
+
 def validate_image_prompt(prompt: str) -> list[str]:
     """Validate positive image prompt against Nano Banana 2 quality rules.
 
     Returns list of error messages (empty if fully compliant).
-    """
-    errors: list[str] = []
-    p = prompt.strip()
-    p_lower = p.lower()
 
+    Two rule groups are evaluated, in the order the old hardcoded checks ran:
+
+    1. ``image_prompt`` stage — the *format* rules (16:9, STYLE LOCK, lighting,
+       palette), from `config/rules/image_prompt.yaml`.
+    2. ``image`` stage — the *identity* rules (CHAR-001: a named character needs
+       a reference image and a costume spec), from
+       `config/rules/character_prompt.yaml`.
+    """
+    p = prompt.strip()
     if not p:
         return ["Image prompt cannot be empty."]
 
-    if "16:9" not in p and "aspect ratio 16:9" not in p_lower:
-        errors.append("Prompt must enforce '16:9' aspect ratio.")
-
-    if "style lock" not in p_lower or "2.5d dark comic-book illustration" not in p_lower:
-        errors.append("Prompt must contain 'STYLE LOCK: 2.5D dark comic-book illustration'.")
-
-    if not any(k in p_lower for k in ("chiaroscuro", "lantern", "moonlight", "lighting")):
-        errors.append("Prompt must specify lighting/chiaroscuro.")
-
-    if not any(
-        k in p_lower
-        for k in (
-            "charcoal",
-            "slate blue",
-            "slate grey",
-            "slate gray",
-            "steel gr",
-            "amber",
-            "crimson",
-            "blue-grey",
-            "blue-gray",
-            "midnight blue",
-            "ivory",
-            "90% black",
-            "deep shadow",
-        )
-    ):
-        errors.append("Prompt must specify restrained horror color palette (charcoal/slate/amber).")
-
-    # If Victor Kane is referenced, ensure character spec & reference identity are locked.
-    # Use word-boundary check: "Victorian" must not trigger this.
-    import re as _re
-
-    _has_victor = bool(_re.search(r"\bvictor\b", p_lower)) or "investigator" in p_lower
-    if _has_victor:
-        if "reference image" not in p_lower:
-            errors.append("Character prompt must specify 'matching reference image character identity'.")
-        if not any(k in p_lower for k in ("coat", "fur collar", "vest", "ring")):
-            errors.append("Character prompt must specify Victor Kane costume spec (coat, fur collar, ring).")
-
+    rule_set = _rule_set()
+    findings = rule_set.evaluate(IMAGE_FORMAT_STAGE, {"prompt": p})
+    findings += rule_set.evaluate(IMAGE_STAGE, {"prompt": p})
+    errors, _ = _split(findings)
     return errors
+
+
+def validate_image_prompt_findings(prompt: str) -> list[Finding]:
+    """The raw findings for an image prompt (every rule id + evidence).
+
+    Callers that want to record *why* a prompt was rejected (e.g. the
+    `rule_findings` table) use this instead of the flattened message list.
+    """
+    p = prompt.strip()
+    if not p:
+        return []
+    rule_set = _rule_set()
+    findings = rule_set.evaluate(IMAGE_FORMAT_STAGE, {"prompt": p})
+    findings += rule_set.evaluate(IMAGE_STAGE, {"prompt": p})
+    return findings
 
 
 def validate_motion_prompt(motion_prompt: str) -> list[str]:
-    """Validate video clip motion prompt for Veo / Google Flow compliance."""
-    errors: list[str] = []
+    """Validate video clip motion prompt for Veo / Google Flow compliance.
+
+    Returns the *blocking* problems only. A motion prompt that merely lacks
+    camera language is a warning (MOTION-001 is `warn` since D-98), not an
+    error — use :func:`validate_motion_prompt_warnings` to see it.
+    """
     mp = motion_prompt.strip()
     if not mp:
         return ["Motion prompt cannot be empty."]
-    if len(mp) > 650:
-        errors.append(f"Motion prompt length ({len(mp)}) exceeds maximum 650 characters.")
-    cinematic_keywords = (
-        "slow",
-        "camera",
-        "push",
-        "pull",
-        "pan",
-        "subtle",
-        "dread",
-        "cinematic",
-        "cut",
-        "shot",
-        "angle",
-        "whip",
-        "rack",
-        "focus",
-        "drift",
-        "track",
-        "close-up",
-        "zoom",
-        "creep",
-        "tilt",
-        "dolly",
-        "orbit",
-        "reveal",
-        "lock",
-        "anchor",
-        "rotate",
-        "sweep",
-    )
-    if not any(k in mp.lower() for k in cinematic_keywords):
-        errors.append(
-            "Motion prompt should specify controlled camera movement (slow, push-in, subtle, cut, pan, etc.)."
-        )
+
+    findings = _rule_set().evaluate(MOTION_STAGE, {"motion_prompt": mp})
+    errors, _ = _split(findings)
     return errors
+
+
+def validate_motion_prompt_warnings(motion_prompt: str) -> list[str]:
+    """Non-blocking notes for a motion prompt (MOTION-001 and friends)."""
+    mp = motion_prompt.strip()
+    if not mp:
+        return []
+    findings = _rule_set().evaluate(MOTION_STAGE, {"motion_prompt": mp})
+    _, warnings = _split(findings)
+    return warnings
+
+
+def validate_motion_prompt_findings(motion_prompt: str) -> list[Finding]:
+    """The raw findings for a motion prompt (every rule id + evidence)."""
+    mp = motion_prompt.strip()
+    if not mp:
+        return []
+    return _rule_set().evaluate(MOTION_STAGE, {"motion_prompt": mp})
+
+
+__all__ = [
+    "CHARACTER_RULE_ID",
+    "ConfigError",
+    "IMAGE_STAGE",
+    "MOTION_CAMERA_RULE_ID",
+    "MOTION_MAX_CHARS_RULE_ID",
+    "MOTION_STAGE",
+    "ValidationError",
+    "findings_to_messages",
+    "validate_generated_audio",
+    "validate_generated_image",
+    "validate_generated_video",
+    "validate_image_prompt",
+    "validate_image_prompt_findings",
+    "validate_motion_prompt",
+    "validate_motion_prompt_findings",
+    "validate_motion_prompt_warnings",
+    "validate_reference_image",
+]
 
 
 def validate_reference_image(reference_path: Path | str) -> list[str]:

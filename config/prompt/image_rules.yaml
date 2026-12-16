@@ -1,0 +1,45 @@
+# config/prompt/image_rules.yaml — văn bản prompt gửi cho LLM / Nano Banana
+#
+# Thay các hằng trong app/nanobanana_prompt_rules.py:
+#   · NANOBANANA_IMAGE_RULES      — khối luật prompt dán vào system prompt của storyboard LLM
+#   · NANOBANANA_NEGATIVE_PROMPT  — negative prompt gửi cho Nano Banana
+#   · NANOBANANA_STYLE_LOCK       — câu STYLE LOCK chèn vào prompt dương
+#   · VICTOR_KANE_CHARACTER_SPEC  — mô tả ngoại hình nhân vật chính
+#
+# Đây là *prompt copy* (ngôn ngữ mô tả), không phải luật kiểm tra — nhưng nó cũng là
+# nội dung: PO muốn đổi art direction thì sửa YAML, không sửa và deploy code
+# (D-96). Giá trị chép NGUYÊN từ code cũ.
+version: 1
+
+image_rules: |
+  NANO BANANA 2 / PRO IMAGE RULES
+  - Create exactly one full-bleed 16:9 still image; never a grid, contact sheet, split screen, panel, caption, watermark, or text.
+  - STYLE LOCK: 2.5D dark comic-book illustration, tightly inked linework, painterly cel shading, cinematic chiaroscuro, volumetric haze. Never photorealistic, anime, or 3D render.
+  - State one clear subject with visible age, build, clothing, expression, and physical action; do not rely on a proper name for identity.
+  - Lighting and color palette MUST match the scene's emotional beat: horror/dread → cold blue-grey with deep shadow; revelation/shock → harsh rim light; warmth/memory → amber; violence → red-black.
+  - Keep the composition legible: one dominant action, uncluttered silhouette, no competing focal subjects.
+  - Negative prompt must reject: text, watermark, collage, duplicate subjects, malformed hands or limbs, unreadable faces, oversaturation, styles outside the lock.
+  - If a Victor reference image is supplied, preserve his face, hair, black coat with fur collar, red vest, and silver ring; do not copy the reference layout or force Victor into absent scenes.
+  - Nano Banana 2: default for high-volume scenes. Nano Banana Pro: difficult compositions, fidelity-critical identity/style matching, final hero frames.
+
+negative_prompt: >-
+  text, watermark, caption, title, label, logo, split screen, grid, contact sheet, montage,
+  multiple angles, collage, duplicate subjects, malformed limbs, deformed fingers, extra hands,
+  missing limbs, mutated anatomy, distorted faces, unreadable features, blurry, oversaturated colors,
+  photorealistic, 3D render, anime, CGI
+
+# Câu STYLE LOCK chèn vào prompt dương (app/nanobanana_prompt_rules.py).
+style_lock: >-
+  2.5D dark comic-book illustration, tightly inked linework, painterly cel shading,
+  cinematic chiaroscuro, volumetric haze
+
+# Mô tả ngoại hình nhân vật chính — dùng cho mệnh đề "Subject:" của scene có nhân vật.
+character_spec: >-
+  slender sharp-featured man in late 30s, slicked-back dark hair,
+  dark charcoal wool coat with prominent black fur collar, deep red vest, silver ring,
+  composed cold observant expression
+
+rationale: >
+  Prompt copy là nội dung, không phải logic: đổi câu chữ trong hướng dẫn cho LLM hay
+  danh sách phủ định chỉ đổi chất lượng đầu ra, không đổi hợp đồng của hệ thống.
+  Vì vậy nó nằm ở config cùng với các luật còn lại (D-96).

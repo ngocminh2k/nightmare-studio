@@ -1,0 +1,18 @@
+{
+  "voice_id": "mrkane",
+  "adapter": "voicestudio_local",
+  "dsp": "warm_broadcast_v1",
+  "max_words_per_request": 26,
+  "words": 8,
+  "output": "data\\tts-verify\\mrkane.mp3",
+  "ok": true,
+  "size_bytes": 52460,
+  "duration_s": 2.136,
+  "peak_dbfs": -0.833181,
+  "rms_dbfs": -16.757232,
+  "findings": [],
+  "error": "",
+  "elapsed_ms": 358.6,
+  "cache_hits": 1,
+  "cache_misses": 0
+}

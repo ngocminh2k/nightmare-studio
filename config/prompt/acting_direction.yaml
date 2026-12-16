@@ -1,0 +1,70 @@
+# config/prompt/acting_direction.yaml — Policy diễn xuất & quyết định gắn Rig (D-96, D-124)
+#
+# Nguyên tắc của PO (2026-12-14):
+#   1. KHÔNG lạm dụng rig, KHÔNG làm dáng walk cứng/thiếu tự nhiên cho nhân vật người.
+#   2. Nhân vật người (Victor Kane, nhân chứng): mặc định không rig hoặc chỉ cử động nhẹ
+#      (mở/đóng miệng + chớp mắt + gật đầu + giơ tay nhẹ). Chỉ tạo tạo hình hành động &
+#      rig đúng khớp cần thiết khi hành động cụ thể mà lời kể không diễn tả nổi
+#      (vd: cầm đèn pin soi thẳng vào mặt con quái vật, mở cửa tủ, giật cánh cửa).
+#   3. Ma / quái vật / thực thể kinh dị: KHUYẾN KHÍCH rig khớp bất thường (tay chân xoay vặn,
+#      đầu nghiêng góc dị dạng, lảo đảo phi tự nhiên) vì sự lệch tự nhiên chính là chất kinh dị.
+version: 1
+
+subject_types:
+  - human
+  - entity
+  - prop_pov
+  - environment
+
+rig_modes:
+  none:
+    description: "Không gắn rig khớp chân tay (light_novel_style, POV, prop insert, note reveal, static atmosphere)."
+    requires_motivation: false
+    requires_action_asset: false
+    allowed_subjects: [human, entity, prop_pov, environment]
+
+  subtle_human:
+    description: "Cử động nhẹ tự nhiên cho nhân vật người: mouth-flap + chớp mắt + gật đầu + giơ tay nhẹ nhấn nhá."
+    requires_motivation: true
+    requires_action_asset: false
+    allowed_subjects: [human]
+    allowed_joints: [head, mouth, eyes, torso_breath, arm_left_subtle, arm_right_subtle]
+    forbidden_motions: [walk, full_body_walk, leg_stride, twisted_limbs, rapid_spin]
+
+  purposeful_prop_action:
+    description: "Hành động cụ thể mà lời không tả hết (vd: cầm đèn pin soi thẳng vào mặt quái vật, nhấc tranh, đập cửa). Bắt buộc khai báo asset hành động riêng + đúng khớp điều khiển."
+    requires_motivation: true
+    requires_action_asset: true
+    allowed_subjects: [human, entity, prop_pov]
+    allowed_joints: [arm_left, arm_right, wrist_prop, prop_beam, head, mouth, eyes, door_leaf, hands]
+    forbidden_motions_for_human: [walk, full_body_walk, leg_stride, twisted_limbs]
+
+  uncanny_horror_rig:
+    description: "Rig khớp kinh dị cho ma / quái vật / thực thể: tay chân xoay vặn bất thường, đầu ngoẹo góc dị dạng, di chuyển giật cục phi tự nhiên."
+    requires_motivation: true
+    requires_action_asset: false
+    allowed_subjects: [entity]
+    allowed_joints: [head, neck_twist, torso, arm_left, arm_right, leg_left, leg_right, full_body_warp]
+    forbidden_motions: []
+
+# Các mẫu biên đạo chuẩn để Acting Director & Artist bám đúng gu
+reference_patterns:
+  flashlight_aim_at_monster:
+    rig_mode: purposeful_prop_action
+    subject_type: human
+    motivation: "Narration alone cannot convey the sudden reveal of shining a flashlight directly into the monster's face."
+    required_action_asset: "Custom character/arm sprite holding a heavy dark flashlight with aligned volumetric light beam aimed straight forward, plus monster face reaction sprite."
+    active_joints: [arm_left, wrist_prop, prop_beam]
+    paired_entity_mode: uncanny_horror_rig
+
+  subtle_deduction_monologue:
+    rig_mode: subtle_human
+    subject_type: human
+    motivation: "Victor delivers a key deduction; subtle mouth-flap, blink, slight nod, and brief hand raise reinforce composure without unnatural body motion."
+    active_joints: [head, mouth, eyes, arm_right_subtle]
+
+  twisted_ghost_approach:
+    rig_mode: uncanny_horror_rig
+    subject_type: entity
+    motivation: "Supernatural apparition's unnatural twisted arms, tilted neck, and jerky limbs maximize horror."
+    active_joints: [neck_twist, arm_left, arm_right, leg_left, leg_right]

@@ -1,0 +1,81 @@
+# config/rules/motion_prompt.yaml — luật cho motion prompt của clip video
+#
+# Thay danh sách từ cinema nằm trong app/validation.py:77-105 và giới hạn 650 ký tự
+# ở app/validation.py:75-76. Giá trị dưới đây chép NGUYÊN từ code — đổi một từ là
+# đổi hành vi, nên phải sửa có ý thức (D-96, D-99).
+#
+# QUY ƯỚC `when` (PLATFORM_ARCHITECTURE §3.2): đây là điều kiện VI PHẠM.
+# `when` ĐÚNG ⇒ engine sinh Finding. `when` SAI ⇒ không có chuyện gì xảy ra.
+# Vì vậy MOTION-001 đọc là "thiếu token camera VÀ prompt có nội dung ⇒ báo".
+#
+# severity:  block = dừng stage, ghi rule_findings · warn = đi tiếp + ghi · log = chỉ ghi
+# scope:     global (engine, không project nào tắt được) · project · episode
+version: 1
+
+rules:
+  - id: MOTION-001-camera-language
+    stage: storyboard
+    scope: project
+    severity: warn # D-98: hạ từ fail cứng xuống cảnh báo
+    enabled: true
+    rationale: >
+      Prompt motion không có từ chỉ chuyển động camera thì Flow thường trả clip tĩnh hoặc
+      zoom rất nhẹ. Clip vẫn ra, chỉ dở hơn — nên đây là lỗi thẩm mỹ, không phải lỗi kỹ
+      thuật. Code cũ fail cứng ở app/validation.py:106 và chặn storyboard vô ích (D-98).
+    message: "Motion prompt thiếu ngôn ngữ camera (slow/push-in/pan…) — clip dễ ra tĩnh hoặc zoom nhẹ."
+    when:
+      all_of:
+        # 27 token, đúng thứ tự và đúng nội dung của tuple `cinematic_keywords`
+        # trong app/validation.py:77-105. So khớp theo RANH GIỚI TỪ, không so chuỗi con.
+        - field: motion_prompt
+          op: missing_any_token
+          tokens:
+            - slow
+            - camera
+            - push
+            - pull
+            - pan
+            - subtle
+            - dread
+            - cinematic
+            - cut
+            - shot
+            - angle
+            - whip
+            - rack
+            - focus
+            - drift
+            - track
+            - close-up
+            - zoom
+            - creep
+            - tilt
+            - dolly
+            - orbit
+            - reveal
+            - lock
+            - anchor
+            - rotate
+            - sweep
+        # Chỉ áp khi prompt đã có nội dung (đúng như app/validation.py:73-74: prompt rỗng
+        # đã bị bắt ở nhánh khác). `min_chars_exceeded: 0` = "dài hơn 0 ký tự".
+        - field: motion_prompt
+          op: min_chars_exceeded
+          value: 0
+
+  - id: MOTION-002-max-chars
+    stage: storyboard
+    scope: project
+    severity: block
+    enabled: true
+    rationale: >
+      Google Flow không nhận motion prompt dài quá 650 ký tự (app/validation.py:75-76).
+      Đây là giới hạn API thật của Flow nên phải chặn; con số nằm trong config vì nó là
+      tham số của nhà cung cấp, đổi nhà cung cấp là đổi con số (D-99).
+    # `{observed}` = độ dài đo được, `{limit}` = ngưỡng trong YAML. Engine nội suy
+    # hai placeholder này từ bằng chứng (app/platform/rules.py:_render_message).
+    message: "Motion prompt length ({observed}) exceeds maximum {limit} characters."
+    when:
+      field: motion_prompt
+      op: min_chars_exceeded
+      value: 650

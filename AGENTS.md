@@ -8,11 +8,14 @@ Runbook chi tiết sản xuất tập mới: [`docs/PRODUCTION-RUNBOOK.md`](docs
 ## 1. Dự án làm gì
 
 Pipeline sản xuất tập video kinh dị dạng truyện ngắn (narration + ảnh AI + video AI + voiceover tiếng Anh)
-cho kênh YouTube. Mỗi "tập" = 1 episode trong `data/studio.db`, có 155 scene, master ~18 phút.
+cho kênh YouTube. Mỗi "tập" = 1 episode trong `data/studio.db`. Số scene **không cố định** (D-12):
+~180–300 scene cho master ~15 phút (D-43). Các tập cũ trong DB có 155 scene / ~18 phút — đó là dữ liệu
+lịch sử, không phải chuẩn.
 
-Stack: Python 3.12 (FastAPI/CLI) · Next.js web dashboard · SQLite (`data/studio.db`) ·
-**OmniVoice** (TTS, CUDA local) · **flowkit** (điều khiển Google Flow qua Chrome CDP để render ảnh/video) ·
-**9Router** (LLM, viết lời + storyboard).
+Stack: Python **3.14.7** (FastAPI/CLI) · Next.js dashboard · SQLite (`data/studio.db`) ·
+**OmniVoice / VoiceStudio** (TTS, CUDA local) · **flowkit** (điều khiển Google Flow qua Chrome CDP
+để render ảnh/video) · **HyperFrames CLI** (Node 24, render Mode B) · **9Router** (LLM — chỉ còn ở
+đường `produce` cũ, xem ghi chú §3).
 
 ---
 
@@ -20,7 +23,7 @@ Stack: Python 3.12 (FastAPI/CLI) · Next.js web dashboard · SQLite (`data/studi
 
 | Service | Port | Khởi động |
 |---|---|---|
-| flowkit (instance duy nhất) | 8100 API, 9222 WS | `cd F:\truyen_ma\flowkit; python -m agent.main` |
+| flowkit (instance duy nhất) | 8100 API, 9222 WS | xem bên dưới — **bắt buộc set `FLOW_PROJECT_ID`** |
 | MCP server (studio) | 8200 | `.\scripts\start_studio.ps1` |
 | VoiceStudio / OmniVoice (GPU) | 3900 | mở app VoiceStudio trên máy |
 | LLM router 9Router | 20128 | chạy ngoài repo |
@@ -29,6 +32,58 @@ Stack: Python 3.12 (FastAPI/CLI) · Next.js web dashboard · SQLite (`data/studi
 Invoke-RestMethod http://127.0.0.1:8100/health
 Invoke-RestMethod http://127.0.0.1:3900/health
 ```
+
+### VoiceStudio — phải accept license OmniVoice trước khi sinh giọng
+
+Lần chạy đầu sẽ trả **HTTP 403 `model_licence_required`** (`k2-fsa/OmniVoice`, license
+**CC-BY-NC — non-commercial**). Đây là chốt của OmniVoice server, **không** phải lỗi code studio.
+Accept một lần rồi là xong:
+
+```bash
+# 1. xem fingerprint (bắt buộc đúng fingerprint của model đang cài)
+curl "http://127.0.0.1:3900/models/licenses/acceptance/k2-fsa%2FOmniVoice"
+# 2. accept
+curl -X POST "http://127.0.0.1:3900/models/licenses/accept" -H "Content-Type: application/json" \
+  -d '{"repo_id":"k2-fsa/OmniVoice","fingerprint":"<fingerprint từ bước 1>","accepted":true}'
+# 3. kiểm tra
+python -m app.cli tts verify mrkane
+```
+
+> **MCP của VoiceStudio** (`http://127.0.0.1:3900/mcp/`, header `X-OmniVoice-Client-Id`) là giao diện
+> agent-friendly: `generate_speech` · `list_voices` · `list_engines` · `clone_voice` · `design_voice` ·
+> `transcribe` · `start_dub_prep` · `get_job_status`. Cần `initialize` trước để lấy `mcp-session-id`,
+> rồi gửi `notifications/initialized` — thiếu bước này thì mọi tool call trả *"Missing session ID"*.
+
+### Khởi động flowkit — 3 điều bắt buộc (đã xác minh 2026-12-14)
+
+```bash
+cd F:/truyen_ma/flowkit
+FLOW_PROJECT_ID="<uuid của account đang active>" FLOW_GENERATION_MAX_CONCURRENT=1 \
+  "C:/Users/minhd/AppData/Local/Python/pythoncore-3.14-64/python.exe" -m agent.main
+```
+
+1. **flowkit KHÔNG tự nạp `.env`.** `agent/config.py:36` đọc `os.environ.get("FLOW_PROJECT_ID")`
+   — không có `load_dotenv` ở bất kỳ đâu. `.env` của flowkit **có BOM** nên `source ./.env` cũng
+   **fail** (dòng đầu thành `command not found`) ⇒ phải set biến **trực tiếp** trong lệnh start.
+   Thiếu biến ⇒ `/api/flow/status` trả `flow_project_id: null` ⇒ mọi request fail `NO_FLOW_PROJECT`.
+2. **Phải khớp account.** `flow_project_id` phải là project của **account đang active**
+   (`data/flow-accounts.json` → `active_account`). Mỗi account có project riêng (Flow project
+   thuộc account tạo ra nó).
+3. **Extension phải kết nối.** `extension_connected: false` ⇒ không render được. Cách đúng là
+   dùng script của studio (nó launch Chromium đúng profile + mở đúng project + xoá hold):
+   ```powershell
+   .\scripts\switch-account.ps1 -List
+   .\scripts\switch-account.ps1 -Account 7
+   ```
+   Script này **restart Chromium** — làm nó **trước** khi start flowkit, rồi start flowkit với
+   `FLOW_PROJECT_ID` của account đó.
+
+> **Sau khi start, kiểm tra bằng:**
+> ```bash
+> curl -s http://127.0.0.1:8100/health          # extension_connected phải true
+> curl -s http://127.0.0.1:8100/api/flow/status # flow_project_id phải khớp account đang active
+> python -m app.cli providers verify flowkit --health   # bằng chứng, không tốn credit
+> ```
 
 **Chrome extension**: mỗi Google account có 1 profile riêng `F:\truyen_ma\chrome-profiles\account-NN`.
 Đổi account (khi hết credit / bị throttle):
@@ -41,6 +96,18 @@ Invoke-RestMethod http://127.0.0.1:3900/health
 ---
 
 ## 3. Sản xuất tập mới — 6 bước
+
+> **Trạng thái thật (2026-12-14) — đọc trước khi chạy:**
+>
+> - **P0 đang chặn: pipeline không bao giờ ra video.** `app/jobs.py:827-835` chặn video nếu chưa
+>   approve mọi starting frame, nhưng `generate_starting_frame()` (`app/media.py:261`) không có caller
+>   và `starting_frames` có 0 row ⇒ `resume()` dừng mãi ở `audio_ready`. Gỡ chặn này là việc số 1.
+> - **Viết lời hiện vẫn đi qua 9Router** ở đường `produce` cũ. Đích D-52 là *agent viết rồi nộp qua
+>   MCP* (`save_script`/`save_storyboard`) — **chưa implement** (MCP hiện có 6 tool, cần ~16).
+> - **Không có từ khoá nội dung nào trong code** (D-96). Luật phải là dữ liệu ở `config/rules/*.yaml`,
+>   có `severity`/`rationale`. Code chỉ là evaluator.
+> - Kiến trúc/stack/song song nhiều tập: [`docs/product/PLATFORM_ARCHITECTURE.md`](docs/product/PLATFORM_ARCHITECTURE.md)
+>   (D-96…D-107). TTS cắm endpoint bất kỳ: [`docs/product/TTS_PROVIDER_SPEC.md`](docs/product/TTS_PROVIDER_SPEC.md).
 
 ```bash
 # 1. Chọn truyện
@@ -128,7 +195,16 @@ Mọi script nhận `--episode-id <uuid>` (hoặc env `NIGHTMARE_EPISODE_ID`). *
 - **Windows + FFmpeg concat**: phải dùng đường dẫn **absolute POSIX** (`path.resolve().as_posix()`) trong file concat,
   nếu không sẽ resolve sai và ghép hỏng.
 - **`atempo` chỉ nhận 0.5–2.0**: giữ speed trong `[1.0, 1.35]`, cần giãn scene thì chia nhỏ lời ở bước `resegment`.
-- **Throttle Google Flow**: `PUBLIC_ERROR_UNUSUAL_ACTIVITY` → đổi account, không retry liên tục.
+- **Throttle Google Flow** — `PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC` (RPC code 8) là
+  **giới hạn tốc độ/anti-abuse của Google**, KHÔNG phải hết quota ngày (chưa bao giờ thấy
+  `PUBLIC_ERROR_PER_MODEL_DAILY_QUOTA_REACHED` / `PUBLIC_ERROR_USER_QUOTA_REACHED` trong log).
+  Block này **theo từng Google account**: đo 2026-11-15, account 7 bị chặn hàng giờ trong khi
+  account khác vẫn render bình thường → **đổi account là cách thoát** (`switch-account.ps1` restart
+  Chromium + `clear-hijack` xoá hold của FlowKit rồi session mới submit được).
+  Lỗi của lần trước là **xoay liên tục không khoảng nghỉ**: mỗi lần xoay lại thử account vừa bị
+  chặn → đo được 92 lần đổi account/giờ mà 0 clip render. Nay `rotate_to_next_account()` ghi nhớ
+  account bị chặn và **bỏ qua nó** trong `NIGHTMARE_FLOWKIT_ACCOUNT_BLOCK_SECONDS` (mặc định 1800s).
+  Nguyên nhân gốc: `NIGHTMARE_VIDEO_CONCURRENCY=3` — giữ **1**.
 - **Reddit discovery hết story**: `data/studio.db` đã biết hết top tháng → dùng `queue <url>` với URL cụ thể.
 
 ---

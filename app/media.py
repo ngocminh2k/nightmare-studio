@@ -37,6 +37,36 @@ FLOW_VIDEO_DURATIONS = (4, 6, 8, 10)
 MAX_VIDEO_DURATION_S = 10
 
 
+class FlowAccountBlocked(RuntimeError):
+    """Google blocked the active Flow account.
+
+    The block is per Google account, so a rotation is the way out - waiting on
+    the same account just wastes the hold.
+    """
+
+
+def _declared_cooldown_seconds(provider_id: str, *, default: float = 1800.0) -> float:
+    """Read a provider's declared cooldown from `config/providers.yaml`.
+
+    The duration used to be the literal ``1800`` inside this module; it is now
+    data (``providers.<id>.cooldown.seconds``) so it can be tuned without a
+    deploy (D-101).  A missing or unreadable config falls back to ``default``
+    rather than crashing a running production.
+    """
+    try:
+        from app.platform.registry import ProviderRegistry
+
+        registry = ProviderRegistry()
+        spec = registry.provider(provider_id)
+    except Exception:  # noqa: BLE001 - the config must never break a render
+        return float(default)
+    seconds = (spec.cooldown or {}).get("seconds")
+    try:
+        return float(seconds) if seconds is not None else float(default)
+    except (TypeError, ValueError):
+        return float(default)
+
+
 def clamp_video_duration(duration_s: int | None, default: int = 8) -> int:
     """Snap a requested clip length onto a duration Flow accepts, capped at 10s."""
     value = int(duration_s or default)
@@ -248,6 +278,87 @@ def generate_veo_prompt_plan(
 def build_victor_kane_image_prompt(scene: dict[str, Any]) -> str:
     """Generate image prompt strictly conforming to Nano Banana 2 style rules."""
     return build_nanobanana_image_prompt(scene)
+
+
+def generate_starting_frame(
+    scene: dict[str, Any],
+    media_provider: Any,
+    output_dir: Path,
+    settings: Any | None = None,
+) -> dict[str, Any]:
+    """Generate a starting-frame image for a single scene.
+
+    Uses the existing Nano Banana 2 prompt builder to preserve visual style.
+    The image is saved to output_dir and metadata is returned.
+
+    The provider's generate_image method is called with a prompt built from
+    the scene's shot_type, story_beat, narration, and visual_description.
+    Character presence is determined by shot_type (not narration), preserving
+    the existing identity logic.
+
+    Returns a dict with:
+    - path: absolute path to the saved PNG file
+    - prompt: the prompt that was used
+    - provider: the media provider name
+    - model: the model used (from provider settings)
+    """
+    from app.nanobanana_prompt_rules import build_nanobanana_image_prompt, character_present
+
+    # Build the prompt using the existing style-preserving function
+    prompt = build_nanobanana_image_prompt(scene)
+
+    # Determine if Victor should be in frame (shot_type authority, not narration)
+    in_frame = character_present(scene)
+
+    # Ensure the prompt respects the in-frame decision
+    # If Victor is not in frame, the prompt should say "No person in frame"
+    # The build_nanobanana_image_prompt already handles this via character_present(),
+    # but we double-check and force the correct clause if needed
+    prompt_lower = prompt.lower()
+    if not in_frame and "no person in frame" not in prompt_lower:
+        # Strip Victor's name and force "No person in frame" clause
+        import re
+        name_re = re.compile(r"\b(?:victor\s+kane|victor|investigator)\b", re.IGNORECASE)
+        prompt = name_re.sub("the figure", prompt)
+        # Ensure the subject clause indicates no person
+        if "Subject:" in prompt:
+            prompt = prompt.replace("Subject:", "Subject and environment:")
+        if "No person in frame" not in prompt:
+            # Insert after style lock
+            sl_idx = prompt.rfind("STYLE LOCK:")
+            if sl_idx >= 0:
+                prompt = prompt[: sl_idx + 11] + " No person in frame. " + prompt[sl_idx + 11 :]
+            else:
+                prompt = prompt + " No person in frame."
+
+    # Determine the output path
+    scene_num = scene.get("number", 1)
+    frame_path = output_dir / f"scene-{scene_num:03d}.png"
+    frame_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Generate the image using the media provider
+    # Most providers accept (prompt, output_path)
+    try:
+        result_path = Path(media_provider.generate_image(prompt, frame_path))
+    except TypeError:
+        # Some providers may have different signatures
+        result_path = Path(media_provider.generate_image(prompt))
+
+    # Verify the file was created
+    if not result_path.is_file() or result_path.stat().st_size == 0:
+        raise RuntimeError(f"Starting frame generation produced no file: {result_path}")
+
+    # Read back the model name from provider settings if available
+    model = getattr(getattr(media_provider, "settings", None), "model_image", "") or ""
+
+    return {
+        "path": str(result_path),
+        "prompt": prompt,
+        "provider": getattr(media_provider, "name", "unknown"),
+        "model": model,
+        "scene_number": scene.get("number", 1),
+        "in_frame": in_frame,
+    }
 
 
 def _discover_google_api_key() -> str:
@@ -1409,6 +1520,25 @@ class GoogleFlowKitMediaProvider:
             Path(__file__).resolve().parents[1] / "assets" / "mrkane-flow-reference.png"
         )
         self._character_media_id_cache: dict[tuple[str, str], str] = {}
+        # Google account id -> epoch seconds until which that account is considered
+        # blocked. Rotating straight back into a just-blocked account is what turned
+        # a block into a 92-switches-per-hour churn with zero renders.
+        self._blocked_accounts: dict[int, float] = {}
+        # The account that last rendered a clip. Google lets a trusted account
+        # render a burst before blocking it, so it is worth going back to.
+        self._last_good_account: int | None = None
+
+    def _active_account_id(self) -> int | None:
+        """Id of the account marked active in data/flow-accounts.json."""
+        try:
+            data = json.loads(self._ACCOUNTS_FILE.read_text(encoding="utf-8-sig"))
+        except Exception:
+            return None
+        active = data.get("active_account")
+        for entry in data.get("accounts") or []:
+            if entry.get("id") == active:
+                return active
+        return None
 
     def _active_project_id(self) -> str:
         """Project UUID of the account marked active in data/flow-accounts.json.
@@ -1448,16 +1578,21 @@ class GoogleFlowKitMediaProvider:
 
     @staticmethod
     def _is_quota_error(message: str) -> bool:
+        """A per-account block - rotating to the next account is what clears it.
+
+        Google's unusual-activity answer is per Google account: account 7 stayed
+        blocked for hours while another account rendered fine in the meantime.
+        """
         low = str(message).lower()
         return any(
             k in low
             for k in (
                 "public_error_per_model_daily_quota_reached",
                 "public_error_user_quota_reached",
-                "public_error_unusual_activity_too_much_traffic",
-                "unusual_activity",
+                "public_error_unusual_activity",
                 "unusual activity",
                 "too_much_traffic",
+                "local cooldown active",
                 "quota_reached",
                 "quota_exceeded",
                 "resource_exhausted",
@@ -1467,11 +1602,41 @@ class GoogleFlowKitMediaProvider:
                 "insufficient_credits",
                 "daily_quota",
                 "user_quota",
-                "429",
             )
         )
 
-    def rotate_to_next_account(self) -> bool:
+    @staticmethod
+    def _block_seconds_for(message: str) -> int:
+        """How long an account must rest after this error.
+
+        Running out of credits (USER_QUOTA_REACHED) lasts until the quota
+        resets, so that account is parked for hours. A traffic block
+        (unusual activity) clears much sooner.
+
+        The traffic-block duration is **declared** in `config/providers.yaml`
+        (``providers.flowkit.cooldown.seconds``) — it is no longer a constant
+        in the code (D-101).  The environment override stays available for
+        emergencies.
+        """
+        low = str(message).lower()
+        credit_markers = (
+            "public_error_user_quota_reached",
+            "public_error_per_model_daily_quota_reached",
+            "out of credits",
+            "insufficient_credits",
+            "quota_reached",
+            "quota_exceeded",
+            "daily_quota",
+            "user_quota",
+        )
+        if any(marker in low for marker in credit_markers):
+            return int(os.getenv("NIGHTMARE_FLOWKIT_CREDIT_BLOCK_SECONDS", "21600"))
+        override = os.getenv("NIGHTMARE_FLOWKIT_ACCOUNT_BLOCK_SECONDS", "").strip()
+        if override:
+            return int(override)
+        return int(_declared_cooldown_seconds("flowkit", default=1800))
+
+    def rotate_to_next_account(self, message: str = "") -> bool:
         """Sequentially rotate to the next registered Flow account.
 
         Runs scripts/switch-account.ps1 -Account <next_id> -NoRestart.
@@ -1489,22 +1654,45 @@ class GoogleFlowKitMediaProvider:
             if a.get("id") == current_active:
                 idx = i
                 break
-        next_idx = (idx + 1) % len(accounts)
+        if idx < 0:
+            return False
+
+        block_s = self._block_seconds_for(message)
+        now = time.time()
+        self._blocked_accounts[current_active] = now + block_s
+
+        # Prefer the next account in cyclic order that is not serving a block.
+        order = [(idx + n) % len(accounts) for n in range(1, len(accounts))]
+        free = [i for i in order if self._blocked_accounts.get(accounts[i].get("id"), 0) <= now]
+        # A trusted account renders a burst before Google blocks it, so go back
+        # to the one that last produced a clip instead of a cold account.
+        trusted = [
+            i for i in free
+            if accounts[i].get("id") == self._last_good_account
+        ]
+        if trusted:
+            free = trusted + [i for i in free if i not in trusted]
+        if free:
+            next_idx = free[0]
+            wait_s = 0.0
+        else:
+            # Every account is blocked: rest until the earliest one frees up
+            # instead of hammering them in a loop.
+            next_idx = min(order, key=lambda i: self._blocked_accounts.get(accounts[i].get("id"), 0))
+            wait_s = max(0.0, self._blocked_accounts.get(accounts[next_idx].get("id"), 0) - now)
+            print(
+                f"\n[FlowKit Account Rotation] All {len(accounts)} accounts are blocked. "
+                f"Waiting {wait_s:.0f}s before trying account {accounts[next_idx].get('id')}...",
+                flush=True,
+            )
+            time.sleep(wait_s)
+
         next_account = accounts[next_idx].get("id")
         if next_account == current_active:
             return False
 
-        if next_idx <= idx:
-            cooldown_s = int(os.getenv("NIGHTMARE_FLOWKIT_ALL_ACCOUNTS_COOLDOWN", "180"))
-            print(
-                f"\n[FlowKit Account Rotation] All {len(accounts)} registered accounts reached quota. "
-                f"Waiting {cooldown_s}s for rolling quota reset before trying account {next_account}...",
-                flush=True,
-            )
-            time.sleep(cooldown_s)
-
         print(
-            f"\n[FlowKit Account Rotation] Quota exhausted on account {current_active}. "
+            f"\n[FlowKit Account Rotation] Account {current_active} is blocked. "
             f"Rotating sequentially to account {next_account}...",
             flush=True,
         )
@@ -1554,13 +1742,6 @@ class GoogleFlowKitMediaProvider:
                 if remaining_s <= 0:
                     return observed
                 observed = max(observed, remaining_s)
-                print(
-                    f"\n[FlowKit Cooldown] Unusual activity hold active ({remaining_s:.1f}s). "
-                    "Rotating to next account sequentially...",
-                    flush=True,
-                )
-                if self.rotate_to_next_account():
-                    return 0.0
                 sleep_chunk = min(remaining_s + 5.0, 60.0)
                 import logging
 
@@ -1600,12 +1781,17 @@ class GoogleFlowKitMediaProvider:
                 except Exception:
                     pass
                 if self._is_quota_error(err_body):
+                    # Per-account block: the caller rotates to the next account.
+                    # switch-account.ps1 clears FlowKit's hold on the way, so a
+                    # local-cooldown answer is handled by the same rotation.
                     return {"error": err_body}
-                if exc.code != 502:
+                # 502 = FlowKit cooldown hold, 503 = extension momentarily
+                # disconnected (an account switch restarts Chromium). Both are
+                # transient, so retry instead of killing the whole video job.
+                if exc.code not in (502, 503):
                     raise
-                # FlowKit returns 502 during a cooldown hold, and also while the
-                # extension reconnects after an account switch. Re-read the active
-                # project so a mid-flight switch heals instead of failing the clip.
+                # Re-read the active project so a mid-flight switch heals
+                # instead of failing the clip.
                 if "project_id" in payload:
                     payload["project_id"] = self.project_id
                 if self._wait_for_cooldown(base or self.base) > 0:
@@ -1613,7 +1799,7 @@ class GoogleFlowKitMediaProvider:
                     continue
                 soft_failures += 1
                 if soft_failures >= 20:
-                    raise RuntimeError(f"Flowkit kept returning 502 on {path}: {exc}") from exc
+                    raise RuntimeError(f"Flowkit kept returning {exc.code} on {path}: {exc}") from exc
                 time.sleep(10)
 
     def _check_connected(self) -> None:
@@ -1683,6 +1869,14 @@ class GoogleFlowKitMediaProvider:
                     result = json.loads(resp.read().decode("utf-8"))
                 break
             except HTTPError as exc:
+                body = ""
+                try:
+                    body = exc.read().decode("utf-8")
+                except Exception:
+                    pass
+                if self._is_quota_error(body):
+                    # Same per-account block the generate endpoint reports.
+                    raise FlowAccountBlocked(body) from exc
                 if exc.code == 502:
                     self._wait_for_cooldown(base)
                     continue
@@ -1744,7 +1938,7 @@ class GoogleFlowKitMediaProvider:
 
         if not media_ids and not urls:
             err_text = str(result.get("error") or result)
-            if self._is_quota_error(err_text) and self.rotate_to_next_account():
+            if self._is_quota_error(err_text) and self.rotate_to_next_account(err_text):
                 return self.generate_image(prompt, output_path)
             raise RuntimeError(f"Flowkit generate-image returned no media_ids or urls: {result}")
 
@@ -1787,7 +1981,12 @@ class GoogleFlowKitMediaProvider:
             base, project_id = self._resolve_active()
 
             # Step 1: upload source frame → get media_id
-            media_id = self._upload_image(image_path, base=base, project_id=project_id)
+            try:
+                media_id = self._upload_image(image_path, base=base, project_id=project_id)
+            except FlowAccountBlocked as blocked:
+                if self.rotate_to_next_account(str(blocked)):
+                    return self.generate_video(image_path, motion_prompt, output_path, duration_s)
+                raise RuntimeError(f"Flowkit blocked the account and no other account is free: {blocked}")
 
             # Step 2: submit image-to-video generation
             # omni_flash: reliable, free first-frame i2v, Veo r2v/chaining broken on new API
@@ -1818,7 +2017,7 @@ class GoogleFlowKitMediaProvider:
             workflows: list = vid_result.get("workflows") or []
             if not operations and not workflows:
                 err_text = str(vid_result.get("error") or vid_result)
-                if self._is_quota_error(err_text) and self.rotate_to_next_account():
+                if self._is_quota_error(err_text) and self.rotate_to_next_account(err_text):
                     return self.generate_video(image_path, motion_prompt, output_path, duration_s)
                 raise RuntimeError(f"Flowkit generate-video returned no operations/workflows: {vid_result}")
 
@@ -1851,7 +2050,7 @@ class GoogleFlowKitMediaProvider:
                             break
                     elif op_status in {"MEDIA_GENERATION_STATUS_FAILED", "FAILED"}:
                         err_msg = op_item.get("error") or op_status
-                        if self._is_quota_error(err_msg) and self.rotate_to_next_account():
+                        if self._is_quota_error(err_msg) and self.rotate_to_next_account(err_msg):
                             return self.generate_video(image_path, motion_prompt, output_path, duration_s)
                         raise RuntimeError(f"Flowkit video operation failed: {err_msg}")
 
@@ -1868,7 +2067,7 @@ class GoogleFlowKitMediaProvider:
                     break
                 err = status.get("error") or ""
                 if err:
-                    if self._is_quota_error(err) and self.rotate_to_next_account():
+                    if self._is_quota_error(err) and self.rotate_to_next_account(err):
                         return self.generate_video(image_path, motion_prompt, output_path, duration_s)
                     # UNSAFE_GENERATION = policy block — surface it; other errors are fatal
                     if "UNSAFE" in err:
@@ -1884,6 +2083,7 @@ class GoogleFlowKitMediaProvider:
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(video_bytes)
             remove_video_watermark(output_path)
+            self._last_good_account = self._active_account_id()
             return output_path
         except Exception as exc:
             if not self.allow_fallback:
@@ -1901,21 +2101,19 @@ class GoogleFlowKitMediaProvider:
 
 
 def configured_media_provider(settings: CanvasCDPSettings) -> MediaProvider:
-    if settings.media_mode == "canvas_cdp":
-        return CanvasCDPMediaProvider(settings)
-    if settings.media_mode == "google_flow_cdp":
-        return GoogleFlowCDPMediaProvider(settings)
-    if settings.media_mode == "flowkit":
-        return GoogleFlowKitMediaProvider(settings)
-    if settings.media_mode == "kira_api":
-        return KiraAIMediaProvider(settings)
-    if settings.media_mode in ("google_veo", "google_veo_api"):
-        return GoogleVeoMediaProvider(settings)
-    if settings.media_mode == "not_configured":
-        return MediaNotConfiguredProvider()
-    raise ValueError(
-        "NIGHTMARE_MEDIA_MODE must be 'not_configured', 'canvas_cdp', 'google_flow_cdp', 'flowkit', 'kira_api', or 'google_veo'"
-    )
+    """Build the media provider named by ``NIGHTMARE_MEDIA_MODE``.
+
+    The selection is **declaration-driven** (D-101, P-4): the mode either names
+    one of the bespoke browser/API implementations or a provider declared in
+    `config/providers.yaml` that is served by one of the generic adapter kinds.
+
+    Every existing mode is kept — flowkit is ONE option, never the only one
+    (D-70).  An unknown mode is an explicit error, never a silent fallback.
+    """
+    from app.platform.registry import ProviderRegistry
+
+    registry = ProviderRegistry()
+    return registry.media_provider(settings.media_mode, settings)
 
 
 def public_media_status(settings: CanvasCDPSettings) -> dict[str, bool | str]:

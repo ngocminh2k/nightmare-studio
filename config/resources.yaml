@@ -1,0 +1,46 @@
+# config/resources.yaml — semaphore theo TÀI NGUYÊN, không theo tập (P-6, D-105)
+#
+# Giá trị lấy NGUYÊN từ docs/product/PLATFORM_ARCHITECTURE.md §5.3.
+# Scheduler đọc file này; không còn hằng số concurrency trong code và
+# NIGHTMARE_VIDEO_CONCURRENCY không còn quyết định gì (chỉ override khi debug).
+version: 1
+
+resources:
+  flow.render:
+    concurrency: 1
+    # Fairness (§5.4): một job chỉ giữ N clip rồi nhả, nếu không tập 1 giữ tài nguyên
+    # cho 900 clip và tập 2/3 chờ vô hạn.
+    batch_size: 20
+    reason: "1 Google account · 1 flowkit · 1 Chrome (D-32, AGENTS §4.5)"
+
+  flow.image:
+    concurrency: 1
+    shared_lease_with: flow.render
+    reason: "cùng pool quota account — ảnh và video tranh nhau 1 phiên Flow"
+
+  tts.gpu:
+    concurrency: 1
+    cooldown_s: 5
+    reason: "GPU 1050 Ti 4GB · >26 từ/scene có thể vượt 300s (AGENTS §6)"
+
+  code.render:
+    concurrency: 2
+    reason: "HyperFrames CPU-bound, không đụng Flow/GPU"
+
+  ffmpeg.mix:
+    concurrency: 2
+    reason: "CPU/IO"
+
+  sqlite.write:
+    concurrency: 1
+    reason: "SQLite 1 writer (P-7) — 2 writer ⇒ 'database is locked'"
+
+  publish:
+    concurrency: 1
+    reason: "YouTube quota + tránh spam (D-36)"
+
+rationale: >
+  Mọi nút thắt của dự án là tài nguyên vật lý, không phải số tập chạy song song: một
+  Google account, một flowkit, một GPU 4GB, một writer SQLite. Khai báo ở đây để 3 tập
+  chạy được cùng lúc ở các stage KHÁC tài nguyên, còn stage cùng tài nguyên thì xếp hàng
+  FIFO — thay cho ThreadPoolExecutor tạo mới mỗi lần gọi (app/jobs.py:906).

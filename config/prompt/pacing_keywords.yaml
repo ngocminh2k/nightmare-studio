@@ -1,0 +1,41 @@
+# config/prompt/pacing_keywords.yaml — bộ từ khoá quyết định nhịp/pacing scene
+#
+# Thay các hằng ACTION_KEYWORDS / DREAD_KEYWORDS / PORTRAIT_KEYWORDS / DETAIL_KEYWORDS
+# trong app/systemone.py:35-38 (dùng bởi _words() ở app/systemone.py:41-44).
+#
+# match: word = tách token bằng [a-z]+ rồi so nguyên token, đúng như _words() —
+#               chính vì so nguyên token mà "drowned eyes" không còn bị đọc thành
+#               detail shot nữa (comment ở app/systemone.py:42).
+version: 1
+match: word
+
+categories:
+  action: [snapped, lunged, fell, crashed]
+  dread: [doll, stared, eyes, mold, quiet, silence]
+  portrait: [face, portrait, kane, man, woman, person]
+  detail: [detail, hand, finger, key, letter, eye, close, lock]
+
+# Ánh xạ category → câu trả lời, đúng như DeterministicSystemOneClient.evaluate()
+# (app/systemone.py:46-77). Đặt ở đây để stream C xoá hằng số trong code mà không
+# mất hành vi. shot_duration là SCORE thô; calculate_shot_duration() cộng 4.0 và
+# clamp [4.0, 8.0] (app/systemone.py:170-171) ⇒ score 0.0 = 4s, 2.0 = 6s, 4.0 = 8s.
+decisions:
+  shot_duration:
+    action: 0.0
+    dread: 4.0
+    default: 2.0
+  shot_type:
+    portrait: character_portrait
+    detail: close_up_detail
+    default: wide_establishing
+  transition:
+    action: cut
+    dread: dissolve
+    default: cut
+  # next_scene rỗng ⇒ fade_black, kiểm tra TRƯỚC các category (app/systemone.py:67)
+  no_next_scene: fade_black
+
+rationale: >
+  Pacing (nhịp cắt) và framing (shot_type) là lựa chọn thẩm mỹ, không phải ràng buộc kỹ
+  thuật: đổi danh sách từ chỉ làm tập chậm/nhanh khác đi. Vì vậy chúng phải nằm ở config
+  để PO/agent chỉnh nhịp mà không phải sửa và deploy app/systemone.py.

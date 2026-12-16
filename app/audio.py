@@ -1,7 +1,17 @@
 """Audio providers for speech synthesis and voiceover narration.
 
-Integrates with VoiceStudio TTS running on http://127.0.0.1:3900 (or configured URL)
-providing OpenAI-compatible speech generation (/v1/audio/speech).
+Two worlds live side by side here, and the boundary matters:
+
+* the **legacy** providers (`VoiceStudioAudioProvider`, `EdgeTTSAudioProvider`,
+  `DeterministicAudioProvider`) keep their exact behaviour so existing callers
+  and tests stay green;
+* the **registry** provider (:class:`RegistryAudioProvider`) is the pluggable
+  one: it reads `config/tts.yaml` and runs the four-layer stack of
+  :mod:`app.platform.tts` (registry → chunker → adapter → post-processor).
+
+The one rule that overrides everything (AGENTS §4.1, D-102): **missing
+configuration is an error, never pink noise.**  There is no default provider
+and no silent fallback — see :func:`configured_audio_provider`.
 """
 
 from __future__ import annotations
@@ -17,6 +27,16 @@ from pathlib import Path
 from typing import Protocol
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+from app.platform.config_loader import ConfigError
+from app.platform.tts import TtsRequest, TtsService, VoiceRegistry
+
+#: Legacy modes that are still selectable by name.
+LEGACY_MODES = frozenset({"voice_studio", "edge_tts"})
+
+#: Modes that produce synthetic (fake) media.  They are only ever used when
+#: explicitly asked for — never as a fallback (AGENTS §4.1).
+SYNTHETIC_AUDIO_MODES = frozenset({"deterministic", "mock"})
 
 
 class AudioProvider(Protocol):
@@ -47,9 +67,15 @@ class AudioProvider(Protocol):
 
 @dataclass(frozen=True)
 class AudioSettings:
-    """Settings for audio narration and VoiceStudio synthesis."""
+    """Settings for audio narration and VoiceStudio synthesis.
 
-    audio_mode: str = "deterministic"
+    ``audio_mode`` has **no default**: an unset mode is a configuration error,
+    not an invitation to synthesize pink noise (D-102).  It names either a
+    legacy provider (``voice_studio``, ``edge_tts``), a synthetic provider
+    (``deterministic``, ``mock``) or a voice declared in `config/tts.yaml`.
+    """
+
+    audio_mode: str = ""
     voice_studio_url: str = "http://127.0.0.1:3900"
     default_voice: str = "mrkane"
     default_model: str = "omnivoice"
@@ -65,9 +91,14 @@ class AudioSettings:
 
     @classmethod
     def from_environment(cls) -> "AudioSettings":
-        """Load audio settings from environment variables."""
+        """Load audio settings from environment variables.
+
+        There is no fallback value for ``NIGHTMARE_AUDIO_MODE``: when it is
+        missing the mode stays empty and :func:`configured_audio_provider`
+        raises an explicit error (D-102).
+        """
         return cls(
-            audio_mode=os.environ.get("NIGHTMARE_AUDIO_MODE", "deterministic").lower(),
+            audio_mode=os.environ.get("NIGHTMARE_AUDIO_MODE", "").strip().lower(),
             voice_studio_url=os.environ.get("NIGHTMARE_VOICE_STUDIO_URL", "http://127.0.0.1:3900").rstrip("/"),
             default_voice=os.environ.get("NIGHTMARE_AUDIO_VOICE", "mrkane"),
             default_model=os.environ.get("NIGHTMARE_AUDIO_MODEL", "omnivoice"),
@@ -369,11 +400,108 @@ class EdgeTTSAudioProvider:
 MockAudioProvider = DeterministicAudioProvider
 
 
-def configured_audio_provider(settings: AudioSettings | None = None) -> AudioProvider:
-    """Factory selecting the audio provider based on settings."""
+class RegistryAudioProvider:
+    """Pluggable audio provider driven by `config/tts.yaml` (D-103, D-104).
+
+    The provider is *declared*, not coded: which endpoint serves which voice,
+    how the text is chunked and which DSP chain runs are all config.  This class
+    only adapts the registry stack to the legacy :class:`AudioProvider`
+    interface the rest of the studio already speaks.
+    """
+
+    name = "tts_registry"
+
+    def __init__(
+        self,
+        service: TtsService | None = None,
+        *,
+        registry: VoiceRegistry | None = None,
+        default_voice: str = "",
+    ) -> None:
+        self.registry = registry or (service.registry if service else VoiceRegistry())
+        self.service = service or TtsService(self.registry)
+        self.default_voice = default_voice or self._first_voice()
+
+    def _first_voice(self) -> str:
+        """The first declared voice — used only when the caller names none."""
+        voices = self.registry.voice_ids()
+        return voices[0] if voices else ""
+
+    def generate_speech(
+        self,
+        text: str,
+        output_path: Path,
+        voice: str | None = None,
+        speed: float | None = None,
+    ) -> Path:
+        """Synthesize text through the registry stack and write it to disk."""
+        request = TtsRequest(
+            text=text,
+            voice_id=(voice or self.default_voice).strip(),
+            out_path=Path(output_path),
+            speed=float(speed) if speed is not None else 1.0,
+            fmt="mp3",
+        )
+        return self.service.synthesize(request)
+
+    def generate_continuous_speech(
+        self,
+        text: str,
+        output_path: Path,
+        voice: str | None = None,
+        speed: float | None = None,
+    ) -> Path:
+        """Long-form narration uses the same path (the chunker handles length)."""
+        return self.generate_speech(text, output_path, voice=voice, speed=speed)
+
+
+def configured_audio_provider(
+    settings: AudioSettings | None = None,
+    *,
+    config_root: Path | str | None = None,
+) -> AudioProvider:
+    """Build the audio provider named by the configuration.
+
+    The selection is **declaration-driven**: a legacy mode name selects the
+    matching legacy provider, anything else is looked up as a voice in
+    `config/tts.yaml`.
+
+    Raises:
+        ConfigError: no mode is configured, the mode names nothing, or a
+            synthetic provider was requested without the test flag.  There is
+            deliberately **no** fallback branch — a missing configuration must
+            fail loudly instead of producing pink noise (AGENTS §4.1, D-102).
+    """
     active_settings = settings or AudioSettings.from_environment()
-    if active_settings.audio_mode == "voice_studio":
-        return VoiceStudioAudioProvider(active_settings)
-    if active_settings.audio_mode == "edge_tts":
+    mode = (active_settings.audio_mode or "").strip().lower()
+
+    if not mode:
+        raise ConfigError(
+            "Chưa cấu hình nhà cung cấp TTS (NIGHTMARE_AUDIO_MODE rỗng). "
+            "Cách sửa: đặt NIGHTMARE_AUDIO_MODE=voice_studio (provider cũ) hoặc trỏ tới một voice "
+            "khai báo trong config/tts.yaml (ví dụ `mrkane`). "
+            "TUYỆT ĐỐI không dùng chế độ tổng hợp giả — master im lặng là lỗi nghiêm trọng nhất "
+            "của dự án (AGENTS §4.1)."
+        )
+
+    if mode in LEGACY_MODES:
+        if mode == "voice_studio":
+            return VoiceStudioAudioProvider(active_settings)
         return EdgeTTSAudioProvider(default_voice=active_settings.default_voice or "en-GB-RyanNeural")
-    return DeterministicAudioProvider()
+
+    if mode in SYNTHETIC_AUDIO_MODES:
+        if os.environ.get("NIGHTMARE_ALLOW_SYNTHETIC_MEDIA", "").strip() != "1":
+            raise ConfigError(
+                f"audio mode {mode!r} sinh media giả (pink noise/silence) — bị cấm (AGENTS §4.1, D-102). "
+                "Cách sửa: dùng provider thật; chỉ khi test mới đặt NIGHTMARE_ALLOW_SYNTHETIC_MEDIA=1."
+            )
+        return DeterministicAudioProvider()
+
+    registry = VoiceRegistry(root=config_root)
+    if not registry.has_voice(mode):
+        raise ConfigError(
+            f"{registry.root / 'tts.yaml'}: voice {mode!r} chưa được khai báo. "
+            f"Cách sửa: thêm block `voices.{mode}` (adapter + params + dsp + limits) "
+            f"hoặc dùng một trong {registry.voice_ids()}."
+        )
+    return RegistryAudioProvider(registry=registry, default_voice=mode)

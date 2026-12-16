@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{composition_id}} — Nightmare Studio Mode B (Articulated Rigged Acting v1)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 1920px;
+      height: 1080px;
+      overflow: hidden;
+      background: #040508;
+    }
+
+    #root {
+      position: relative;
+      width: 1920px;
+      height: 1080px;
+      overflow: hidden;
+      background: #040508;
+    }
+
+    #camera {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      transform-origin: 50% 45%;
+      animation: riggedActCamera {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    .clip {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    /* z-index 0: Atmospheric room background */
+    .layer-background {
+      z-index: 0;
+      animation: riggedBgPan {{duration_seconds}}s linear forwards;
+    }
+
+    .layer-background img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      filter: brightness(0.68) contrast(1.16);
+    }
+
+    /* z-index 10: REQUIRED 'character' layer — Hierarchical 2D Articulated Puppet Rig */
+    .layer-character {
+      z-index: 10;
+      display: flex;
+      align-items: flex-end;
+      justify-content: {{char_align}};
+      padding: 0 110px 0 110px;
+      animation: rigWeightShift {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    .puppet-rig {
+      position: relative;
+      height: {{char_height}};
+      aspect-ratio: 3 / 4;
+      transform: translateY({{char_offset_y}});
+      filter: drop-shadow(0 24px 48px rgba(0, 0, 0, 0.94));
+    }
+
+    .part {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .part img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+
+    /* Lower body */
+    .leg-left {
+      z-index: 1;
+      transform-origin: {{l_hip_origin}};
+      animation: stanceLegL {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    .leg-right {
+      z-index: 1;
+      transform-origin: {{r_hip_origin}};
+      animation: stanceLegR {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    /* Upper body parent so torso breathing drives head & arms hierarchically */
+    .upper-body {
+      position: absolute;
+      inset: 0;
+      z-index: 3;
+      transform-origin: 50% 62%;
+      animation: torsoBreathe {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    .torso-part {
+      z-index: 3;
+    }
+
+    /* Articulated Left Arm (outward expressive gesture — positive rotate swings viewer-left arm outward!) */
+    .arm-left {
+      z-index: 2;
+      transform-origin: {{l_shoulder_origin}};
+      animation: armLeftGesture {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    /* Volumetric flashlight beam attached directly to left hand joint! */
+    .attached-beam {
+      position: absolute;
+      left: {{beam_origin_x}};
+      top: {{beam_origin_y}};
+      width: 980px;
+      height: 460px;
+      margin-top: -230px;
+      transform-origin: 0% 50%;
+      transform: rotate({{beam_base_angle}});
+      background: linear-gradient(
+        90deg,
+        rgba(235, 246, 255, 0.44) 0%,
+        rgba(195, 224, 255, 0.16) 45%,
+        rgba(140, 185, 235, 0.0) 100%
+      );
+      clip-path: polygon(0% 47%, 100% 6%, 100% 94%, 0% 53%);
+      mix-blend-mode: screen;
+      opacity: {{torch_opacity}};
+      filter: blur(8px);
+    }
+
+    /* Articulated Right Arm (deductive emphasis gesture — negative rotate swings viewer-right arm outward!) */
+    .arm-right {
+      z-index: 2;
+      transform-origin: {{r_shoulder_origin}};
+      animation: armRightGesture {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    /* Articulated Head + Speech Mouth-Flap + Eye Blink */
+    .head-rig {
+      z-index: 5;
+      transform-origin: {{neck_origin}};
+      animation: headExpressive {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    .mouth-open {
+      opacity: 0;
+      animation: mouthFlap {{duration_seconds}}s steps(1, end) forwards;
+    }
+
+    .eyes-blink {
+      opacity: 0;
+      animation: eyeBlink 3.7s steps(1, end) infinite;
+    }
+
+    /* z-index 20: Drifting horror mist */
+    .layer-foreground {
+      z-index: 20;
+      pointer-events: none;
+      animation: actMistDrift {{duration_seconds}}s linear forwards;
+    }
+
+    .mist-haze {
+      position: absolute;
+      left: -12%;
+      right: -12%;
+      bottom: -8%;
+      height: 42%;
+      background:
+        radial-gradient(ellipse at 32% 85%, rgba(168, 190, 212, 0.20), transparent 64%),
+        radial-gradient(ellipse at 72% 88%, rgba(130, 152, 178, 0.16), transparent 64%);
+      filter: blur(22px);
+    }
+
+    /* z-index 30: Vignette + comic panel border */
+    .layer-fx {
+      z-index: 30;
+      pointer-events: none;
+    }
+
+    .fx-vignette {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(
+        ellipse at 50% 48%,
+        rgba(0, 0, 0, 0) 38%,
+        rgba(3, 4, 8, 0.62) 78%,
+        rgba(2, 2, 4, 0.96) 100%
+      );
+    }
+
+    .fx-panel-frame {
+      position: absolute;
+      inset: 18px;
+      border: 5px solid rgba(8, 8, 12, 0.96);
+      box-shadow:
+        inset 0 0 0 2px rgba(215, 200, 175, 0.14),
+        0 0 0 24px rgba(4, 4, 6, 0.98);
+    }
+
+    @keyframes mouthFlap {
+      {{mouth_keyframes}}
+    }
+
+    @keyframes eyeBlink {
+      0%, 88%, 94%, 100% { opacity: 0; }
+      90%, 92% { opacity: 1; }
+    }
+
+    @keyframes riggedActCamera {
+      0%   { transform: scale(1.00) translate3d(0px, 6px, 0px); }
+      100% { transform: scale(1.08) translate3d(0px, -10px, 0px); }
+    }
+
+    @keyframes riggedBgPan {
+      0%   { transform: scale(1.06) translate3d(-14px, 0px, 0px); }
+      100% { transform: scale(1.11) translate3d(14px, -6px, 0px); }
+    }
+
+    @keyframes rigWeightShift {
+      0%   { transform: translate3d(-6px, 4px, 0px); }
+      45%  { transform: translate3d(6px, -3px, 0px); }
+      100% { transform: translate3d(-2px, 0px, 0px); }
+    }
+
+    @keyframes torsoBreathe {
+      0%   { transform: scaleY(1.000) rotate(-0.8deg); }
+      28%  { transform: scaleY(1.012) rotate(1.1deg); }
+      60%  { transform: scaleY(1.003) rotate(-0.6deg); }
+      84%  { transform: scaleY(1.014) rotate(0.9deg); }
+      100% { transform: scaleY(1.004) rotate(0.0deg); }
+    }
+
+    @keyframes headExpressive {
+      0%   { transform: rotate(-2.2deg) translateY(0px); }
+      24%  { transform: rotate(3.2deg) translateY(-4px); }
+      48%  { transform: rotate(-1.6deg) translateY(2px); }
+      72%  { transform: rotate(2.8deg) translateY(-3px); }
+      100% { transform: rotate(-0.8deg) translateY(0px); }
+    }
+
+    @keyframes armLeftGesture {
+      0%   { transform: rotate(2deg); }
+      22%  { transform: rotate(26deg); }
+      44%  { transform: rotate(10deg); }
+      66%  { transform: rotate(32deg); }
+      84%  { transform: rotate(14deg); }
+      100% { transform: rotate(4deg); }
+    }
+
+    @keyframes armRightGesture {
+      0%   { transform: rotate(-2deg); }
+      18%  { transform: rotate(-22deg); }
+      38%  { transform: rotate(-8deg); }
+      58%  { transform: rotate(-28deg); }
+      78%  { transform: rotate(-12deg); }
+      100% { transform: rotate(-3deg); }
+    }
+
+    @keyframes stanceLegL {
+      0%   { transform: rotate(0deg); }
+      50%  { transform: rotate(1.6deg); }
+      100% { transform: rotate(-0.6deg); }
+    }
+
+    @keyframes stanceLegR {
+      0%   { transform: rotate(0deg); }
+      50%  { transform: rotate(-1.6deg); }
+      100% { transform: rotate(0.6deg); }
+    }
+
+    @keyframes actMistDrift {
+      0%   { transform: translate3d(-44px, 0px, 0px); }
+      100% { transform: translate3d(44px, -8px, 0px); }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"
+       data-composition-id="{{composition_id}}"
+       data-width="1920"
+       data-height="1080"
+       data-camera="rigged_acting_push">
+    <div id="camera">
+      <div id="bg"
+           class="clip layer-background"
+           data-layer="background"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 0;">
+        <img src="{{assets.background}}" alt="" width="1920" height="1080">
+      </div>
+
+      <div id="actor"
+           class="clip layer-character"
+           data-layer="character"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 10;">
+        <div class="puppet-rig">
+          <div class="part leg-left"><img src="{{assets.leg_left}}" alt=""></div>
+          <div class="part leg-right"><img src="{{assets.leg_right}}" alt=""></div>
+          <div class="upper-body">
+            <div class="part arm-left">
+              <img src="{{assets.arm_left}}" alt="">
+              <div class="attached-beam"></div>
+            </div>
+            <div class="part arm-right">
+              <img src="{{assets.arm_right}}" alt="">
+            </div>
+            <div class="part torso-part">
+              <img src="{{assets.character}}" alt="">
+            </div>
+            <div class="part head-rig">
+              <img src="{{assets.head_closed}}" alt="">
+              <img class="mouth-open" src="{{assets.head_open}}" alt="">
+              <img class="eyes-blink" src="{{assets.head_blink}}" alt="">
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="foreground"
+           class="clip layer-foreground"
+           data-layer="foreground"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 20;">
+        <div class="mist-haze"></div>
+      </div>
+
+      <div id="fx"
+           class="clip layer-fx"
+           data-layer="fx"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           style="z-index: 30;">
+        <div class="fx-vignette"></div>
+        <div class="fx-panel-frame"></div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
