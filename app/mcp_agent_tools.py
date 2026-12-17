@@ -23,7 +23,11 @@ _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 AGENT_TOOLS: list[dict[str, Any]] = [
     {
         "name": "create_episode",
-        "description": "Create a new episode under a project with a fixed production_mode ('flow' or 'code', D-32).",
+        "description": (
+            "Create a new episode under a project with a fixed production_mode (D-32): "
+            "'flow' = Mode A (Google Flow / FlowKit), 'code' = Mode B (HyperFrames), "
+            "'gemini' = Mode C (Gemini API trực tiếp, code + LLM)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -31,7 +35,11 @@ AGENT_TOOLS: list[dict[str, Any]] = [
                 "title": {"type": "string"},
                 "source_url": {"type": "string"},
                 "source_text": {"type": "string"},
-                "production_mode": {"type": "string", "enum": ["flow", "code"]},
+                "production_mode": {
+                    "type": "string",
+                    "enum": ["flow", "code", "gemini"],
+                    "description": "Immutable for the episode lifetime (D-32).",
+                },
                 "role": {"type": "string"},
             },
             "required": ["project_id", "title"],

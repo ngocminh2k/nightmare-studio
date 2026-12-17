@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from app import mcp_server
 from app.domain import EpisodeStatus
+from app.mcp_agent_tools import AGENT_TOOLS
 from app.repository import StudioRepository
 
 
@@ -557,3 +558,60 @@ def test_upsert_starting_frame_validation_errors(
     )
     assert missing_path.status_code == 500
 
+
+# ── create_episode production_mode: Mode A/B/C (D-142) ─────────────────────
+
+
+def _create_episode_tool() -> dict[str, Any]:
+    for tool in AGENT_TOOLS:
+        if tool["name"] == "create_episode":
+            return tool
+    raise AssertionError("create_episode tool is missing from AGENT_TOOLS")
+
+
+def test_create_episode_schema_accepts_all_three_production_modes() -> None:
+    tool = _create_episode_tool()
+    enum = tool["inputSchema"]["properties"]["production_mode"]["enum"]
+    assert set(enum) == {"flow", "code", "gemini"}
+
+
+def test_create_episode_description_mentions_gemini_mode() -> None:
+    description = _create_episode_tool()["description"]
+    assert "gemini" in description.lower()
+
+
+def test_create_episode_persists_gemini_production_mode(
+    client: TestClient, repo: StudioRepository, project: dict[str, Any]
+) -> None:
+    resp = call_tool(
+        client,
+        "create_episode",
+        {"project_id": project["id"], "title": "Mode C Episode", "production_mode": "gemini"},
+    )
+    assert resp.status_code == 200
+    ep = tool_payload(resp)
+    assert ep["production_mode"] == "gemini"
+    assert repo.get_episode(ep["id"])["production_mode"] == "gemini"
+
+
+def test_create_episode_rejects_unknown_production_mode(
+    client: TestClient, repo: StudioRepository, project: dict[str, Any]
+) -> None:
+    resp = call_tool(
+        client,
+        "create_episode",
+        {"project_id": project["id"], "title": "Bogus Episode", "production_mode": "bogus"},
+    )
+    assert resp.status_code == 500
+    assert "production_mode" in resp.json()["error"]
+    assert repo.list_episodes(project["id"]) == []
+
+
+def test_create_episode_defaults_to_flow_when_mode_omitted(
+    client: TestClient, repo: StudioRepository, project: dict[str, Any]
+) -> None:
+    resp = call_tool(client, "create_episode", {"project_id": project["id"], "title": "Default Mode Episode"})
+    assert resp.status_code == 200
+    ep = tool_payload(resp)
+    assert ep["production_mode"] == "flow"
+    assert repo.get_episode(ep["id"])["production_mode"] == "flow"

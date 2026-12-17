@@ -289,6 +289,29 @@ export type AgentTasksPayload = {
   detail: string;
 };
 
+/**
+ * One LLM call recorded by Mode C (`llm_call_traces`). The three payload columns
+ * are JSON **strings** as stored by the API; secret-ish values are already masked
+ * server-side (D-134).
+ */
+export type LlmCallTrace = {
+  id: string;
+  episode_id: string;
+  project_id: string;
+  step: string;
+  provider: string;
+  model: string;
+  modality: "text" | "image";
+  request_json: string;
+  response_json: string;
+  parsed_json: string;
+  error: string;
+  duration_ms: number;
+  created_at: string;
+};
+
+export type LlmCallTraces = LlmCallTrace[];
+
 export type ScheduleItem = {
   id: string;
   title: string;
@@ -375,7 +398,7 @@ export type AnalyticsPayload = {
 
 export type EditableSettingsConfig = {
   project_id: string;
-  default_production_mode: "code" | "flow";
+  default_production_mode: "code" | "flow" | "gemini";
   mode_b_gpu: boolean;
   mode_a_video_model: string;
   mode_a_image_model: string;

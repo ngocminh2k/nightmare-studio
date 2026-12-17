@@ -17,7 +17,7 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-PRODUCTION_MODES: tuple[str, ...] = ("flow", "code")
+PRODUCTION_MODES: tuple[str, ...] = ("flow", "code", "gemini")
 
 
 class StudioRepository(AgentTaskMixin, CharacterMemoryMixin):
@@ -539,6 +539,23 @@ class StudioRepository(AgentTaskMixin, CharacterMemoryMixin):
                 UNIQUE(episode_id, scene_number)
             );
             CREATE INDEX IF NOT EXISTS idx_scene_specs_episode ON scene_specs(episode_id, scene_number);
+            CREATE TABLE IF NOT EXISTS llm_call_traces (
+                id TEXT PRIMARY KEY,
+                episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+                project_id TEXT NOT NULL DEFAULT '',
+                step TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                model TEXT NOT NULL,
+                modality TEXT NOT NULL,
+                request_json TEXT NOT NULL,
+                response_json TEXT NOT NULL,
+                parsed_json TEXT NOT NULL DEFAULT '',
+                error TEXT NOT NULL DEFAULT '',
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_llm_call_traces_episode
+                ON llm_call_traces(episode_id, created_at);
             """
         )
 
@@ -744,6 +761,149 @@ class StudioRepository(AgentTaskMixin, CharacterMemoryMixin):
                 (episode_id,),
             ).fetchall()
         return [self._spec_row(row) for row in rows if row is not None]
+
+    # ── Assets (Mode C — bước ⑤) ───────────────────────────────────────────
+
+    def upsert_asset(
+        self,
+        episode_id: str,
+        *,
+        kind: str,
+        label: str,
+        path: str = "",
+        scene_number: int | None = None,
+        prompt: str = "",
+        status: str = "ready",
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Tạo/cập nhật một asset của tập (bảng `assets` trước đây có 0 row).
+
+        Mode C ghi bộ ảnh (nền + nhân vật + đạo cụ) vào đây; `quality_gate.py`
+        cũng đọc chính bảng này để chấm điểm mù (blind).
+        """
+        now = utc_now()
+        with self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT id FROM assets
+                 WHERE episode_id = ? AND kind = ? AND label = ?
+                   AND ((scene_number IS NULL AND ? IS NULL) OR scene_number = ?)
+                """,
+                (episode_id, str(kind), str(label), scene_number, scene_number),
+            ).fetchone()
+            if row is None:
+                asset_id = str(uuid.uuid4())
+                conn.execute(
+                    """
+                    INSERT INTO assets
+                        (id, episode_id, kind, scene_number, label, path, prompt,
+                         status, metadata_json, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        asset_id,
+                        episode_id,
+                        str(kind),
+                        scene_number,
+                        str(label),
+                        str(path or ""),
+                        str(prompt or ""),
+                        str(status),
+                        json.dumps(metadata or {}, ensure_ascii=False),
+                        now,
+                    ),
+                )
+            else:
+                asset_id = str(row["id"])
+                conn.execute(
+                    """
+                    UPDATE assets
+                       SET path = ?, prompt = ?, status = ?, metadata_json = ?
+                     WHERE id = ?
+                    """,
+                    (
+                        str(path or ""),
+                        str(prompt or ""),
+                        str(status),
+                        json.dumps(metadata or {}, ensure_ascii=False),
+                        asset_id,
+                    ),
+                )
+            saved = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        return dict(saved) if saved else {}
+
+    def list_assets(self, episode_id: str) -> list[dict[str, Any]]:
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM assets WHERE episode_id = ? ORDER BY kind, scene_number, label",
+                (episode_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    # ── LLM call traces (D-134 — yêu cầu minh bạch của PO) ──────────────────
+
+    def record_llm_call(
+        self,
+        episode_id: str,
+        *,
+        step: str,
+        provider: str,
+        model: str,
+        modality: str,
+        request: Any,
+        response: Any = None,
+        parsed: Any = None,
+        error: str = "",
+        duration_ms: int = 0,
+        project_id: str = "",
+    ) -> dict[str, Any]:
+        """Ghi 1 lời gọi LLM: payload gửi đi, payload nhận về, kết quả parse.
+
+        Đây là bảng bắt buộc của Mode C — PO xem được chính xác Mode C gửi gì cho
+        LLM và LLM trả về gì (yêu cầu #3). Payload **raw**, chưa parse, được giữ
+        nguyên văn.
+        """
+        trace_id = str(uuid.uuid4())
+        now = utc_now()
+        with self._connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO llm_call_traces
+                    (id, episode_id, project_id, step, provider, model, modality,
+                     request_json, response_json, parsed_json, error, duration_ms, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    trace_id,
+                    episode_id,
+                    str(project_id or ""),
+                    str(step),
+                    str(provider),
+                    str(model),
+                    str(modality),
+                    json.dumps(request, ensure_ascii=False, default=str),
+                    json.dumps(response, ensure_ascii=False, default=str) if response is not None else "",
+                    json.dumps(parsed, ensure_ascii=False, default=str) if parsed is not None else "",
+                    str(error or ""),
+                    int(duration_ms),
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM llm_call_traces WHERE id = ?", (trace_id,)).fetchone()
+        return dict(row) if row else {}
+
+    def list_llm_calls(self, episode_id: str) -> list[dict[str, Any]]:
+        """Các lời gọi LLM của một tập, mới nhất trước."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM llm_call_traces
+                 WHERE episode_id = ?
+                 ORDER BY created_at DESC, rowid DESC
+                """,
+                (episode_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     # ── Rules engine findings (D-96) ─────────────────────────────────────────
 

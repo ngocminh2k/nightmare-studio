@@ -3,6 +3,16 @@
 **Status:** Draft for Product Owner review · 2026-12-13
 **Traceability:** D-13, D-19, D-20, D-21, D-30, D-31, D-32, D-39, D-40, D-41, D-43…D-47 · R-MODA-xx, R-MODB-xx, R-SF-xx, R-BUD-xx
 
+> ⚠️ **TÀI LIỆU NÀY ĐÃ CŨ Ở PHẦN "2 MODE" (D-141, 2026-12-17).**
+> Repo nay có **3 mode**: `flow` (Mode A), `code` (Mode B), `gemini` (Mode C).
+> Mode C là đường thứ ba **tự trị** — code studio gọi Gemini API trực tiếp và
+> thay phần việc của AI Agent. Tài liệu chuẩn cho Mode C:
+> [`MODE_C_ARCHITECTURE.md`](MODE_C_ARCHITECTURE.md).
+> Các phần còn lại của file này (contract chung, Mode A, Mode B, đường dẫn ảnh
+> D-57) **vẫn đúng** — Mode C tái dùng chúng.
+> Dòng cũ khẳng định *"hiện tại chỉ có 2 mode thật … một `if mode == "flow" / "code"`
+> là đủ"* ở §2 **không còn đúng**: nay có 3 nhánh.
+
 ---
 
 ## 1. Vì sao hai mode
@@ -43,7 +53,12 @@ class ProductionMode(Protocol):
 > **Sau D-57:** `generate_starting_frame` **không còn thuộc contract của studio** — ảnh do agent nộp qua MCP
 > (`upsert_starting_frame`) vào cả hai mode. Studio chỉ nhận & lưu.
 
-Đây là **điểm mở rộng duy nhất** — không phải interface có nhiều implementation giả. Hiện tại chỉ có 2 mode thật, và Mode B chưa tồn tại, nên không nên tạo registry/factory phức tạp; một `if mode == "flow" / "code"` trong `JobRunner` là đủ (YAGNI).
+Đây là **điểm mở rộng duy nhất** — không phải interface có nhiều implementation giả. ~~Hiện tại chỉ có 2 mode thật, và Mode B chưa tồn tại, nên không nên tạo registry/factory phức tạp; một `if mode == "flow" / "code"` trong `JobRunner` là đủ (YAGNI).~~
+
+> **Cập nhật D-141 (2026-12-17):** câu trên **đã lỗi thời**. Nay có **3 mode thật**
+> (`flow` / `code` / `gemini`) và Mode C **đã tồn tại**. Vẫn đúng nguyên tắc
+> "không tạo registry/factory phức tạp" — `JobRunner` nay có **3 nhánh mode**,
+> mỗi nhánh là 1 hàm. Chi tiết: [`MODE_C_ARCHITECTURE.md`](MODE_C_ARCHITECTURE.md).
 
 ## 3. Mode A — Google Flow
 

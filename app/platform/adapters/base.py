@@ -241,6 +241,38 @@ def adapter_kwargs(
                 "limits": limits,
             }
         )
+    elif kind == "gemini":
+        common.update(
+            {
+                "base_url": str(spec.get("base_url", "")),
+                "text_path": str(spec.get("text_path", "/v1beta/interactions")),
+                "image_path": str(spec.get("image_path", "/v1beta/interactions")),
+                "fallback_text_path": str(
+                    spec.get("fallback_text_path", "/v1beta/models/{model}:generateContent")
+                ),
+                "auth": spec.get("auth", "none"),
+                "text_model": str(spec.get("text_model", "")),
+                "image_model": str(spec.get("image_model", "")),
+                "api_revision": str(spec.get("api_revision", "2026-05-20")),
+                "response": dict(spec.get("response") or {}),
+                "limits": limits,
+            }
+        )
+    elif kind == "router_text":
+        common.update(
+            {
+                "base_url": str(spec.get("base_url", "")),
+                "path": str(spec.get("path", "/chat/completions")),
+                "auth": spec.get("auth", "none"),
+                "text_model": str(spec.get("text_model", "")),
+                "fallback_model": str(spec.get("fallback_model", "")),
+                "max_tokens": int(spec.get("max_tokens", 0) or 0),
+                "max_retries": int(spec.get("max_retries", 3) or 3),
+                "retry_delay_seconds": float(spec.get("retry_delay_seconds", 15.0) or 15.0),
+                "response": dict(spec.get("response") or {}),
+                "limits": limits,
+            }
+        )
     return common
 
 

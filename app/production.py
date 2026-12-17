@@ -104,6 +104,16 @@ class EpisodeProductionService:
                     f"Mode B (code): {len(frames)}/{len(scenes)} agent asset(s), "
                     f"{len(specs)}/{len(scenes)} scene spec(s) ready (D-32: mode fixed to code).",
                 )
+            elif production_mode == "gemini":
+                art_assets = self.repository.list_assets(episode_id)
+                specs = self.repository.list_specs(episode_id)
+                self.repository.add_activity(
+                    episode_id,
+                    "workflow",
+                    f"Mode C (gemini): {len(art_assets)} art asset(s), "
+                    f"{len(specs)}/{len(scenes)} scene spec(s) ready "
+                    "(D-132: code + LLM, không dùng Google Flow credit).",
+                )
             else:
                 self.repository.add_activity(
                     episode_id,
@@ -125,6 +135,12 @@ class EpisodeProductionService:
                 return episode
             self.repository.update_episode(episode_id, blocked_reason="")
         episode = self._episode(episode_id)
+        if episode["status"] == EpisodeStatus.VIDEO_READY.value:
+            # D-136: Mode C phải chạy `assemble` tường minh — Mode B nhảy thẳng
+            # VIDEO_READY → AWAITING_FINAL_REVIEW nên bỏ qua bước ghép master.
+            if str(episode.get("production_mode") or "flow").strip().lower() == "gemini":
+                self._run_job(episode_id, "assemble")
+            episode = self._episode(episode_id)
         if episode["status"] == EpisodeStatus.VIDEO_READY.value:
             self._run_quality_gate(episode_id)
         episode = self._episode(episode_id)

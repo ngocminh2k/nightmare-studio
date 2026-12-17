@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "command": "deliver",
+  "status": "pending",
+  "receiptId": "6b7797d3-faea-4b15-925c-24ed699b2247",
+  "input": "F:\\truyen_ma\\nightmare_studio\\.archify\\modec-context-20260922\\candidate.json",
+  "output": "F:\\truyen_ma\\nightmare_studio\\.archify\\modec-context-20260922\\modec-context.html"
+}

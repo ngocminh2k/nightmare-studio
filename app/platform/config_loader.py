@@ -33,7 +33,7 @@ CONFIG_DIR_ENV = "NIGHTMARE_CONFIG_DIR"
 ALLOW_SYNTHETIC_ENV = "NIGHTMARE_ALLOW_SYNTHETIC_MEDIA"
 
 #: Adapter kinds the platform ships (P-4: adding a vendor is a YAML block, not a class).
-ADAPTER_KINDS = frozenset({"openai_compatible", "http_json", "command"})
+ADAPTER_KINDS = frozenset({"openai_compatible", "http_json", "command", "gemini", "router_text"})
 
 #: Allowed rule severities. `block` stops the stage, `warn` continues, `log` records only.
 SEVERITIES = frozenset({"block", "warn", "log"})

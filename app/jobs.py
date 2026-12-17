@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Mapping
 
 from export_csv import write_image_prompt_csv
 
@@ -398,6 +398,21 @@ class ModeBSpecUnavailable(RuntimeError):
         )
 
 
+class ModeCBlocked(RuntimeError):
+    """Mode C bị chặn ở giữa chuỗi — quota Gemini, lỗi schema, hay thiếu asset.
+
+    Resumable stop (D-135): ghi `blocked_reason` rồi dừng, **không** fallback
+    im lặng, **không** sinh media giả.
+    """
+
+    blocked_reason = "gemini_quota"
+
+    def __init__(self, reason: str, detail: str) -> None:
+        self.reason = str(reason)
+        self.blocked_reason = str(reason)
+        super().__init__(detail)
+
+
 def _existing_file(value: Any) -> Path | None:
     """The path when it names a non-empty file on disk, otherwise None."""
     raw = str(value or "").strip()
@@ -412,7 +427,16 @@ def _existing_file(value: Any) -> Path | None:
 class JobRunner:
     """Deterministic local jobs. Provider adapters can replace these handlers later."""
 
-    SUPPORTED_KINDS = {"rewrite", "storyboard", "starting_frames", "assets", "audio", "video", "assemble", "publish"}
+    SUPPORTED_KINDS = {
+        "rewrite",
+        "storyboard",
+        "starting_frames",
+        "assets",
+        "audio",
+        "video",
+        "assemble",
+        "publish",
+    }
 
 
     def __init__(
@@ -423,6 +447,7 @@ class JobRunner:
         audio_provider: AudioProvider | None = None,
         systemone_client: SystemOneClient | None = None,
         mode_b_renderer: Any | None = None,
+        mode_c_bridge: Any | None = None,
     ):
         self.repository = repository
         self.llm_provider = llm_provider or DeterministicLLMProvider()
@@ -430,6 +455,7 @@ class JobRunner:
         self.audio_provider = audio_provider or configured_audio_provider()
         self.systemone_client = systemone_client
         self.mode_b_renderer = mode_b_renderer
+        self.mode_c_bridge = mode_c_bridge
 
     def enqueue(self, episode_id: str, kind: str) -> dict[str, Any]:
         """Xếp một job vào hàng đợi kèm tài nguyên + priority + dedupe key.
@@ -485,10 +511,37 @@ class JobRunner:
             raise ValueError("Episode was deleted")
         return episode
 
+    @staticmethod
+    def _is_mode_c(episode: Mapping[str, Any]) -> bool:
+        """Tập này có chạy Mode C không (D-142: tên mode là `gemini`)."""
+        return str(episode.get("production_mode") or "flow").strip().lower() == "gemini"
+
+    @staticmethod
+    def _mode_c_guard(handler: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Biến lỗi của pipeline Mode C thành block **resume được** (D-135).
+
+        Quota Gemini, schema lệch, hay thiếu asset — đều là chặn có lý do máy
+        đọc được, không phải crash. Không fallback im lặng, không sinh media giả.
+        """
+        from . import mode_c_pipeline as pipeline
+        from .mode_c import ModeCBlocked as PipelineBlocked
+        from .mode_c import ModeCContractError
+
+        try:
+            return handler(*args, **kwargs)
+        except PipelineBlocked as exc:
+            raise ModeCBlocked(exc.blocked_reason, str(exc)) from exc
+        except ModeCContractError as exc:
+            raise ModeCBlocked("gemini_contract", str(exc)) from exc
+        except pipeline.ModeCAssetError as exc:
+            raise ModeCBlocked("gemini_missing_asset", str(exc)) from exc
+
     def _run_rewrite(self, job: dict[str, Any]) -> dict[str, Any]:
         episode = self._episode(job)
         if episode["status"] == EpisodeStatus.AWAITING_SCRIPT_REVIEW.value:
             return {"episode_id": episode["id"], "reused": True, "status": episode["status"]}
+        if self._is_mode_c(episode):
+            return self._mode_c_guard(self._run_mode_c_rewrite, job)
         source = episode["source_text"].strip() or "An editor has selected this unexplained incident."
         project = self.repository.get_project(episode["project_id"])
         brand_bible = (project or {}).get("brand_bible", "").strip()
@@ -536,6 +589,8 @@ class JobRunner:
         episode = self._episode(job)
         if episode["status"] != EpisodeStatus.SCRIPT_APPROVED.value:
             raise ValueError("Storyboard requires an approved script")
+        if self._is_mode_c(episode):
+            return self._mode_c_guard(self._run_mode_c_storyboard, job)
         script = episode["script_final"].strip() or episode["script_draft"].strip()
         scenes = build_storyboard_scenes(script, self.llm_provider, client=self.systemone_client)
         if not scenes:
@@ -554,6 +609,8 @@ class JobRunner:
         episode = self._episode(job)
         if episode["status"] != EpisodeStatus.ASSETS_APPROVED.value:
             raise ValueError("Image CSV export and video-prompt preparation require an approved storyboard")
+        if self._is_mode_c(episode):
+            return self._mode_c_guard(self._run_mode_c_assets, job)
         scenes = episode["storyboard"]
         if not all(scene.get("target_duration_seconds") for scene in scenes):
             scenes = apply_director_pacing(
@@ -599,6 +656,8 @@ class JobRunner:
         """Create one editorial script, then render the user-supplied clips with FFmpeg and no audio."""
 
         episode = self._episode(job)
+        if self._is_mode_c(episode):
+            return self._mode_c_guard(self._run_mode_c_assemble, job)
         if episode["status"] not in {
             EpisodeStatus.ASSETS_READY.value,
             EpisodeStatus.VIDEO_READY.value,
@@ -1127,6 +1186,333 @@ class JobRunner:
             "motion_warnings": warning_count,
         }
 
+    # ── Mode C — code + LLM gọi Gemini API trực tiếp (D-129…D-142) ──────────
+    #
+    # Mode C chạy trên **cùng máy trạng thái** với Mode A/B: mỗi bước của
+    # chuỗi 8 bước (D-132) bám vào 1 stage sẵn có, nên `resume()` sau khi bị
+    # block là tiếp tục được (D-135) mà không cần máy trạng thái riêng.
+
+    def _mode_c_bridge(self, episode: dict[str, Any]) -> Any:
+        """Bridge gọi LLM cho 1 tập; dựng từ registry nếu chưa inject.
+
+        D-143: **text** đi qua 9Router (`router_text`), **ảnh** đi thẳng Gemini
+        (`gemini`). Nếu 9Router không cấu hình thì text lùi về Gemini — vẫn chạy
+        được, chỉ tốn credit hơn.
+        """
+        if self.mode_c_bridge is not None:
+            return self.mode_c_bridge
+        from .mode_c import GeminiBridge
+        from .platform.registry import ProviderRegistry
+
+        registry = ProviderRegistry()
+        adapter = registry.adapter("gemini")
+        text_adapter = None
+        try:
+            text_adapter = registry.adapter("router_text")
+        except Exception:
+            # 9Router chưa cấu hình ⇒ text dùng Gemini (đường dự phòng).
+            text_adapter = None
+        return GeminiBridge(
+            adapter,
+            repository=self.repository,
+            episode_id=str(episode["id"]),
+            project_id=str(episode.get("project_id") or ""),
+            text_adapter=text_adapter,
+        )
+
+    def _mode_c_context(self, episode: dict[str, Any]) -> dict[str, Any]:
+        """Ngữ cảnh dùng chung cho các bước Mode C."""
+        from .mode_c import load_mode_c_prompts
+
+        episode_id = str(episode["id"])
+        output_dir = self.repository.database_path.parent / "outputs" / episode_id
+        project = self.repository.get_project(episode["project_id"]) or {}
+        return {
+            "episode_id": episode_id,
+            "bridge": self._mode_c_bridge(episode),
+            "prompts": load_mode_c_prompts(),
+            "output_dir": output_dir,
+            "assets_root": output_dir / "assets",
+            "brand_bible": str(project.get("brand_bible") or "").strip(),
+            "title": str(episode.get("title") or "").strip() or "Untitled Incident",
+        }
+
+    def _run_mode_c_rewrite(self, job: dict[str, Any]) -> dict[str, Any]:
+        """① + ② — nén nguồn thành beats rồi viết lời tường thuật.
+
+        Cả hai bước dùng chung 1 hàm gọi Gemini JSON (D-133); gộp vào stage
+        `rewrite` vì `script_draft` và `script_final` là hai cột của cùng 1 tập.
+        """
+        from . import mode_c_pipeline as pipeline
+
+        episode = self._episode(job)
+        context = self._mode_c_context(episode)
+        bridge = context["bridge"]
+        prompts = context["prompts"]
+
+        script_draft = str(episode.get("script_draft") or "").strip()
+        if not script_draft:
+            beats = pipeline.extract_beats(
+                bridge,
+                prompts,
+                title=context["title"],
+                source=str(episode.get("source_text") or ""),
+            )
+            script_draft = pipeline.beats_text(beats)
+            self.repository.update_episode(context["episode_id"], script_draft=script_draft)
+
+        script_final = str(episode.get("script_final") or "").strip()
+        if not script_final:
+            beats = [{"beat": line} for line in script_draft.splitlines() if line.strip()]
+            script_final = pipeline.write_script(
+                bridge,
+                prompts,
+                title=context["title"],
+                brand_bible=context["brand_bible"],
+                beats=beats,
+            )
+            self.repository.update_episode(context["episode_id"], script_final=script_final)
+
+        if episode["status"] != EpisodeStatus.REWRITTEN.value:
+            self.repository.transition_episode(
+                context["episode_id"], EpisodeStatus.REWRITTEN, note="Mode C script written via Gemini"
+            )
+        self.repository.transition_episode(
+            context["episode_id"],
+            EpisodeStatus.AWAITING_SCRIPT_REVIEW,
+            note="Mode C draft ready for script review",
+        )
+        return {
+            "episode_id": context["episode_id"],
+            "words": len(script_final.split()),
+            "production_mode": "gemini",
+        }
+
+    def _run_mode_c_storyboard(self, job: dict[str, Any]) -> dict[str, Any]:
+        """③ + ④ — dựng storyboard rồi chỉ đạo diễn xuất."""
+        from . import mode_c_pipeline as pipeline
+
+        episode = self._episode(job)
+        context = self._mode_c_context(episode)
+        bridge = context["bridge"]
+        prompts = context["prompts"]
+
+        script_final = str(episode.get("script_final") or "").strip()
+        scenes = episode.get("storyboard") or []
+        if not scenes:
+            scenes = pipeline.build_storyboard(
+                bridge, prompts, title=context["title"], script=script_final
+            )
+            self.repository.update_episode(context["episode_id"], storyboard=scenes)
+
+        if self.repository.get_acting_direction(context["episode_id"]) is None:
+            acting = pipeline.direct_acting(
+                bridge, prompts, title=context["title"], scenes=scenes
+            )
+            self.repository.save_acting_direction(
+                context["episode_id"], acting["scenes"], summary=acting["summary"]
+            )
+
+        self.repository.transition_episode(
+            context["episode_id"],
+            EpisodeStatus.STORYBOARDED,
+            note=f"Mode C created {len(scenes)} storyboard scenes",
+        )
+        self.repository.transition_episode(
+            context["episode_id"],
+            EpisodeStatus.AWAITING_ASSET_REVIEW,
+            note="Mode C storyboard awaiting asset review",
+        )
+        return {"scene_count": len(scenes), "production_mode": "gemini"}
+
+    def _run_mode_c_assets(self, job: dict[str, Any]) -> dict[str, Any]:
+        """⑤ + ⑥ — sinh bộ ảnh rồi sinh scene spec cho từng scene."""
+        from . import mode_c_pipeline as pipeline
+
+        episode = self._episode(job)
+        context = self._mode_c_context(episode)
+        bridge = context["bridge"]
+        prompts = context["prompts"]
+        scenes = episode.get("storyboard") or []
+
+        art_assets = self.repository.list_assets(context["episode_id"])
+        if not art_assets:
+            characters = self.repository.list_characters(episode["project_id"])
+            # Số nền do CODE gom cụm quyết định (không để LLM tự chọn ⇒ 1 nền
+            # mỗi scene). Chuẩn Mode B: 20 nền cho 136 scene (D-122, D-145).
+            backgrounds = pipeline.cluster_backgrounds(scenes)
+            art_assets = pipeline.make_art_set(
+                bridge,
+                prompts,
+                title=context["title"],
+                brand_bible=context["brand_bible"],
+                characters=characters,
+                assets_dir=context["assets_root"],
+                repository=self.repository,
+                episode_id=context["episode_id"],
+                project_id=str(episode.get("project_id") or ""),
+                backgrounds=backgrounds,
+            )
+            self._link_character_art(episode, art_assets)
+            self.repository.add_activity(
+                context["episode_id"],
+                "assets",
+                f"Mode C: {len(backgrounds)} nền (gom cụm từ {len(scenes)} scene) "
+                f"+ {len(art_assets) - len(backgrounds)} ảnh nhân vật.",
+            )
+
+        existing_specs = {
+            int(row["scene_number"]): row for row in self.repository.list_specs(context["episode_id"])
+        }
+        asset_paths = self._mode_c_asset_paths(art_assets)
+        templates = [name for name in sorted({str(row.get("template") or "") for row in existing_specs.values()}) if name]
+        templates = templates or [pipeline.DEFAULT_SCENE_TEMPLATE]
+
+        missing_specs = [
+            scene for scene in scenes if int(scene["number"]) not in existing_specs
+        ]
+        for scene in missing_specs:
+            duration = float(scene.get("target_duration_seconds") or 5.0)
+            spec = pipeline.make_scene_specs(
+                bridge,
+                prompts,
+                scene=scene,
+                asset_paths=asset_paths,
+                templates=templates,
+                duration_seconds=duration,
+            )
+            self.repository.upsert_spec(
+                context["episode_id"],
+                int(scene["number"]),
+                spec,
+                template=str(spec.get("template") or pipeline.DEFAULT_SCENE_TEMPLATE),
+            )
+
+        self.repository.transition_episode(
+            context["episode_id"],
+            EpisodeStatus.ASSETS_READY,
+            note=f"Mode C prepared {len(art_assets)} art asset(s) and {len(missing_specs)} scene spec(s)",
+        )
+        return {
+            "asset_count": len(art_assets),
+            "spec_count": len(missing_specs),
+            "production_mode": "gemini",
+        }
+
+    @staticmethod
+    def _mode_c_asset_paths(assets: list[dict[str, Any]]) -> dict[str, str]:
+        """Map `asset_key -> path` cho prompt bước ⑥."""
+        paths: dict[str, str] = {}
+        for asset in assets:
+            metadata = asset.get("metadata_json")
+            parsed = json.loads(metadata) if isinstance(metadata, str) and metadata else {}
+            key = str(parsed.get("asset_key") or "")
+            if key and asset.get("path"):
+                paths[key] = str(asset["path"])
+        return paths
+
+    def _link_character_art(self, episode: dict[str, Any], assets: list[dict[str, Any]]) -> None:
+        """Gắn ảnh nhân vật của bộ ảnh vào `characters.image_asset_id` (D-137)."""
+        by_label = {str(asset.get("label") or "").strip().lower(): asset for asset in assets}
+        for character in self.repository.list_characters(episode["project_id"]):
+            asset = by_label.get(str(character.get("name") or "").strip().lower())
+            if asset and asset.get("id"):
+                self.repository.update_character(str(character["id"]), image_asset_id=str(asset["id"]))
+
+    def _run_mode_c_video(self, episode: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
+        """⑦ — render clip bằng HyperFrames (không gọi LLM)."""
+        from . import mode_c_pipeline as pipeline
+
+        context = self._mode_c_context(episode)
+        scenes = episode.get("storyboard") or []
+        specs = {
+            int(row["scene_number"]): row for row in self.repository.list_specs(context["episode_id"])
+        }
+        clips = pipeline.render_clips(
+            scenes=scenes,
+            specs=specs,
+            starting_frames=self.repository.starting_frame_paths(context["episode_id"]),
+            output_dir=context["output_dir"],
+            assets_root=context["assets_root"],
+            renderer=self.mode_b_renderer,
+        )
+        manifest_path = context["output_dir"] / "video_manifest.json"
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_text(
+            json.dumps(
+                {
+                    "episode_id": context["episode_id"],
+                    "provider": "hyperframes",
+                    "production_mode": "gemini",
+                    "clips": clips,
+                },
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        self.repository.transition_episode(
+            context["episode_id"],
+            EpisodeStatus.VIDEO_READY,
+            note="Mode C video clips rendered via HyperFrames",
+        )
+        return {
+            "video_manifest": str(manifest_path),
+            "clip_count": len(clips),
+            "provider": "hyperframes",
+            "production_mode": "gemini",
+        }
+
+    def _run_mode_c_assemble(self, job: dict[str, Any]) -> dict[str, Any]:
+        """⑧ — EDL do LLM chọn, code giữ luật, rồi ghép master."""
+        from . import mode_c_pipeline as pipeline
+
+        episode = self._episode(job)
+        context = self._mode_c_context(episode)
+        scenes = episode.get("storyboard") or []
+        clip_paths = {
+            int(scene["number"]): str(scene.get("video_path") or "")
+            for scene in scenes
+            if str(scene.get("video_path") or "").strip()
+        }
+        if not clip_paths:
+            raise ValueError("Mode C assemble has no rendered clips to join")
+
+        source_durations = {
+            number: clip_duration_seconds(Path(path)) for number, path in clip_paths.items()
+        }
+        target_durations = {
+            int(scene["number"]): float(scene.get("target_duration_seconds") or 5.0)
+            for scene in scenes
+        }
+        plan = pipeline.build_edl(
+            context["bridge"],
+            context["prompts"],
+            scenes=scenes,
+            source_durations=source_durations,
+            target_durations=target_durations,
+        )
+        (context["output_dir"] / "edit_decision_list.json").write_text(
+            json.dumps({"edl": plan}, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        final_video = pipeline.assemble_final(
+            plan=plan, clips=clip_paths, output_dir=context["output_dir"]
+        )
+        self.repository.update_episode(
+            context["episode_id"], output_path=str(final_video), blocked_reason=""
+        )
+        self.repository.transition_episode(
+            context["episode_id"],
+            EpisodeStatus.AWAITING_FINAL_REVIEW,
+            note="Mode C master assembled and ready for final review",
+        )
+        return {
+            "final_video": str(final_video),
+            "edit_script": str(context["output_dir"] / "edit_decision_list.json"),
+            "clip_count": len(plan),
+            "production_mode": "gemini",
+        }
+
     def _run_video(self, job: dict[str, Any]) -> dict[str, Any]:
         episode = self._episode(job)
         if episode["status"] != EpisodeStatus.AUDIO_READY.value:
@@ -1135,7 +1521,8 @@ class JobRunner:
         # D-32: production_mode is fixed for the episode's lifetime — Mode B never touches Flow.
         if str(episode.get("production_mode") or "flow").strip().lower() == "code":
             return self._run_mode_b_video(episode, job)
-
+        if self._is_mode_c(episode):
+            return self._mode_c_guard(self._run_mode_c_video, episode, job)
         # D-17/D-24: the automatic path has no approval gate. What the video stage needs is a
         # real starting frame per scene — an invariant (§2.1) — not a human approval (policy).
         # Missing frames are generated here; a scene that cannot get one blocks the episode.

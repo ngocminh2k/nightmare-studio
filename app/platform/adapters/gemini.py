@@ -1,0 +1,411 @@
+"""`gemini` adapter — gọi Gemini API **trực tiếp**, không qua OpenRouter/9router (D-130).
+
+Ba hợp đồng HTTP, lấy từ tài liệu Gemini chính thức (đã đối chiếu 2026-12-17):
+
+``interactions`` — **đường chính** (Google khuyến nghị)
+    ``POST {base_url}/v1beta/interactions`` + header ``Api-Revision: 2026-05-20``
+    Body text: ``{"model": ..., "input": "..."}`` hoặc ``input: [{"type":"text","text":...}]``
+    Body ảnh: ``{"model": ..., "input": [{"type": "text", "text": ...}],
+    "response_format": {"type": "image", "background": "transparent",
+    "mime_type": "image/png", "aspect_ratio": "1:1", "image_size": "2K"}}``
+    Body có schema: ``"response_format": {"type": "text", "mime_type": "application/json",
+    "schema": {...}}``
+    Kết quả: ``steps[] → type=="model_output" → content[] → type=="text"|"image" → text|data``.
+    Ảnh là base64. ``background: "transparent"`` ⇒ PNG RGBA (trong suốt).
+
+``generateContent`` — đường dự phòng
+    ``POST {base_url}/v1beta/models/{model}:generateContent``
+    Body: ``{"contents": [{"parts": [{"text": ...}]}],
+    "systemInstruction": {"parts": [{"text": ...}]},
+    "generationConfig": {"responseMimeType": "application/json", "responseSchema": {...}}}``
+    Kết quả: ``candidates[0].content.parts[0].text`` — là **JSON string**, phải parse.
+
+``http_json`` không diễn đạt được các envelope này (chỉ 1 pointer + 1 encoding), nên
+Mode C có adapter kind riêng thay vì nâng ``http_json`` (đụng FlowKit/Veo).
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+from typing import Any, Mapping
+
+from ..contracts import ProviderBadOutput, ProviderError
+from .base import http_post_json, join_url
+
+#: Header bắt buộc của Interactions API (đã xác minh 2026-12-17).
+INTERACTIONS_API_REVISION = "2026-05-20"
+
+
+class _InteractionUnsupported(RuntimeError):
+    """Interactions API không phục vụ request này ⇒ lùi về `generateContent`.
+
+    Không phải lỗi nghiêm trọng: Google đang dần chuyển model sang Interactions
+    API, nên một số model/path chỉ còn một trong hai đường.
+    """
+
+
+def _is_path_unsupported(exc: ProviderError) -> bool:
+    """Lỗi này có nghĩa là **đường** không có, không phải request sai.
+
+    Gemini báo 404 với thông điệp kiểu *"not found for API version"* hoặc
+    *"Model 'x' not found"* ⇒ thử đường dự phòng. Còn lại (400 payload sai, 429
+    throttle, 402 hết quota) thì **không** fallback — che lỗi thật sẽ tốn tiền
+    vô ích và che mất nguyên nhân.
+    """
+    message = str(exc).lower()
+    return "not found" in message or "no longer available" in message
+
+
+class GeminiAdapter:
+    """Gọi Gemini API trực tiếp: Interactions API, JSON theo schema, và ảnh base64."""
+
+    kind = "gemini"
+
+    def __init__(
+        self,
+        provider_id: str,
+        *,
+        base_url: str = "https://generativelanguage.googleapis.com",
+        text_path: str = "/v1beta/interactions",
+        image_path: str = "/v1beta/interactions",
+        fallback_text_path: str = "/v1beta/models/{model}:generateContent",
+        auth: Any = "none",
+        timeout_s: float = 120.0,
+        text_model: str = "",
+        image_model: str = "",
+        api_revision: str = INTERACTIONS_API_REVISION,
+        response: Mapping[str, Any] | None = None,
+        limits: Mapping[str, Any] | None = None,
+    ) -> None:
+        self.provider_id = provider_id
+        self.base_url = base_url
+        self.text_path = text_path
+        self.image_path = image_path
+        self.fallback_text_path = fallback_text_path
+        self.auth = auth
+        self.timeout_s = float(timeout_s)
+        self.text_model = str(text_model)
+        self.image_model = str(image_model)
+        self.api_revision = str(api_revision)
+        self.response = dict(response or {})
+        self.limits = dict(limits or {})
+
+    # -- introspection ----------------------------------------------------
+
+    @property
+    def endpoint(self) -> str:
+        """URL của lời gọi text (không kèm credential)."""
+        return join_url(self.base_url, self.text_path.replace("{model}", self.text_model))
+
+    def build_headers(self) -> dict[str, str]:
+        from .base import build_auth_headers
+
+        return build_auth_headers(self.auth)
+
+    def _interaction_headers(self) -> dict[str, str]:
+        """Header của Interactions API — thêm `Api-Revision` (bắt buộc)."""
+        headers = self.build_headers()
+        if self.api_revision:
+            headers["Api-Revision"] = self.api_revision
+        return headers
+
+    # -- text -------------------------------------------------------------
+
+    def generate_json(
+        self,
+        prompt: str,
+        *,
+        system_instruction: str = "",
+        schema: Mapping[str, Any] | None = None,
+        model: str = "",
+    ) -> tuple[dict[str, Any], dict[str, Any], str]:
+        """Trả về ``(parsed, raw_response, model)`` cho một lời gọi JSON theo schema.
+
+        ``parsed`` là object đã parse; ``raw_response`` là payload **chưa parse** — PO
+        xem được nguyên xi cái Gemini trả về (D-134).
+
+        Đường chính là Interactions API; nếu server báo model/path không hợp lệ thì
+        lùi về ``generateContent`` (đường cũ vẫn còn sống) — **không** lỗi im lặng.
+        """
+        target_model = str(model or self.text_model)
+        try:
+            document = self._post_interaction(
+                target_model,
+                prompt,
+                system_instruction=system_instruction,
+                schema=schema,
+            )
+            text = self._interaction_text(document)
+        except _InteractionUnsupported:
+            return self._generate_content_json(
+                target_model, prompt, system_instruction=system_instruction, schema=schema
+            )
+        except ProviderError as exc:
+            if not _is_path_unsupported(exc):
+                raise
+            return self._generate_content_json(
+                target_model, prompt, system_instruction=system_instruction, schema=schema
+            )
+        return self._parse_json_text(text), document, target_model
+
+    def _post_interaction(
+        self,
+        target_model: str,
+        prompt: str,
+        *,
+        system_instruction: str = "",
+        schema: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Một lời gọi Interactions API (text hoặc text+schema)."""
+        payload: dict[str, Any] = {
+            "model": target_model,
+            "input": [{"type": "text", "text": str(prompt)}],
+        }
+        if str(system_instruction or "").strip():
+            # Interactions API không có `systemInstruction` riêng ⇒ dán vào input.
+            payload["input"] = [
+                {"type": "text", "text": str(system_instruction)},
+                {"type": "text", "text": str(prompt)},
+            ]
+        if schema:
+            payload["response_format"] = {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": dict(schema),
+            }
+        url = join_url(self.base_url, self.text_path.replace("{model}", target_model))
+        raw = http_post_json(
+            url,
+            payload,
+            headers=self._interaction_headers(),
+            timeout_s=self.timeout_s,
+            provider_id=self.provider_id,
+        )
+        return self._decode(raw)
+
+    def _generate_content_json(
+        self,
+        target_model: str,
+        prompt: str,
+        *,
+        system_instruction: str = "",
+        schema: Mapping[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any], str]:
+        """Đường dự phòng `generateContent` — envelope `candidates[]`."""
+        url = join_url(self.base_url, self.fallback_text_path.replace("{model}", target_model))
+        payload: dict[str, Any] = {
+            "contents": [{"parts": [{"text": str(prompt)}]}],
+        }
+        if str(system_instruction or "").strip():
+            payload["systemInstruction"] = {"parts": [{"text": str(system_instruction)}]}
+        generation: dict[str, Any] = {}
+        if schema:
+            generation["responseMimeType"] = "application/json"
+            generation["responseSchema"] = dict(schema)
+        if generation:
+            payload["generationConfig"] = generation
+
+        raw = http_post_json(
+            url,
+            payload,
+            headers=self.build_headers(),
+            timeout_s=self.timeout_s,
+            provider_id=self.provider_id,
+        )
+        document = self._decode(raw)
+        text = self._text_of(document)
+        if not text.strip():
+            raise ProviderBadOutput(
+                f"{self.provider_id}: response không có candidates[0].content.parts[0].text.",
+                provider_id=self.provider_id,
+            )
+        return self._parse_json_text(text), document, target_model
+
+    @staticmethod
+    def _parse_json_text(text: str) -> dict[str, Any]:
+        """Parse text trả về thành object; text hỏng ⇒ `ProviderBadOutput`."""
+        try:
+            parsed = json.loads(text)
+        except ValueError as exc:
+            raise ProviderBadOutput(
+                f"gemini: text trả về không phải JSON hợp lệ ({exc}).",
+                provider_id="gemini",
+            ) from exc
+        if not isinstance(parsed, dict):
+            raise ProviderBadOutput(
+                "gemini: JSON trả về không phải object.",
+                provider_id="gemini",
+            )
+        return parsed
+
+    def generate_text(self, prompt: str, *, system_instruction: str = "", model: str = "") -> tuple[str, dict[str, Any], str]:
+        """Trả về ``(text, raw_response, model)`` cho một lời gọi text thuần."""
+        target_model = str(model or self.text_model)
+        try:
+            document = self._post_interaction(
+                target_model, prompt, system_instruction=system_instruction
+            )
+            text = self._interaction_text(document)
+        except _InteractionUnsupported:
+            return self._generate_content_text(target_model, prompt, system_instruction=system_instruction)
+        except ProviderError as exc:
+            if not _is_path_unsupported(exc):
+                raise
+            return self._generate_content_text(target_model, prompt, system_instruction=system_instruction)
+        return text, document, target_model
+
+    def _generate_content_text(
+        self, target_model: str, prompt: str, *, system_instruction: str = ""
+    ) -> tuple[str, dict[str, Any], str]:
+        """Đường dự phòng `generateContent` cho text thuần."""
+        url = join_url(self.base_url, self.fallback_text_path.replace("{model}", target_model))
+        payload: dict[str, Any] = {"contents": [{"parts": [{"text": str(prompt)}]}]}
+        if str(system_instruction or "").strip():
+            payload["systemInstruction"] = {"parts": [{"text": str(system_instruction)}]}
+        raw = http_post_json(
+            url,
+            payload,
+            headers=self.build_headers(),
+            timeout_s=self.timeout_s,
+            provider_id=self.provider_id,
+        )
+        document = self._decode(raw)
+        return self._text_of(document), document, target_model
+
+    # -- image ------------------------------------------------------------
+
+    def generate_image(
+        self,
+        prompt: str,
+        *,
+        model: str = "",
+        aspect_ratio: str = "1:1",
+        image_size: str = "2K",
+        background: str = "transparent",
+        mime_type: str = "image/png",
+    ) -> tuple[bytes, dict[str, Any], str]:
+        """Trả về ``(png_bytes, raw_response, model)`` cho một lời gọi sinh ảnh."""
+        target_model = str(model or self.image_model)
+        url = join_url(self.base_url, self.image_path)
+        payload = {
+            "model": target_model,
+            "input": [{"type": "text", "text": str(prompt)}],
+            "response_format": {
+                "type": "image",
+                "background": str(background),
+                "mime_type": str(mime_type),
+                "aspect_ratio": str(aspect_ratio),
+                "image_size": str(image_size),
+            },
+        }
+        raw = http_post_json(
+            url,
+            payload,
+            headers=self._interaction_headers(),
+            timeout_s=self.timeout_s,
+            provider_id=self.provider_id,
+        )
+        document = self._decode(raw)
+        return self._image_bytes_of(document), document, target_model
+
+    # -- internals --------------------------------------------------------
+
+    @staticmethod
+    def _interaction_text(document: Mapping[str, Any]) -> str:
+        """Text của Interactions API: ``steps[]→model_output→content[]→text``.
+
+        `generateContent` trả text ở envelope khác, nên hàm này **chỉ** đọc
+        envelope của Interactions API — nếu không thấy ⇒ coi như path không hỗ trợ
+        để lùi về đường dự phòng, không đoán.
+        """
+        steps = document.get("steps")
+        if not isinstance(steps, list):
+            raise _InteractionUnsupported("response không có steps[]")
+        chunks: list[str] = []
+        for step in steps:
+            if not isinstance(step, Mapping) or step.get("type") != "model_output":
+                continue
+            content = step.get("content")
+            if not isinstance(content, list):
+                continue
+            for item in content:
+                if isinstance(item, Mapping) and item.get("type") == "text":
+                    text = item.get("text")
+                    if isinstance(text, str):
+                        chunks.append(text)
+        if not chunks:
+            raise _InteractionUnsupported("steps[] không có content[] loại text")
+        return "".join(chunks)
+
+    def _decode(self, raw: bytes) -> dict[str, Any]:
+        """Parse body của Gemini; body hỏng ⇒ `ProviderBadOutput` (không phải crash)."""
+        try:
+            document = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise ProviderBadOutput(
+                f"{self.provider_id}: response không phải JSON hợp lệ ({exc}).",
+                provider_id=self.provider_id,
+            ) from exc
+        if not isinstance(document, dict):
+            raise ProviderBadOutput(
+                f"{self.provider_id}: response JSON không phải object.",
+                provider_id=self.provider_id,
+            )
+        return document
+
+    @staticmethod
+    def _text_of(document: Mapping[str, Any]) -> str:
+        candidates = document.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            return ""
+        first = candidates[0]
+        if not isinstance(first, Mapping):
+            return ""
+        content = first.get("content")
+        if not isinstance(content, Mapping):
+            return ""
+        parts = content.get("parts")
+        if not isinstance(parts, list):
+            return ""
+        chunks: list[str] = []
+        for part in parts:
+            if isinstance(part, Mapping) and isinstance(part.get("text"), str):
+                chunks.append(str(part["text"]))
+        return "".join(chunks)
+
+    @staticmethod
+    def _image_bytes_of(document: Mapping[str, Any]) -> bytes:
+        steps = document.get("steps")
+        if not isinstance(steps, list):
+            raise ProviderBadOutput(
+                "gemini: response không có steps[] (endpoint ảnh trả sai envelope?).",
+                provider_id="gemini",
+            )
+        for step in steps:
+            if not isinstance(step, Mapping) or step.get("type") != "model_output":
+                continue
+            content = step.get("content")
+            if not isinstance(content, list):
+                continue
+            for item in content:
+                if not isinstance(item, Mapping) or item.get("type") != "image":
+                    continue
+                data = item.get("data")
+                if not isinstance(data, str) or not data:
+                    continue
+                try:
+                    return base64.b64decode(data, validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    raise ProviderBadOutput(
+                        f"gemini: ảnh base64 không giải mã được ({exc}).",
+                        provider_id="gemini",
+                    ) from exc
+        raise ProviderBadOutput(
+            "gemini: không tìm thấy ảnh trong steps[] → model_output → content[] → image → data.",
+            provider_id="gemini",
+        )
+
+
+__all__ = ["GeminiAdapter"]

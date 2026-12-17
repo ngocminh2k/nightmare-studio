@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "b2a80e26-1108-41c0-a9c7-266eb81cf28c",
+  "status": "current",
+  "command": "deliver",
+  "type": "workflow",
+  "input": "F:\\truyen_ma\\nightmare_studio\\.archify\\workflow-mode-c-20261217-063721\\candidate.json",
+  "output": "F:\\truyen_ma\\nightmare_studio\\.archify\\workflow-mode-c-20261217-063721\\mode-c.html",
+  "specification": {
+    "sha256": "4d10b0925d91b1297e9806a6c7d8c6e45784eed06ea75fe65a58ae6748d0995d",
+    "bytes": 19994
+  },
+  "artifact": {
+    "sha256": "af4dcad3a645f521b6f34c22ee0643536f4d95e14e52d72e4074f746c6c50452",
+    "bytes": 969583
+  }
+}

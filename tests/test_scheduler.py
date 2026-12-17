@@ -950,3 +950,143 @@ def test_kill_switch_is_visible_to_another_process(repo, config):
     other_process_scheduler.clear_kill()
     assert Scheduler(repo, config).is_killed() is False
     assert repo.get_kill_switch()["active"] is False
+
+
+# ── Mode C (D-138): tài nguyên `gemini.api` + nhánh thứ ba của stage_resource ──
+
+
+def test_mode_c_text_stages_use_the_gemini_api_resource():
+    """Mode C viết lời/kịch bản/ảnh bằng Gemini ⇒ chạm `gemini.api` (D-138)."""
+    assert stage_resource("rewrite", production_mode="gemini") == "gemini.api"
+    assert stage_resource("storyboard", production_mode="gemini") == "gemini.api"
+    assert stage_resource("assets", production_mode="gemini") == "gemini.api"
+
+
+def test_mode_c_starting_frames_never_touch_google_flow():
+    """Mode C tự sinh frame ⇒ `gemini.api`, KHÔNG phải `flow.image` (nguyên tắc Mode B)."""
+    assert stage_resource("starting_frames", production_mode="gemini") == "gemini.api"
+
+
+def test_mode_c_video_renders_with_hyperframes_not_google_flow():
+    """Mode C render video bằng HyperFrames giống Mode B ⇒ `code.render` (D-129)."""
+    assert stage_resource("video", production_mode="gemini") == "code.render"
+
+
+def test_mode_b_video_still_routes_to_code_render():
+    """Mode B không đổi: video vẫn `code.render` (D-105, D-41)."""
+    assert stage_resource("video", production_mode="code") == "code.render"
+
+
+def test_mode_a_video_still_routes_to_flow_render():
+    """Mode A không đổi: video vẫn `flow.render` (Google Flow)."""
+    assert stage_resource("video", production_mode="flow") == "flow.render"
+
+
+def test_mode_a_rewrite_still_routes_to_code_render():
+    """Mode A không đổi: `rewrite` vẫn `code.render` (chỉ ghi DB, không gọi LLM)."""
+    assert stage_resource("rewrite", production_mode="flow") == "code.render"
+
+
+def test_mode_c_audio_and_assemble_use_the_shared_resources():
+    """Mode C vẫn dùng chung TTS/FFmpeg — không có tài nguyên riêng cho 2 stage này."""
+    assert stage_resource("audio", production_mode="gemini") == "tts.gpu"
+    assert stage_resource("assemble", production_mode="gemini") == "ffmpeg.mix"
+
+
+def test_mode_c_publish_uses_the_publish_resource():
+    assert stage_resource("publish", production_mode="gemini") == "publish"
+
+
+def test_gemini_api_resource_is_declared_with_its_bottleneck(config):
+    """`gemini.api`: concurrency 1 + cooldown 2s — quota Gemini tính theo RPM (D-138)."""
+    spec = config.resource("gemini.api")
+
+    assert spec.concurrency == 1
+    assert spec.cooldown_s == 2
+    assert spec.reason, "mỗi tài nguyên phải nêu lý do bị giới hạn (P-2)"
+
+
+def test_gemini_api_resource_is_known_by_the_pool(config):
+    """Tài nguyên phải nằm trong pool để scheduler gate được (không thì gate bỏ qua)."""
+    pool = ResourcePool(config.resources)
+
+    assert pool.knows("gemini.api") is True
+    assert pool.capacity("gemini.api") == 1
+    assert pool.cooldown_s("gemini.api") == 2
+
+
+def test_gemini_api_gate_limits_concurrency_and_applies_cooldown(config):
+    """1 lời gọi Gemini tại 1 thời điểm + nghỉ 2s giữa hai lời gọi (D-138)."""
+    pool = ResourcePool(config.resources)
+    now = {"value": 1000.0}
+    gate = ResourceGate(pool, clock=lambda: now["value"])
+
+    assert gate.try_acquire("gemini.api", "worker-1") is True
+    assert gate.try_acquire("gemini.api", "worker-2") is False, "Gemini API không được gọi song song"
+    gate.release("gemini.api", "worker-1")
+    gate.apply_cooldown("gemini.api")
+    assert gate.try_acquire("gemini.api", "worker-2") is False
+
+    now["value"] += config.resource("gemini.api").cooldown_s + 1
+    assert gate.try_acquire("gemini.api", "worker-2") is True
+
+
+def test_mode_c_episode_plans_its_stages_on_gemini_api(repo, config):
+    """Tập Mode C xếp job `rewrite`/`storyboard` vào `gemini.api` (D-138)."""
+    project = repo.create_project("Project Mode C", "", "Slow-burn horror.")
+    episode = repo.create_episode(
+        project["id"],
+        "Ep Mode C",
+        "https://example.test/mode-c",
+        "Something moved.",
+        production_mode="gemini",
+    )
+    _force_status(repo, episode["id"], "selected")
+
+    scheduler = Scheduler(repo, config)
+    planned = scheduler.plan(repo.get_episode(episode["id"]))
+
+    assert planned, "tập Mode C phải có job để chạy"
+    assert planned[0]["kind"] == "rewrite"
+    assert planned[0]["resource"] == "gemini.api"
+
+
+def test_mode_c_episode_never_plans_a_google_flow_job(repo, config):
+    """Tập Mode C không được xếp job nào chạm `flow.*` (Mode C không dùng Google Flow)."""
+    project = repo.create_project("Project Mode C 2", "", "Slow-burn horror.")
+    episode = repo.create_episode(
+        project["id"],
+        "Ep Mode C 2",
+        "https://example.test/mode-c-2",
+        "Something moved.",
+        production_mode="gemini",
+    )
+
+    scheduler = Scheduler(repo, config)
+    for status in ("selected", "script_approved", "storyboarded", "assets_approved", "assets_ready", "audio_ready"):
+        _force_status(repo, episode["id"], status)
+        scheduler.plan(repo.get_episode(episode["id"]))
+
+    resources = {job["resource"] for job in repo.list_jobs(episode["id"])}
+    assert resources, "phải có job để kiểm tra"
+    assert not any(name.startswith("flow.") for name in resources), f"Mode C không được chạm Flow: {resources}"
+
+
+def test_mode_c_video_job_is_planned_on_code_render(repo, config):
+    """Tập Mode C ở `audio_ready` ⇒ job video render bằng HyperFrames (D-129)."""
+    project = repo.create_project("Project Mode C 3", "", "Slow-burn horror.")
+    episode = repo.create_episode(
+        project["id"],
+        "Ep Mode C 3",
+        "https://example.test/mode-c-3",
+        "Something moved.",
+        production_mode="gemini",
+    )
+    _force_status(repo, episode["id"], "audio_ready")
+
+    scheduler = Scheduler(repo, config)
+    scheduler.plan(repo.get_episode(episode["id"]))
+
+    video_jobs = [job for job in repo.list_jobs(episode["id"]) if job["kind"] == "video"]
+    assert video_jobs, "phải có job video"
+    assert video_jobs[0]["resource"] == "code.render"

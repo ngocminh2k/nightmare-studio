@@ -12,17 +12,64 @@ from app.mode_b_contract import assert_valid_template
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_narrator_victor_kane_yaml_codifies_first_person_six_stage_flow() -> None:
+def test_narrator_victor_kane_yaml_codifies_first_person_five_part_flow() -> None:
+    """Cấu trúc 5 phần + persona theo HƯỚNG DẪN GỐC của kênh (D-145).
+
+    Trước D-145 file này mô tả Victor là **thám tử lý trí** với 6 giai đoạn
+    (contrarian thesis → coda). Nhân vật thật là **The Narcissistic Manipulator**
+    với cấu trúc Hook → Bridge → Twist → Escalation → Ironic Lesson.
+    """
     cfg_path = REPO_ROOT / "config" / "prompt" / "narrator_victor_kane.yaml"
     data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     assert data["protagonist"]["name"] == "Victor Kane"
     assert data["protagonist"]["pov"] == "first_person_strict"
     assert "third_person_reddit_recap" in data["protagonist"]["forbidden_modes"]
-    assert len(data["narrative_flow"]) == 6
+    # Cấu trúc 5 phần của guide gốc.
+    stages = [row["stage"] for row in data["narrative_flow"]]
+    assert stages == [
+        "1_hook",
+        "2_bridge",
+        "3_twist",
+        "4_escalation",
+        "5_ironic_lesson",
+    ]
+    # Nhân vật thật: kẻ thao túng, không phải thám tử lý trí.
+    assert data["protagonist"]["archetype"] == "The Narcissistic Manipulator"
+    assert data["performance_of_superiority"]["statement"]
+    assert set(data["creative_toolkit"]) == {
+        "forensic_dwell",
+        "explicit_internal_analysis",
+        "narrated_tactical_awareness",
+        "deconstructed_dialogue",
+        "explicit_emotional_anchors",
+    }
+    assert data["ai_proofing"]["rule"]
+    # PO đổi độ dài: 8.000–10.000 ký tự → 2.500–3.500 TỪ (D-147).
+    assert data["technical"]["length_words_min"] == 2500
+    assert data["technical"]["length_words_max"] == 3500
+    # Con số ký tự của guide gốc vẫn giữ để đối chiếu.
+    assert data["technical"]["source_guide_length_characters_min"] == 8000
     policy = data["mode_b_visual_v2_policy"]
     assert policy["max_consecutive_same_background"] <= 2
     assert policy["min_unique_backgrounds_short_episode"] >= 12
     assert policy["forbid_off_universe_background_reuse"] is True
+
+
+def test_original_authoring_guide_is_the_source_of_truth() -> None:
+    """Guide gốc phải có trong repo — thiếu thì pipeline viết sai nhân vật (D-145)."""
+    guide_path = REPO_ROOT / "config" / "prompt" / "victor_kane_authoring_guide.md"
+    assert guide_path.is_file(), "Thiếu hướng dẫn viết gốc của kênh (D-145)."
+    text = guide_path.read_text(encoding="utf-8")
+    for marker in (
+        "Performance of Superiority",
+        "Forensic Dwell",
+        "Deconstructed Dialogue",
+        "AI-Proofing",
+        "Ironic Lesson",
+        "Narcissistic Manipulator",
+        "8,000 to 10,000",
+    ):
+        assert marker in text, f"Guide gốc thiếu: {marker}"
 
 
 def test_all_v2_action_templates_pass_contract_and_motion_capability() -> None:

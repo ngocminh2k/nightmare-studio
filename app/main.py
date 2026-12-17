@@ -13,7 +13,7 @@ from typing import Any, Iterator
 
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .agent_roles import ROLE_ORDER
 from .audio import AudioSettings, configured_audio_provider
@@ -21,13 +21,44 @@ from .domain import EpisodeStatus, transitions
 from .discovery import RedditSourceProvider
 from .jobs import JobRunner, apply_director_pacing
 from .media import CanvasCDPSettings, configured_media_provider, public_media_status
+from .platform.config_loader import mask_secrets
 from .production import EpisodeProductionService
 from .providers import ProviderSettings, configured_llm_provider, public_provider_status
-from .repository import StudioRepository, utc_now
+from .repository import PRODUCTION_MODES, StudioRepository, utc_now
 
 
 _VIDEO_CONTAINERS = (b"\x1aE\xdf\xa3", b"ftyp", b"qt  ")  # EBML (WebM/MKV), MP4, QuickTime
 _EPISODE_WRITE_LOCKS: dict[str, threading.Lock] = {}
+
+#: Key do chính row `project_strategy` sinh ra — không phải setting của operator.
+_STRATEGY_ROW_KEYS = frozenset({"id", "project_id", "rationale", "evidence", "updated_at", "created_at"})
+
+#: Setting mà bảng `project_strategy` lưu. Dùng để biết payload setting nằm ở
+#: cột `strategy_json` (dạng lồng) hay đã bị ghi thẳng vào cùng cột (dạng phẳng).
+_STRATEGY_SETTING_KEYS = frozenset(
+    {
+        "default_production_mode",
+        "mode_b_gpu",
+        "mode_a_video_model",
+        "mode_a_image_model",
+        "mode_a_video_duration",
+        "bgm_volume",
+    }
+)
+
+#: Mode sản xuất hợp lệ (D-142): `gemini` là Mode C, tên khớp model.
+_PRODUCTION_MODE_LABELS = {
+    "flow": "Mode A (Google Flow)",
+    "code": "Mode B (HyperFrames)",
+    "gemini": "Mode C (Gemini API)",
+}
+
+#: Khoá nằm trong URL/tham số của thông báo lỗi — `mask_secrets` không bắt được
+#: vì nó chỉ soi **key** của object, không soi text.
+_URL_CREDENTIAL_PATTERN = re.compile(
+    r"([?&](?:key|api[_-]?key|apikey|access[_-]?token|token)=)[^&\s\"']+",
+    re.IGNORECASE,
+)
 
 #: How often the SSE stream re-reads `job_events` and the `jobs` table. Two seconds is
 #: well under the 5s polling the UI spec (§4) accepts, and cheap: the tables are tiny.
@@ -254,7 +285,7 @@ def _probe_video_file(path: Path) -> None:
     if not ffprobe:
         return
     result = subprocess.run(
-        [ffprobe, "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],
         capture_output=True,
         text=True,
         timeout=30,
@@ -262,6 +293,63 @@ def _probe_video_file(path: Path) -> None:
     )
     if result.returncode != 0 or "video" not in result.stdout:
         raise HTTPException(status_code=422, detail="Uploaded file is not a playable MP4/MOV/WebM video")
+
+
+def _masked_trace_payload(raw: Any) -> str:
+    """Mask bí mật trong 1 cột payload của `llm_call_traces` rồi trả về chuỗi JSON.
+
+    Cột payload lưu **chuỗi JSON** trong SQLite. PO đọc qua API nên phải thấy
+    JSON hợp lệ (web parse bằng `JSON.parse`), đồng thời không được thấy khoá
+    API. Chuỗi rỗng/hỏng trả về chuỗi rỗng — UI đã xử lý được.
+    """
+    text = raw if isinstance(raw, str) else ("" if raw is None else json.dumps(raw, ensure_ascii=False, default=str))
+    if not text.strip():
+        return ""
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        # Không parse được ⇒ không có cấu trúc để mask, nên không trả nguyên văn.
+        return ""
+    if isinstance(parsed, (dict, list)):
+        return json.dumps(mask_secrets(parsed), ensure_ascii=False, default=str)
+    return text
+
+
+def _masked_trace_error(error: Any) -> str:
+    """Bỏ khoá nằm trong URL của thông báo lỗi trước khi trả ra ngoài.
+
+    Provider hay đính cả endpoint vào message (`?key=...`, `x-goog-api-key=...`).
+    `mask_secrets` chỉ mask theo **key** của object nên không bắt được dạng này.
+    """
+    text = str(error or "")
+    if not text:
+        return ""
+    return _URL_CREDENTIAL_PATTERN.sub(r"\1***", text)
+
+
+def _strategy_settings(strategy: Any) -> dict[str, Any]:
+    """Lấy payload setting của 1 project từ row `project_strategy`.
+
+    `update_strategy` ghi payload vào cột `strategy_json`, còn `get_strategy` trả
+    về 1 row có key `strategy` chứa payload đó. Vài đường ghi cũ lưu thẳng key
+    phẳng vào cùng cột ⇒ đọc cả 2 nguồn, ưu tiên bản lồng cho key biết.
+    """
+    if not isinstance(strategy, dict):
+        return {}
+    nested = strategy.get("strategy")
+    nested = nested if isinstance(nested, dict) else {}
+    merged: dict[str, Any] = {}
+    for key, value in strategy.items():
+        if key in _STRATEGY_ROW_KEYS or key == "strategy":
+            continue
+        merged[key] = value
+    for key, value in nested.items():
+        merged[key] = value
+    # Bản phẳng có thể là bản cũ đã lỗi thời — chỉ dùng khi bản lồng thiếu key.
+    for key in _STRATEGY_SETTING_KEYS:
+        if key not in nested and key in strategy:
+            merged[key] = strategy[key]
+    return merged
 
 
 async def _store_scene_video(video: UploadFile, destination: Path, scene_number: int) -> None:
@@ -306,6 +394,22 @@ class EpisodeInput(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     source_url: str = Field(default="", max_length=2000)
     source_text: str = Field(default="", max_length=100000)
+    production_mode: str = Field(default="flow")
+
+    @field_validator("production_mode")
+    @classmethod
+    def _known_production_mode(cls, value: str) -> str:
+        """Chặn mode lạ ngay tại HTTP, không đợi tới repository (D-142).
+
+        Thông điệp phải nêu đủ 3 mode để PO biết chọn cái nào.
+        """
+        mode = str(value or "flow").strip().lower()
+        if mode not in PRODUCTION_MODES:
+            raise ValueError(
+                f"production_mode must be one of {', '.join(PRODUCTION_MODES)} "
+                "(flow = Mode A Google Flow, code = Mode B HyperFrames, gemini = Mode C Gemini API)"
+            )
+        return mode
 
 
 class ReviewInput(BaseModel):
@@ -689,6 +793,29 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
     def jobs(episode_id: str) -> list[dict[str, Any]]:
         episode_or_404(episode_id)
         return repository.list_jobs(episode_id)
+
+    @app.get("/api/episodes/{episode_id}/llm-calls")
+    def llm_calls(
+        episode_id: str,
+        limit: int = Query(default=200, ge=1, le=1000),
+    ) -> list[dict[str, Any]]:
+        """Các lời gọi LLM của tập (Mode C) — PO xem được gửi gì / nhận về gì (D-134).
+
+        Bí mật phải mask **trước khi** ra khỏi server: payload lưu trong DB là
+        raw, nhưng endpoint này là bề mặt đọc dành cho con người.
+        """
+        episode_or_404(episode_id)
+        rows = repository.list_llm_calls(episode_id)[:limit]
+        return [
+            {
+                **row,
+                "request_json": _masked_trace_payload(row.get("request_json")),
+                "response_json": _masked_trace_payload(row.get("response_json")),
+                "parsed_json": _masked_trace_payload(row.get("parsed_json")),
+                "error": _masked_trace_error(row.get("error")),
+            }
+            for row in rows
+        ]
 
     @app.post("/api/episodes/{episode_id}/jobs/{kind}", status_code=201)
     def queue_job(episode_id: str, kind: str) -> dict[str, Any]:
@@ -1384,7 +1511,7 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         cm_policy = load_channel_manager_policy()
         cadence = cm_policy.get("daily_publish_schedule") or {}
         thresh = cm_policy.get("diagnostic_thresholds") or {}
-        strat_dict = strategy if isinstance(strategy, dict) else {}
+        strat_dict = _strategy_settings(strategy)
 
         audio_status: dict[str, Any] = {
             "mode": audio_settings.audio_mode,
@@ -1489,13 +1616,17 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             encoding="utf-8",
         )
 
-        # 2. Update project_strategy in studio.db (Mode A/B selection, GPU, BGM volume)
+        # 2. Update project_strategy in studio.db (Mode A/B/C selection, GPU, BGM volume)
         current_strat = repository.get_strategy(project_id)
-        merged = dict(current_strat) if isinstance(current_strat, dict) else {}
+        merged = _strategy_settings(current_strat)
         if "default_production_mode" in payload:
             mode_val = str(payload["default_production_mode"]).strip().lower()
-            if mode_val not in {"flow", "code"}:
-                raise HTTPException(status_code=422, detail="default_production_mode must be 'flow' (Mode A) or 'code' (Mode B)")
+            if mode_val not in _PRODUCTION_MODE_LABELS:
+                allowed = ", ".join(f"'{mode}' ({label})" for mode, label in _PRODUCTION_MODE_LABELS.items())
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"default_production_mode must be one of {allowed}",
+                )
             merged["default_production_mode"] = mode_val
         if "mode_b_gpu" in payload:
             merged["mode_b_gpu"] = bool(payload["mode_b_gpu"])
