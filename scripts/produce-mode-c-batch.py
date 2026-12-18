@@ -82,7 +82,7 @@ def _resolve_tts_urls(args: argparse.Namespace) -> str:
 def _find_or_create_episode(
     repo: StudioRepository, *, project_id: str, title: str, url: str, text: str
 ) -> dict:
-    for ep in repo.list_episodes(limit=200):
+    for ep in repo.list_episodes():
         if str(ep.get("source_url") or "").strip() == url.strip():
             return repo.get_episode(ep["id"])
     ep = repo.create_episode(project_id, title, url, text, production_mode="gemini")
@@ -329,7 +329,7 @@ def main() -> int:
     else:
         existing = {
             str(ep.get("source_url") or "").strip()
-            for ep in repo.list_episodes(limit=500)
+            for ep in repo.list_episodes()
             if ep.get("source_url")
         }
         discovered = discover_firecrawl_batch(existing, count=args.count)
