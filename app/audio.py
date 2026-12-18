@@ -26,7 +26,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
+import uuid
 
 from app.platform.config_loader import ConfigError
 from app.platform.tts import TtsRequest, TtsService, VoiceRegistry
@@ -131,11 +133,10 @@ class VoiceStudioAudioProvider:
         if _re.fullmatch(r"[0-9a-f]{8}", voice):
             return voice
         try:
-            from urllib.request import urlopen as _open
-            import json as _json
-
-            with _open(f"{self.settings.voice_studio_url}/profiles", timeout=5) as r:
-                profiles = _json.loads(r.read())
+            base_url, auth_headers = parse_voicestudio_endpoint(self.settings.voice_studio_url)
+            req = Request(f"{base_url}/profiles", headers=auth_headers, method="GET")
+            with urlopen(req, timeout=5) as r:
+                profiles = json.loads(r.read())
             for p in profiles:
                 self._voice_id_cache[p["name"]] = p["id"]
         except Exception:
@@ -168,7 +169,8 @@ class VoiceStudioAudioProvider:
         if clean_instruct:
             payload["instruct"] = clean_instruct
 
-        endpoint = f"{self.settings.voice_studio_url}/v1/audio/speech"
+        base_url, auth_headers = parse_voicestudio_endpoint(self.settings.voice_studio_url)
+        endpoint = f"{base_url}/v1/audio/speech"
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         request = Request(
             endpoint,
@@ -176,6 +178,7 @@ class VoiceStudioAudioProvider:
             headers={
                 "Content-Type": "application/json",
                 "User-Agent": "NightmareStudio/1.0",
+                **auth_headers,
             },
             method="POST",
         )
@@ -562,6 +565,23 @@ def decorate_text_for_cosyvoice(
     return clean
 
 
+def parse_voicestudio_endpoint(raw_url: str) -> tuple[str, dict[str, str]]:
+    """Split a VoiceStudio URL (optionally containing ``?pin=XXXXXX``) into ``(base_url, headers)``.
+
+    Example: ``http://192.168.1.74:3901/?pin=914051`` ->
+    ``("http://192.168.1.74:3901", {"X-OmniVoice-Pin": "914051"})``.
+    """
+    cleaned = str(raw_url or "").strip()
+    if not cleaned:
+        return "http://127.0.0.1:3900", {}
+    parts = urlsplit(cleaned)
+    qs = parse_qs(parts.query)
+    pin = (qs.get("pin") or [""])[0].strip()
+    base = f"{parts.scheme}://{parts.netloc}{parts.path}".rstrip("/")
+    headers = {"X-OmniVoice-Pin": pin} if pin else {}
+    return base, headers
+
+
 def ensure_voicestudio_engine(
     base_url: str = "http://127.0.0.1:3900",
     backend_id: str = "cosyvoice",
@@ -569,13 +589,79 @@ def ensure_voicestudio_engine(
     timeout_s: float = 60.0,
 ) -> dict:
     """Select active TTS backend on VoiceStudio (``omnivoice`` / ``cosyvoice``)."""
-    endpoint = f"{base_url.rstrip('/')}/engines/select"
+    clean_base, auth_headers = parse_voicestudio_endpoint(base_url)
+    endpoint = f"{clean_base}/engines/select"
     req = Request(
         endpoint,
         data=json.dumps({"family": "tts", "backend_id": backend_id}).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "NightmareStudio/1.0"},
+        headers={"Content-Type": "application/json", "User-Agent": "NightmareStudio/1.0", **auth_headers},
         method="POST",
     )
     with urlopen(req, timeout=timeout_s) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def sync_voicestudio_voice_profile(
+    source_url: str,
+    target_url: str,
+    voice_name: str = "mrkane",
+    *,
+    timeout_s: float = 30.0,
+) -> dict:
+    """Ensure ``voice_name`` exists on ``target_url`` by cloning ``ref_audio`` + metadata from ``source_url``."""
+    src_base, src_hdrs = parse_voicestudio_endpoint(source_url)
+    dst_base, dst_hdrs = parse_voicestudio_endpoint(target_url)
+
+    with urlopen(Request(f"{dst_base}/profiles", headers=dst_hdrs, method="GET"), timeout=timeout_s) as r:
+        dst_profiles = json.loads(r.read().decode("utf-8"))
+    for p in dst_profiles:
+        if str(p.get("name") or "").strip().lower() == voice_name.strip().lower():
+            return p
+
+    with urlopen(Request(f"{src_base}/profiles", headers=src_hdrs, method="GET"), timeout=timeout_s) as r:
+        src_profiles = json.loads(r.read().decode("utf-8"))
+    src_prof = next(
+        (p for p in src_profiles if str(p.get("name") or "").strip().lower() == voice_name.strip().lower()),
+        None,
+    )
+    if src_prof is None:
+        raise RuntimeError(f"Voice profile {voice_name!r} not found on source VoiceStudio {src_base}")
+
+    with urlopen(
+        Request(f"{src_base}/profiles/{src_prof['id']}/audio", headers=src_hdrs, method="GET"),
+        timeout=timeout_s,
+    ) as r:
+        wav_bytes = r.read()
+
+    boundary = uuid.uuid4().hex
+    parts: list[bytes] = []
+    for key, val in (
+        ("name", str(src_prof.get("name") or voice_name)),
+        ("ref_text", str(src_prof.get("ref_text") or "")),
+        ("instruct", str(src_prof.get("instruct") or "")),
+        ("language", str(src_prof.get("language") or "Auto")),
+        ("seed", str(src_prof.get("seed") or 770661142)),
+        ("kind", "clone"),
+    ):
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{val}\r\n'.encode("utf-8")
+        )
+    parts.append(
+        (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="ref_audio"; '
+            f'filename="{voice_name}.wav"\r\nContent-Type: audio/wav\r\n\r\n'
+        ).encode("utf-8")
+        + wav_bytes
+        + b"\r\n"
+    )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+
+    req = Request(
+        f"{dst_base}/profiles",
+        data=b"".join(parts),
+        headers={**dst_hdrs, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    with urlopen(req, timeout=timeout_s) as r:
+        return json.loads(r.read().decode("utf-8"))
 

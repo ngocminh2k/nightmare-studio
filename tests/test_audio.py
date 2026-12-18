@@ -196,3 +196,37 @@ def test_tts_yaml_loads_mrkane_cosyvoice_alongside_mrkane():
     cosy_adapter = registry.adapter_spec(cosy.adapter_id)
     assert "num_step" not in (cosy_adapter.get("extra_body") or {})
 
+
+def test_parse_voicestudio_endpoint_extracts_pin_and_forwards_header(tmp_path):
+    from app.audio import parse_voicestudio_endpoint
+
+    base, headers = parse_voicestudio_endpoint("http://192.168.1.74:3901/?pin=123456")
+    assert base == "http://192.168.1.74:3901"
+    assert headers == {"X-OmniVoice-Pin": "123456"}
+
+    base2, headers2 = parse_voicestudio_endpoint("http://127.0.0.1:3900/")
+    assert base2 == "http://127.0.0.1:3900"
+    assert headers2 == {}
+
+    provider = VoiceStudioAudioProvider(
+        AudioSettings(
+            audio_mode="voice_studio",
+            voice_studio_url="http://192.168.1.74:3901/?pin=123456",
+            default_model="cosyvoice",
+        )
+    )
+    mock_response = MagicMock()
+    mock_response.read.return_value = b"ID3-lan-bytes"
+    mock_response.__enter__.return_value = mock_response
+    out = tmp_path / "lan.mp3"
+
+    with (
+        patch("app.audio.urlopen", return_value=mock_response) as mock_urlopen,
+        patch.object(VoiceStudioAudioProvider, "_resolve_voice_id", return_value="ae54746f"),
+    ):
+        provider.generate_speech("Hello over LAN.", out, voice="mrkane")
+        req = mock_urlopen.call_args[0][0]
+        assert req.full_url == "http://192.168.1.74:3901/v1/audio/speech"
+        assert req.get_header("X-omnivoice-pin") == "123456"
+
+
