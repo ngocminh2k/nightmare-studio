@@ -169,7 +169,6 @@ def _produce_single_episode(
     ep = repo.get_episode(ep_id)
     if ep["status"] == EpisodeStatus.AWAITING_SCRIPT_REVIEW.value:
         repo.add_review(ep_id, "script", "approved", "Batch auto-approve")
-        repo.transition_episode(ep_id, EpisodeStatus.SCRIPT_APPROVED, note="Batch approved")
 
     ep = repo.get_episode(ep_id)
     if not (ep.get("storyboard") and repo.get_acting_direction(ep_id)):
@@ -201,7 +200,6 @@ def _produce_single_episode(
         ep = repo.get_episode(ep_id)
     if ep["status"] == EpisodeStatus.AWAITING_ASSET_REVIEW.value:
         repo.add_review(ep_id, "assets", "approved", "Batch auto-approve Gemini 2K")
-        repo.transition_episode(ep_id, EpisodeStatus.ASSETS_APPROVED, note="Batch approved Gemini 2K")
         ep = repo.get_episode(ep_id)
     if ep["status"] == EpisodeStatus.ASSETS_APPROVED.value:
         job = runner.enqueue(ep_id, "assets")
