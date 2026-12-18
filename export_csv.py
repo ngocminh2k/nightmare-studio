@@ -12,11 +12,11 @@ def write_image_prompt_csv(path: Path, scenes: list[dict[str, Any]]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
-        writer.writerow(["scene_number", "narration", "shot", "image_prompt", "negative_prompt", "asset_status"])
+        writer.writerow(["scene_number", "narration", "shot", "image_prompt", "asset_status"])
         for scene in scenes:
             writer.writerow([
                 scene.get("number"), scene.get("narration"), scene.get("shot"), scene.get("prompt"),
-                scene.get("negative_prompt", ""), scene.get("asset_status", "awaiting_upload"),
+                scene.get("asset_status", "awaiting_upload"),
             ])
     return path
 

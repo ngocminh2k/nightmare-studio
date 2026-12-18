@@ -54,6 +54,15 @@ steps:
       Viết mô tả hình ảnh cho TỪNG scene đã có sẵn. Không thay đổi lời kể, không
       thêm bớt scene, không thêm nhân vật không có trong lời. Mô tả phải cụ thể:
       ánh sáng, vật liệt, góc máy, biểu cảm, hành động thể xác.
+      Bắt buộc điền "subject" (tên nhân vật có mặt trong khung — chuỗi rỗng nếu
+      không có ai) và "environment" (nơi chốn) — bước dựng ảnh cần hai cái này để
+      gán nền và nhân vật, thiếu thì scene ra nền trống.
+      QUAN TRỌNG — "environment" là **TÊN NƠI CHỐN NGẮN BẰNG TIẾNG ANH** (1-3 từ,
+      chữ thường: "tunnel", "road", "inside car", "forest", "bridge", "living room"),
+      KHÔNG trộn tiếng Việt/Anh giữa các lô và KHÔNG phải mô tả dài. Nơi chốn giống
+      nhau phải dùng **đúng một cụm tiếng Anh giống hệt nhau** — đó là cách studio gom
+      các scene về chung một ảnh nền. Viết mô tả chi tiết ở "visual_description" (nơi
+      mô tả hình thật), để "environment" ngắn gọn và nhất quán.
     template: |-
       Tiêu đề: {title}
 
@@ -61,15 +70,18 @@ steps:
       {scenes}
 
       Trả về JSON: {{"scenes": [{{"number": <số scene>, "visual_description": "...",
-      "shot_type": "...", "target_duration_seconds": <số>}}]}} — đúng một mục cho mỗi
-      scene, theo đúng số thứ tự trên.
+      "shot_type": "...", "subject": "<tên nhân vật có mặt, rỗng nếu không ai>",
+      "environment": "<SHORT ENGLISH PLACE NAME, 1-3 words>", "target_duration_seconds": <số>}}]}}
+      — đúng một mục cho mỗi scene, theo đúng số thứ tự trên.
 
   direct_acting:
     system: >-
-      Chỉ đạo diễn xuất theo config/prompt/acting_direction.yaml: nhân vật người
-      mặc định không rig hoặc cử động nhẹ; thực thể kinh dị thì rig khớp bất
-      thường được khuyến khích. subject_type và rig_mode PHẢI lấy đúng trong danh
-      sách được nêu — không tự bịa giá trị khác.
+      Chỉ đạo diễn xuất + camera/không khí theo config/prompt/acting_direction.yaml:
+      nhân vật người mặc định không rig hoặc cử động nhẹ; thực thể kinh dị thì rig
+      khớp bất thường được khuyến khích. Nền/camera mặc định đứng yên (static) để
+      không lặp zoom giật cục — chỉ dùng slow_drift / slow_push / handheld_shake / jolt
+      khi chuyển bối cảnh hoặc cao trào thực sự cần. Các trường enum PHẢI lấy đúng
+      trong danh sách được nêu — không tự bịa giá trị khác.
     template: |-
       Tiêu đề: {title}
 
@@ -79,8 +91,11 @@ steps:
       subject_type hợp lệ (chỉ dùng các giá trị này): {subject_types}
       rig_mode hợp lệ (chỉ dùng các giá trị này): {rig_modes}
       active_joints hợp lệ (chỉ dùng các giá trị này): {joints}
+      camera_motion hợp lệ (mặc định static): {camera_motions}
+      tension_level hợp lệ: {tension_levels}
 
-      Hãy chỉ đạo diễn xuất cho từng scene.
+      Hãy chỉ đạo diễn xuất, camera_motion, tension_level và voice_direction
+      (1 câu tiếng Anh ngắn gọn chỉ đạo cảm xúc đọc cho CosyVoice 3, vd "Speak in a hushed, chilling horror whisper...") cho từng scene.
 
   make_art_set:
     system: >-
@@ -102,15 +117,17 @@ steps:
 
   make_scene_specs:
     system: >-
-      Sinh scene spec cho template 2.5D: background + character + (prop tuỳ chọn),
-      mỗi layer có start/duration phù hợp, z-index tăng dần theo chiều sâu.
+      Sinh scene spec cho template 2.5D. Nền và nhân vật đã được CODE gán sẵn
+      — chỉ cần chọn **đúng tên khoá** trong danh sách "Asset có sẵn" cho các
+      layer phụ (ví dụ biến thể nhân vật). KHÔNG viết mô tả văn xuôi vào chỗ
+      tên asset — chỉ dán đúng tên khoá.
     template: |-
       Scene {scene_number}
       Lời: {narration}
       Mô tả hình: {visual_description}
       Shot: {shot}
 
-      Asset có sẵn:
+      Asset có sẵn (chỉ dùng đúng tên khoá ở đây):
       {available_assets}
 
       Template khả dụng: {templates}

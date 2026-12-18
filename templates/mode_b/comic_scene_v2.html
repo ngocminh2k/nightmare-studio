@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>{{composition_id}} — Nightmare Studio Mode B (2.5D Comic Scene v2)</title>
+  <title>{{composition_id}} — Nightmare Studio Mode B (2.5D Comic Scene v2 — Acting-Directed)</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -21,13 +21,31 @@
       background: #060609;
     }
 
+    /* Camera motion is 100% driven by Acting Direction (`data-camera-motion`).
+       Default = static (steady background, ZERO repetitive zoom-reset jank). */
     #camera {
       position: absolute;
       inset: 0;
       width: 100%;
       height: 100%;
       transform-origin: 50% 45%;
-      animation: cameraPushIn {{duration_seconds}}s ease-in-out forwards;
+      animation: camStatic {{duration_seconds}}s linear forwards;
+    }
+
+    #root[data-camera-motion="slow_drift"] #camera {
+      animation: camSlowDrift {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    #root[data-camera-motion="slow_push"] #camera {
+      animation: camSlowPush {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    #root[data-camera-motion="handheld_shake"] #camera {
+      animation: camHandheldShake {{duration_seconds}}s linear forwards;
+    }
+
+    #root[data-camera-motion="jolt"] #camera {
+      animation: camHorrorJolt {{duration_seconds}}s ease-out forwards;
     }
 
     .clip {
@@ -38,10 +56,11 @@
       overflow: hidden;
     }
 
-    /* Paint order strictly controlled by ascending CSS z-index (D-94). */
+    /* Paint order strictly controlled by ascending CSS z-index (D-94).
+       Background stays at scale(1.0) — never double-zoomed inside #camera. */
     .layer-background {
       z-index: 0;
-      animation: bgParallax {{duration_seconds}}s linear forwards;
+      animation: bgHold {{duration_seconds}}s linear forwards;
     }
 
     .layer-background img {
@@ -52,26 +71,90 @@
       filter: contrast(1.06) brightness(0.92);
     }
 
+    #root[data-tension="uneasy"] .layer-background img {
+      filter: contrast(1.10) brightness(0.86) saturate(0.90);
+    }
+
+    #root[data-tension="dread"] .layer-background img {
+      filter: contrast(1.18) brightness(0.76) saturate(0.82);
+    }
+
+    #root[data-tension="climax"] .layer-background img {
+      filter: contrast(1.24) brightness(0.72) saturate(0.78);
+    }
+
+    .layer-character-secondary {
+      z-index: 9;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 0;
+      transform-origin: 50% 100%;
+      animation: charSubtleBreath {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    .layer-character-secondary img {
+      display: block;
+      height: 100%;
+      width: auto;
+      max-width: none;
+      flex-shrink: 0;
+      object-fit: contain;
+      object-position: bottom center;
+      filter: drop-shadow(0 16px 30px rgba(0, 0, 0, 0.85)) brightness(0.92) contrast(1.03);
+      opacity: 0.94;
+    }
+
     .layer-character {
       z-index: 10;
       display: flex;
       align-items: flex-end;
-      justify-content: {{char_align}};
-      padding: 0 110px 0 110px;
-      animation: charPresence {{duration_seconds}}s ease-in-out forwards;
+      justify-content: center;
+      padding: 0;
+      transform-origin: 50% 100%;
+      animation: charSubtleBreath {{duration_seconds}}s ease-in-out forwards;
     }
 
     .layer-character img {
       display: block;
       height: {{char_height}};
       width: auto;
-      max-width: 85%;
+      max-width: none;
+      flex-shrink: 0;
       object-fit: contain;
       object-position: bottom center;
       filter: drop-shadow(0 18px 34px rgba(0, 0, 0, 0.85)) contrast(1.04);
       opacity: {{char_opacity}};
     }
 
+    /* Acting rig mode overrides — obey Step 4 `rig_mode` & `entity_layer`. */
+    #root[data-rig-mode="none"] .layer-character,
+    #root[data-rig-mode="none"] .layer-character-secondary {
+      animation: charStill {{duration_seconds}}s linear forwards;
+    }
+
+    #root[data-rig-mode="purposeful_prop_action"] .layer-character {
+      animation: charPropAction {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    #root[data-rig-mode="uncanny_horror_rig"][data-entity-layer="primary"] .layer-character {
+      animation: entityUncannyWarp {{duration_seconds}}s linear forwards;
+    }
+
+    #root[data-rig-mode="uncanny_horror_rig"][data-entity-layer="primary"] .layer-character img {
+      filter: drop-shadow(0 20px 42px rgba(0, 0, 0, 0.96)) contrast(1.16) brightness(0.84);
+    }
+
+    #root[data-rig-mode="uncanny_horror_rig"][data-entity-layer="secondary"] .layer-character-secondary {
+      animation: entityUncannyWarp {{duration_seconds}}s linear forwards;
+    }
+
+    #root[data-rig-mode="uncanny_horror_rig"][data-entity-layer="secondary"] .layer-character-secondary img {
+      filter: drop-shadow(0 20px 44px rgba(0, 0, 0, 0.98)) contrast(1.20) brightness(0.74) saturate(0.75);
+      opacity: 0.90;
+    }
+
+    /* Foreground atmosphere + optional sweeping flashlight cone + lurking shadow */
     .layer-foreground {
       z-index: 20;
       pointer-events: none;
@@ -85,17 +168,54 @@
       bottom: -8%;
       height: 44%;
       background:
-        radial-gradient(ellipse at 25% 90%, rgba(145, 168, 196, 0.20) 0%, transparent 58%),
-        radial-gradient(ellipse at 72% 95%, rgba(120, 145, 175, 0.24) 0%, transparent 62%),
-        linear-gradient(to top, rgba(8, 10, 16, 0.72) 0%, rgba(14, 18, 28, 0.22) 55%, transparent 100%);
+        radial-gradient(ellipse at 25% 90%, rgba(145, 168, 196, 0.18) 0%, transparent 58%),
+        radial-gradient(ellipse at 72% 95%, rgba(120, 145, 175, 0.20) 0%, transparent 62%),
+        linear-gradient(to top, rgba(8, 10, 16, 0.68) 0%, rgba(14, 18, 28, 0.18) 55%, transparent 100%);
     }
 
     .fg-shaft {
       position: absolute;
       inset: -10%;
       background:
-        linear-gradient(118deg, transparent 26%, rgba(190, 212, 240, 0.07) 42%, transparent 56%),
-        linear-gradient(122deg, transparent 58%, rgba(235, 185, 115, 0.06) 68%, transparent 78%);
+        linear-gradient(118deg, transparent 26%, rgba(190, 212, 240, 0.06) 42%, transparent 56%),
+        linear-gradient(122deg, transparent 58%, rgba(235, 185, 115, 0.05) 68%, transparent 78%);
+    }
+
+    /* Activated when Acting Direction specifies `prop_beam` / flashlight sweep */
+    .fg-flashlight-curtain {
+      display: none;
+      position: absolute;
+      width: 3840px;
+      height: 2160px;
+      left: -960px;
+      top: -540px;
+      background: radial-gradient(
+        circle 420px at 50% 50%,
+        rgba(235, 246, 255, 0.16) 0%,
+        rgba(195, 220, 255, 0.05) 38%,
+        rgba(3, 4, 8, 0.68) 64%,
+        rgba(2, 2, 5, 0.94) 84%,
+        rgba(1, 1, 3, 0.98) 100%
+      );
+      animation: torchBeamSweep {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    #root[data-fx-mode="flashlight_sweep"] .fg-flashlight-curtain {
+      display: block;
+    }
+
+    /* Subtle lurking edge shadow when an unseen horror entity is directed without a sprite */
+    .fg-unseen-shadow {
+      display: none;
+      position: absolute;
+      inset: -6%;
+      background:
+        radial-gradient(ellipse 26% 78% at 88% 58%, rgba(2, 3, 6, 0.92) 0%, rgba(4, 6, 10, 0.55) 45%, transparent 72%);
+      animation: unseenShadowCreep {{duration_seconds}}s linear forwards;
+    }
+
+    #root[data-rig-mode="uncanny_horror_rig"][data-entity-layer="none"] .fg-unseen-shadow {
+      display: block;
     }
 
     .layer-fx {
@@ -104,15 +224,36 @@
       animation: fxFlicker {{duration_seconds}}s ease-in-out forwards;
     }
 
+    #root[data-fx-mode="dread_pulse"] .layer-fx,
+    #root[data-tension="dread"] .layer-fx {
+      animation: fxDreadPulse {{duration_seconds}}s ease-in-out forwards;
+    }
+
+    #root[data-fx-mode="climax_strobe"] .layer-fx,
+    #root[data-tension="climax"] .layer-fx {
+      animation: fxClimaxPulse {{duration_seconds}}s linear forwards;
+    }
+
     .fx-vignette {
       position: absolute;
       inset: 0;
       background:
         radial-gradient(
           ellipse at 50% 46%,
-          rgba(0, 0, 0, 0) 42%,
-          rgba(4, 5, 8, 0.56) 78%,
-          rgba(2, 2, 4, 0.94) 100%
+          rgba(0, 0, 0, 0) 44%,
+          rgba(4, 5, 8, 0.52) 78%,
+          rgba(2, 2, 4, 0.92) 100%
+        );
+    }
+
+    #root[data-tension="dread"] .fx-vignette,
+    #root[data-tension="climax"] .fx-vignette {
+      background:
+        radial-gradient(
+          ellipse at 50% 46%,
+          rgba(0, 0, 0, 0) 28%,
+          rgba(3, 4, 7, 0.72) 70%,
+          rgba(1, 1, 3, 0.98) 100%
         );
     }
 
@@ -125,34 +266,128 @@
         0 0 0 24px rgba(4, 4, 6, 0.98);
     }
 
-    @keyframes cameraPushIn {
+    /* ── Camera keyframes (single-layer, subtle, never double-zoomed) ── */
+    @keyframes camStatic {
       0%   { transform: scale(1.00) translate3d(0px, 0px, 0px); }
-      100% { transform: scale(1.075) translate3d(0px, -10px, 0px); }
+      100% { transform: scale(1.00) translate3d(0px, 0px, 0px); }
     }
 
-    @keyframes bgParallax {
-      0%   { transform: scale(1.08) translate3d(-16px, 0px, 0px); }
-      100% { transform: scale(1.12) translate3d(18px, 6px, 0px); }
+    @keyframes camSlowDrift {
+      0%   { transform: scale(1.03) translate3d(-12px, 0px, 0px); }
+      100% { transform: scale(1.03) translate3d(12px, 0px, 0px); }
     }
 
-    @keyframes charPresence {
-      0%   { transform: scale(0.99) translate3d(16px, 10px, 0px); }
-      55%  { transform: scale(1.02) translate3d(-4px, 2px, 0px); }
-      100% { transform: scale(1.045) translate3d(-22px, 4px, 0px); }
+    @keyframes camSlowPush {
+      0%   { transform: scale(1.00) translate3d(0px, 0px, 0px); }
+      100% { transform: scale(1.035) translate3d(0px, -4px, 0px); }
     }
 
+    @keyframes camHandheldShake {
+      0%   { transform: scale(1.03) translate3d(0px, 0px, 0px) rotate(0deg); }
+      15%  { transform: scale(1.032) translate3d(-5px, 3px, 0px) rotate(-0.35deg); }
+      30%  { transform: scale(1.034) translate3d(6px, -4px, 0px) rotate(0.4deg); }
+      46%  { transform: scale(1.036) translate3d(-7px, -2px, 0px) rotate(-0.45deg); }
+      62%  { transform: scale(1.038) translate3d(5px, 4px, 0px) rotate(0.3deg); }
+      78%  { transform: scale(1.035) translate3d(-4px, 2px, 0px) rotate(-0.25deg); }
+      100% { transform: scale(1.032) translate3d(2px, -2px, 0px) rotate(0.1deg); }
+    }
+
+    @keyframes camHorrorJolt {
+      0%   { transform: scale(1.00) translate3d(0px, 0px, 0px) rotate(0deg); }
+      54%  { transform: scale(1.008) translate3d(0px, 0px, 0px) rotate(0deg); }
+      59%  { transform: scale(1.045) translate3d(-11px, 5px, 0px) rotate(-0.75deg); }
+      64%  { transform: scale(1.035) translate3d(8px, -4px, 0px) rotate(0.5deg); }
+      72%  { transform: scale(1.022) translate3d(-3px, 1px, 0px) rotate(-0.15deg); }
+      100% { transform: scale(1.02) translate3d(0px, -2px, 0px) rotate(0deg); }
+    }
+
+    @keyframes bgHold {
+      0%   { transform: scale(1.00) translate3d(0px, 0px, 0px); }
+      100% { transform: scale(1.00) translate3d(0px, 0px, 0px); }
+    }
+
+    /* ── Character & Entity keyframes ── */
+    @keyframes charStill {
+      0%   { transform: translate3d(0px, 0px, 0px) scale(1.00); }
+      100% { transform: translate3d(0px, 0px, 0px) scale(1.00); }
+    }
+
+    @keyframes charSubtleBreath {
+      0%   { transform: translate3d(0px, 0px, 0px) scaleY(1.000); }
+      50%  { transform: translate3d(0px, -2px, 0px) scaleY(1.008); }
+      100% { transform: translate3d(0px, 0px, 0px) scaleY(1.000); }
+    }
+
+    @keyframes charPropAction {
+      0%   { transform: translate3d(0px, 4px, 0px) scale(0.995) rotate(0deg); }
+      35%  { transform: translate3d(-4px, -2px, 0px) scale(1.015) rotate(-0.5deg); }
+      72%  { transform: translate3d(-6px, -3px, 0px) scale(1.022) rotate(-0.7deg); }
+      100% { transform: translate3d(-4px, -2px, 0px) scale(1.018) rotate(-0.4deg); }
+    }
+
+    @keyframes entityUncannyWarp {
+      0%   { transform: translate3d(28px, 6px, 0px) scale(0.96) skewX(0deg); opacity: 0.72; }
+      28%  { transform: translate3d(24px, 4px, 0px) scale(0.98) skewX(-1.4deg); opacity: 0.84; }
+      32%  { transform: translate3d(12px, -2px, 0px) scale(1.01) skewX(2.4deg) rotate(-1.6deg); opacity: 0.96; }
+      55%  { transform: translate3d(14px, 2px, 0px) scale(1.00) skewX(-0.8deg); opacity: 0.82; }
+      60%  { transform: translate3d(-10px, -5px, 0px) scale(1.045) skewX(-3.0deg) rotate(2.1deg); opacity: 1.00; }
+      66%  { transform: translate3d(-4px, 0px, 0px) scale(1.03) skewX(1.2deg); opacity: 0.88; }
+      100% { transform: translate3d(-14px, -4px, 0px) scale(1.055) skewX(-1.5deg) rotate(-1.0deg); opacity: 0.94; }
+    }
+
+    /* ── Foreground & FX keyframes ── */
     @keyframes fgMistDrift {
-      0%   { transform: translate3d(38px, 6px, 0px) scale(1.06); }
-      100% { transform: translate3d(-44px, -6px, 0px) scale(1.12); }
+      0%   { transform: translate3d(28px, 4px, 0px); }
+      100% { transform: translate3d(-32px, -4px, 0px); }
+    }
+
+    @keyframes torchBeamSweep {
+      0%   { transform: translate3d(-460px, -40px, 0px); }
+      32%  { transform: translate3d(320px, 60px, 0px); }
+      55%  { transform: translate3d(-80px, 10px, 0px); }
+      64%  { transform: translate3d(150px, -20px, 0px); }
+      74%  { transform: translate3d(172px, -32px, 0px); }
+      100% { transform: translate3d(140px, -18px, 0px); }
+    }
+
+    @keyframes unseenShadowCreep {
+      0%   { transform: translate3d(160px, 0px, 0px) scaleX(0.95); opacity: 0.15; }
+      45%  { transform: translate3d(70px, 0px, 0px) scaleX(1.02); opacity: 0.65; }
+      58%  { transform: translate3d(-20px, -6px, 0px) scaleX(1.08) skewX(-3deg); opacity: 0.92; }
+      66%  { transform: translate3d(30px, 0px, 0px) scaleX(1.00); opacity: 0.55; }
+      100% { transform: translate3d(-10px, -4px, 0px) scaleX(1.05); opacity: 0.82; }
     }
 
     @keyframes fxFlicker {
       0%   { opacity: 0.96; }
       28%  { opacity: 1.00; }
-      31%  { opacity: 0.84; }
+      31%  { opacity: 0.88; }
       35%  { opacity: 0.99; }
       74%  { opacity: 0.94; }
-      77%  { opacity: 0.86; }
+      77%  { opacity: 0.90; }
+      100% { opacity: 0.98; }
+    }
+
+    @keyframes fxDreadPulse {
+      0%   { opacity: 0.94; }
+      24%  { opacity: 1.00; }
+      30%  { opacity: 0.78; }
+      38%  { opacity: 1.00; }
+      58%  { opacity: 0.72; }
+      63%  { opacity: 1.00; }
+      82%  { opacity: 0.84; }
+      100% { opacity: 0.98; }
+    }
+
+    @keyframes fxClimaxPulse {
+      0%   { opacity: 0.95; }
+      18%  { opacity: 0.72; }
+      22%  { opacity: 1.00; }
+      48%  { opacity: 0.68; }
+      52%  { opacity: 1.00; }
+      60%  { opacity: 0.62; }
+      65%  { opacity: 1.00; }
+      86%  { opacity: 0.78; }
       100% { opacity: 0.98; }
     }
   </style>
@@ -162,7 +397,13 @@
        data-composition-id="{{composition_id}}"
        data-width="1920"
        data-height="1080"
-       data-camera="push_in">
+       data-camera="acting_directed"
+       data-camera-motion="{{camera_motion}}"
+       data-rig-mode="{{rig_mode}}"
+       data-fx-mode="{{fx_mode}}"
+       data-tension="{{tension_level}}"
+       data-entity-layer="{{entity_layer}}"
+       data-char-offset-y="{{char_offset_y}}">
     <div id="camera">
       <div id="bg"
            class="clip layer-background"
@@ -173,13 +414,26 @@
         <img src="{{assets.background}}" alt="" width="1920" height="1080">
       </div>
 
+      <div id="character-secondary"
+           class="clip layer-character-secondary"
+           data-layer="character"
+           data-start="0"
+           data-duration="{{duration_seconds}}"
+           data-align="{{char_secondary_align}}"
+           data-height="{{char_secondary_height}}"
+           data-opacity="{{char_secondary_opacity}}"
+           style="z-index: 9;">
+        <img src="{{assets.character_secondary}}" alt="" data-optional="true">
+      </div>
+
       <div id="character"
            class="clip layer-character"
            data-layer="character"
            data-start="0"
            data-duration="{{duration_seconds}}"
+           data-align="{{char_align}}"
            style="z-index: 10;">
-        <img src="{{assets.character}}" alt="">
+        <img src="{{assets.character}}" alt="" data-optional="true">
       </div>
 
       <div id="foreground"
@@ -190,6 +444,8 @@
            style="z-index: 20;">
         <div class="fg-shaft"></div>
         <div class="fg-mist-low"></div>
+        <div class="fg-unseen-shadow"></div>
+        <div class="fg-flashlight-curtain"></div>
       </div>
 
       <div id="fx"
@@ -203,5 +459,57 @@
       </div>
     </div>
   </div>
+  <script>
+    (function () {
+      var root = document.getElementById("root");
+      if (root) {
+        var defaults = {
+          "data-camera-motion": "static",
+          "data-rig-mode": "subtle_human",
+          "data-fx-mode": "ambient",
+          "data-tension": "calm",
+          "data-entity-layer": "none"
+        };
+        for (var attr in defaults) {
+          var v = root.getAttribute(attr) || "";
+          if (!v || v.indexOf("{{") !== -1) {
+            root.setAttribute(attr, defaults[attr]);
+          }
+        }
+        var offsetY = root.getAttribute("data-char-offset-y") || "";
+        var hasOffsetY = offsetY && offsetY.indexOf("{{") === -1 && offsetY !== "0" && offsetY !== "0px" && offsetY !== "0%";
+        function applyAlignAndOffset(layerEl, defaultAlign) {
+          if (!layerEl) return;
+          var align = layerEl.getAttribute("data-align") || "";
+          if (!align || align.indexOf("{{") !== -1) align = defaultAlign;
+          var shiftX = align === "flex-start" ? "-17%" : (align === "flex-end" ? "17%" : "0%");
+          var img = layerEl.querySelector("img");
+          if (img) {
+            var shiftY = hasOffsetY ? offsetY : "0%";
+            img.style.transform = "translate(" + shiftX + ", " + shiftY + ")";
+          }
+        }
+        applyAlignAndOffset(document.getElementById("character"), "flex-end");
+        applyAlignAndOffset(document.getElementById("character-secondary"), "flex-start");
+      }
+      var sec = document.getElementById("character-secondary");
+      if (sec) {
+        var sHeight = sec.getAttribute("data-height") || "";
+        var sOpacity = sec.getAttribute("data-opacity") || "";
+        var sImg = sec.querySelector("img");
+        if (sImg) {
+          if (sHeight && sHeight.indexOf("{{") === -1) sImg.style.height = sHeight;
+          if (sOpacity && sOpacity.indexOf("{{") === -1) sImg.style.opacity = sOpacity;
+        }
+      }
+      var imgs = document.querySelectorAll('img[data-optional="true"]');
+      for (var i = 0; i < imgs.length; i++) {
+        var src = imgs[i].getAttribute("src") || "";
+        if (!src || src.indexOf("{{") !== -1) {
+          imgs[i].style.display = "none";
+        }
+      }
+    })();
+  </script>
 </body>
 </html>

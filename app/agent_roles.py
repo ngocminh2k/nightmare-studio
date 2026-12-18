@@ -636,6 +636,51 @@ class AgentTaskMixin:
             ).fetchone()
         return self._strategy_row(row)
 
+    def get_art_direction(self, project_id: str) -> dict[str, str]:
+        """Phần art direction (prompt copy) mà project ghi đè — D-149.
+
+        Rỗng nghĩa là project chưa khai báo ⇒ dùng mặc định phần mềm.
+        """
+        from .art_direction import art_direction_from_strategy
+
+        strategy = self.get_strategy(project_id)
+        if not strategy:
+            return {}
+        return art_direction_from_strategy(strategy.get("strategy") or {})
+
+    def update_art_direction(
+        self,
+        project_id: str,
+        art_direction: dict[str, Any],
+        *,
+        rationale: str = "",
+        evidence_json: dict[str, Any] | None = None,
+        role: str = "orchestrator",
+    ) -> dict[str, Any]:
+        """Ghi đè **riêng** phần art direction, giữ nguyên chiến lược khác.
+
+        `update_strategy` thay thế toàn bộ `strategy_json` ⇒ không dùng được để
+        sửa một phần. Hàm này gộp đúng khoá `art_direction` và ghi lại lịch sử
+        vào `agent_decisions` (như `update_strategy`).
+        """
+        from .art_direction import merge_art_direction
+
+        require_role(role, {AgentRole.ORCHESTRATOR.value})
+        if not isinstance(art_direction, dict):
+            raise ValueError("Art direction must be a dict")
+        if not self.get_project(project_id):
+            raise ValueError(f"Project does not exist: {project_id}")
+
+        current = self.get_strategy(project_id) or {}
+        merged = merge_art_direction(current.get("strategy") or {}, art_direction)
+        return self.update_strategy(
+            project_id,
+            merged,
+            rationale or f"Updated project art direction: {sorted(art_direction)}",
+            evidence_json or {},
+            role=role,
+        )
+
     def update_strategy(
         self,
         project_id: str,

@@ -210,6 +210,249 @@ Mode C dùng chung heuristic với Mode A/B (`production.py` gọi `_run_quality
 cho mọi mode) — `qc_rubric` thì không, giống Mode B.
 
 
+## 4d. Lần chạy thật thứ hai — hỏng ở bước ⑥ (D-152, D-153)
+
+Tập `8c9eff4a` (v3): 96 scene, **25 ảnh Gemini thật** (196 MB) — hỏng ở bước ⑥:
+
+```
+ModeCAssetError: Scene 1: scene spec thiếu layer bắt buộc ['character'] (D-76/D-95).
+```
+
+### Đọc trace ⇒ 3 triệu chứng, **1 nguyên nhân gốc**
+
+Bằng chứng lấy từ `llm_call_traces` của chính tập đó:
+
+| # | Bằng chứng trong trace | Nguyên nhân gốc |
+|---|---|---|
+| 1 | `request_json.prompt` ghi `Asset có sẵn:\n- chưa có` — dù DB có **25** row | `scene_asset_key()` giữ dấu, `asset_filename()` không ⇒ **khoá DB ≠ tên file** |
+| 2 | `response_json` = `{"assets":{"background":"Toàn cảnh rừng Appalachia xanh thẫm…","character":"Hai người ngồi trong Ford Escape…"}}` — **mô tả văn xuôi**, không phải khoá | 9Router không có `responseSchema` ⇒ schema chỉ ép **bằng prompt**, prompt ⑥ không nhắc khoá |
+| 3 | `storyboard_json` có `subject` ở **0/96** scene | `_scene_lines()` chỉ gửi `number: narration` |
+
+Xác minh lỗi ① bằng **chạy thật** (không đoán):
+
+```
+scene_asset_key('background', 'bg_01_hầm') → background_bg_01_hầm   # có dấu
+asset_filename ('background', 'bg_01_hầm') → background_bg_01_ham.png # không dấu
+```
+
+⇒ **2 hệ khoá cùng tồn tại**; 7/25 asset trong DB có dấu.
+
+### RED → GREEN
+
+| Test (mới) | Trước | Sau |
+|---|---|---|
+| `test_scene_asset_key_has_no_diacritics_and_matches_filename` | ❌ `background_bg_01_hầm` ≠ `background_bg_01_ham` | ✅ khoá = stem tên file |
+| `test_asset_key_map_reads_metadata_and_falls_back_to_label` | ❌ không có hàm | ✅ |
+| `test_build_scene_assets_assigns_background_by_cluster` | ❌ không có hàm | ✅ nền theo cụm (giống Mode B) |
+| `test_build_scene_assets_assigns_character_by_subject` | ❌ không có hàm | ✅ scene không có nhân vật ⇒ không gán layer |
+| `test_build_scene_assets_never_returns_a_key_without_a_file` | ❌ không có hàm | ✅ không bao giờ gán khoá ma |
+| `test_infer_subject_finds_character_name_in_description` | ❌ không có hàm | ✅ code suy ra khi LLM bỏ trống |
+| `test_make_scene_specs_falls_back_when_llm_writes_prose` | ❌ **RAISE** `ModeCAssetError` | ✅ **không raise**, code gán đúng |
+| `test_make_scene_specs_keeps_only_real_asset_keys_from_llm` | ❌ lấy mọi giá trị LLM trả | ✅ chỉ khoá có thật |
+
+`test_make_scene_specs_requires_mandatory_layers` (cũ) **xoá** — nó mã hoá đúng
+hành vi cần **bỏ**: LLM trả prose là lỗi *hợp đồng*, không phải lỗi *dữ liệu*.
+
+### Sửa (theo 4 quyết định của PO, 2026-12-18)
+
+| Quyết định | Sửa |
+|---|---|
+| **Code chọn asset, LLM chỉ trang trí** | `build_scene_assets()` — nền theo cụm, nhân vật theo `subject`; LLM chỉ chọn layer phụ, khoá phải có thật; `assets` + `duration_seconds` do code ghi đè ⇒ **LLM không thể làm hỏng tập** |
+| **Khoá ASCII không dấu, 1 nguồn** | `scene_asset_key()` → `ascii_slug()`; `scripts/migrate-mode-c-asset-keys.py` (idempotent, `--dry-run`) |
+| **1 ảnh/nhân vật** | Bước ⑤ bỏ vòng biến thể; nhân vật không có mặt ⇒ không sinh ảnh |
+| **1 template cho cả tập** | `comic_scene_v2.html` — `comic_parallax_v1` dùng `object-fit: cover` ⇒ ảnh nhân vật nền trong suốt **phủ kín khung** |
+
+### Verify migrate
+
+```
+[dry-run] cập nhật 7 asset, đổi tên 7 file trên đĩa
+cập nhật 7 asset, đổi tên 7 file trên đĩa
+[dry-run] cập nhật 0 asset, đổi tên 0 file trên đĩa   ← idempotent
+```
+
+Sau migrate: **25/25 khoá trỏ tới file tồn tại** (trước: 18/25).
+
+### 4e. Lần chạy thật thứ ba — 2 lỗi nữa, đều là **giới hạn LLM** (D-154)
+
+Tập `61e1ec78` (v4): 86 scene, bước ①②③ xong — rồi **hỏng ở bước ④**:
+
+```
+RuntimeError: storyboard job failed: direct_acting violates acting_direction.yaml:
+Scene 14: rig_mode 'purposeful_prop_action' must specify 'active_joints' to animate.
+```
+
+#### Lỗi A — bước ③ chỉ trả 24/86 scene
+
+`llm_call_traces` cho thấy `finish_reason: "stop"`, `completion_tokens: 5175` ⇒
+**62 scene không có** `visual_description` ⇒ ra nền trống.
+
+**Đo trực tiếp trên 9Router** (không suy đoán):
+
+| Cách gọi | `finish_reason` | `completion_tokens` | Kết luận |
+|---|---|---|---|
+| `max_tokens: 500` | **`length`** | 500 | bị cắt cụt |
+| `max_tokens: 50000` | `stop` | 8.586 (`minh`) / 947 (`laguna`) | **không ai chạm trần** |
+
+⇒ **KHÔNG** phải trần token của 9Router. Nguyên nhân thật:
+
+| Bước | Model đã trả | `completion_tokens` | Kết quả |
+|---|---|---|---|
+| ① extract_beats | `minh` | 920 | ✓ |
+| ② write_script | `laguna` (fallback) | 1.847 | ✓ |
+| ③ build_storyboard | `laguna` (fallback) | 5.175 | **24/86** ✗ |
+| ④ direct_acting | `minh` | 1.656 | ✓ |
+
+`minh` **timeout** ở bước ③ (prompt 5.253 token) vì `timeout_s: 120` ⇒ lùi sang
+`laguna-xs-2.1` ⇒ model đó **tự dừng** sau 24 scene.
+
+**Đo lại 3 model** (`scripts/probe-9router-models.py`, 2026-12-18):
+
+| Model | prompt ngắn | JSON 20 scene | Scene nhận |
+|---|---|---|---|
+| `minh` (combo) | 157,7s | 207,3s | **20/20** ✓ |
+| `nvidia/poolside/laguna-xs-2.1` | 5,7s | **17,3s** | **20/20** ✓ |
+| `nvidia/minimaxai/minimax-m3.1-flash` | 42,2s | timeout | — |
+
+⇒ `minh` **chậm hơn 10 lần** `laguna` nhưng cả hai sinh đủ 20 scene khi prompt
+vừa. Vấn đề là **kích thước prompt**, không phải model.
+
+**Sửa (D-154):**
+
+1. **Chia lô 20 scene/lô** cho bước ③ (`STORYBOARD_BATCH_SIZE`) và bước ④
+   (`direct_acting_batched`) — 86 scene ⇒ 5 lời gọi thay vì 1.
+2. `timeout_s: 120 → 300` cho provider `router_text` (đo: `minh` cần 157–207s).
+3. **`max_tokens: 50000` tường minh** trong `config/providers.yaml` — trước đó
+   **không** set ⇒ phụ thuộc mặc định 9Router (có thể là 500 ⇒ `finish_reason:
+   length` ⇒ JSON bị cắt giữa chừng).
+4. `default_joints` cho rig `purposeful_prop_action` trong `acting_direction.yaml`
+   — LLM bỏ trống `active_joints` ⇒ validate fail ⇒ vứt cả lời gọi 5 phút.
+
+#### Lỗi B — "bỏ trần số nền" ≠ "không gom"
+
+40/96 scene **không có** `environment` (mô tả hình chỉ nói "trong xe", "quanh hai
+người" — không có nơi chốn) ⇒ mỗi scene một cụm riêng ⇒ **50 nền** thay vì ~20.
+"Không biết nơi chốn" ≠ "một nơi chốn riêng": scene đó diễn ra **cùng chỗ** với
+scene liền trước. Sửa: scene không biết nơi chốn ⇒ gom vào cụm của scene **liền
+trước** ⇒ **10 cụm** (đo lại trên chính tập `8c9eff4a`).
+
+#### RED → GREEN (đợt này)
+
+| Test | Trước | Sau |
+|---|---|---|
+| `test_build_storyboard_batches_scene_decoration` | ❌ 1 lời gọi cho cả tập | ✅ chia lô, **mọi** scene có mô tả |
+| `test_direct_acting_batched_covers_every_scene` | ❌ không có hàm | ✅ 45 scene / lô 20 ⇒ 3 lời gọi, giữ đủ |
+| `test_direct_acting_fills_default_joints_instead_of_failing` | ❌ **RAISE** `ModeCContractError` | ✅ joint mặc định của rig |
+| `test_direct_acting_batched_fills_scenes_the_llm_skipped` | ❌ scene thiếu ⇒ không có `rig_mode` | ✅ code điền chỉ đạo tối thiểu |
+| `test_cluster_backgrounds_does_not_multiply_backgrounds_for_unknown_places` | ❌ 40 scene ⇒ 40 nền | ✅ 40 scene ⇒ **1** nền |
+| `test_make_scene_specs_pins_the_template` | ❌ LLM chọn template ⇒ render fail | ✅ code ghim `comic_scene_v2.html` |
+| `test_router_text_adapter_tries_other_model_when_json_is_broken` | ❌ JSON hỏng ⇒ raise, vứt cả tập | ✅ thử model khác |
+
+### Sàng model 9Router cho bước ③ — đo trên **đúng** prompt của pipeline
+
+`scripts/probe-9router-models-wide.py` (2026-12-18, prompt JSON 20 scene giống hệt
+bước ③):
+
+| model | giây | finish | scene | subject | environment | visual_description |
+|---|---|---|---|---|---|---|
+| **`oc/hy4-flash-free`** | **66,4** | stop | **20/20** | **15/20** | 20/20 | 20/20 |
+| `minh` (PO chọn trước) | 220,7 | stop | 20/20 | 15/20 | 20/20 | 20/20 |
+| `oc/subq-savant-1.4-free` | 94,0 | stop | 20/20 | 14/20 | 20/20 | 20/20 |
+| `oc/flint-v1.1-free` | 86,6 | stop | 20/20 | 13/20 | 20/20 | 20/20 |
+| `oc/big-pickle` | 81,5 | stop | 20/20 | 11/20 | 20/20 | 20/20 |
+| `oc/iceman-free` | 94,6 | stop | 20/20 | 11/20 | 20/20 | 20/20 |
+| `oc/muse-ember-1.1-free` | **22,1** | stop | 20/20 | 11/20 | 20/20 | 20/20 |
+| `xkiro/anthropic/claude-haiku-4.5` | 29,1 | stop | 20/20 | 9/20 | 20/20 | 20/20 |
+| `oc/mimo-v2.6-flash-free` | 111,4 | stop | 20/20 | 11/20 | 20/20 | 20/20 |
+| `nvidia/poolside/laguna-xs-2.1` | 49,7 | stop | 20/20 | 10/20 | 20/20 | 20/20 |
+
+**PO chốt 2026-12-18: giữ `minh` là model DUY NHẤT — không có model dự phòng.**
+Nếu `minh` không trả ⇒ **retry `minh`** (đổi model là không được: giọng trong tập
+phải nhất quán + PO kiểm soát chi phí — D-149). Bảng đo ở trên chỉ để **biết độ
+trễ**, không phải để đổi model.
+
+Cách xử lý độ trễ của `minh` (220s/lô): **chia lô 20 scene** (D-154) + **lưu tiến độ
+từng lô** (D-155) ⇒ 1 lô timeout không mất cả tập.
+
+### `laguna` trả JSON **hỏng** — không phải cắt, mà là model tối ưu hoá đáp lại
+
+Đo lại với prompt giống hệt pipeline, `laguna` trả JSON hỏng ở char 4570, và
+**phần cuối** của nó là:
+
+> *"Bạn cần cung cấp: 1. Nội dung lời thoại/bối cảnh của chương truyện 2. Chi tiết
+> về các nhân vật xuất hiện 3. Sự kiện cụ thể trong mỗi scene…"*
+
+⇒ Model **không** hiểu đây là lệnh trong nguyên cảnh truyện. Không phải giới hạn
+token ⇒ không sửa được bằng `max_tokens` ⇒ phải **đổi model**.
+
+⇒ Vì vậy `router_text.generate_json` **thử model khác** khi JSON hỏng (lỗi JSON là
+lỗi của *model*, không phải của request) — trước đó `ProviderBadOutput` **raise
+ngay** ⇒ vứt cả tập.
+
+### 4f. Lần chạy thứ tư (`b35a69a3`) — 2 lỗi **dữ liệu**, không phải code
+
+Bước ①②③④ chạy xong (102 scene, 1.756 từ, 6 lô bước ③ + 6 lô bước ④). Hai vấn
+đề lộ ra ở bước ⑤:
+
+#### (1) `environment` quá dài ⇒ 92 nền / 102 scene
+
+Đo trên chính storyboard v6:
+
+| Cách gom | Số cụm |
+|---|---|
+| Toàn chuỗi `environment` (bản cũ) | **92** |
+| `_place_phrase` (địa điểm) | 9 (bắt được 55/102) |
+| Place + 2 từ đầu | 45 |
+
+Nguyên nhân: LLM viết `environment` là **mô tả dài** ("vách đá vôi trong đường hầm
+bỏ hoang, Appalachia") chứ không phải **tên nơi chốn**.
+
+**Sửa: sửa nơi sinh dữ liệu, không cắt cụt.** Prompt ③ nay yêu cầu rõ:
+`environment` là **TÊN NƠI CHỐN 1-3 từ** ("hầm", "đường", "trong xe"); mô tả chi tiết
+nằm ở `visual_description`. Đo lại lô đầu sau sửa: `environment` = "trong xe" (10),
+"hầm" (5), "xe tải" (4), "rừng" (1) ⇒ **4 nhóm / 20 scene** (trước: 20 cụm).
+
+⇒ Nguyên tắc: **"bỏ trần số nền" (PO) ≠ "không kiểm soát cách LLM viết
+`environment`"**. Trần vẫn bỏ, nhưng dữ liệu đầu vào cho gom cụm phải **đủ gọn**.
+
+#### (2) `subject` của LLM không khớp roster ⇒ 0 ảnh nhân vật
+
+Đo: LLM viết `subject` = "Người kể" (7), "Người kể, T." (7), "T." (1), "Narrator, T."
+(13), "I" (28), "Emma, I" (4)… — **không tên nào có trong roster** (Victor Kane,
+Thomas, Captain Ezequiel, Sea Entity, Cedar Lane Entity).
+
+Nếu lấy danh sách nhân vật từ `subject` ⇒ sinh ảnh cho **18 nhân vật bịa ra**
+(tốn credit vô ích) **và** bước ⑥ không gán được nhân vật nào cho scene.
+
+**Sửa: roster (`characters`) là nguồn chân lý.** `subject` của LLM được map về
+roster bằng `infer_subject()` — áp cho cả bước ⑤ (`make_art_set`) và bước ⑥
+(`build_scene_assets`).
+
+> **Ghi chú dữ liệu (cần PO xem):** project `198fbd6d` tên *"The Victor Kane
+> Chronicles"* có roster **lighthouse** (Victor Kane, Thomas, Sea Entity, Captain
+> Ezequiel, Cedar Lane Entity) nhưng truyện đang chạy là **đường hầm Appalachia**
+> với nhân vật "T." và người kể ⇒ **roster lệch truyện**. Đây là dữ liệu project,
+> không phải lỗi code — nhưng nó khiến nhiều scene không có ảnh nhân vật.
+
+### 4g. D-135 chưa được hiện thực đầy đủ — 1 lời gọi timeout mất **cả tập**
+
+Lần chạy v6: bước ③ lô 4 gặp timeout 9Router (685s) ⇒ job `storyboard` fail ⇒
+`production._run_job` raise `RuntimeError` ⇒ **mất 8 phút lời gọi** và tập không
+resume được.
+
+Nguyên nhân: `JobRunner.run` **có** ghi `blocked_reason` vào job result khi
+exception mang nó (`app/jobs.py:498`), nhưng:
+- `production._run_job` **không** đọc `blocked_reason` ⇒ raise `RuntimeError`;
+- `production.resume` **không** dừng khi tập đã bị block ⇒ chạy tiếp stage sau.
+
+**Sửa:** (1) `_run_job` đọc `blocked_reason` từ job result ⇒ set `blocked_reason`
+cho episode + ghi activity + **trả False** (không raise) ⇒ (2) `resume()` dừng
+ngay khi thấy `blocked_reason` ⇒ tập **resume được** khi provider sống lại.
+
+Test: `test_mode_c_resume_stops_when_provider_blocks` (9Router `ProviderUnavailable`
+⇒ `resume()` trả về tập có `blocked_reason`, **không** ném lỗi).
+
+---
+
 ## 5. Blocker vận hành (không phải lỗi code)
 
 | Việc | Kết quả |

@@ -100,9 +100,12 @@ class RouterTextAdapter:
             for attempt in range(self.max_retries):
                 try:
                     return self._request(candidate, prompt, system_instruction)
-                except ProviderBadOutput:
-                    # Model trả về thứ không đọc được ⇒ thử lại không giúp.
-                    raise
+                except ProviderBadOutput as exc:
+                    # Model trả về thứ không đọc được (JSON hỏng, rỗng). Nếu có
+                    # model dự phòng ⇒ thử model đó; **không** có ⇒ retry cùng
+                    # model (PO 2026-12-18: `minh` là model DUY NHẤT).
+                    last_error = exc
+                    break
                 except ProviderError as exc:
                     last_error = exc
                     if exc.kind == "invalid_input":
@@ -129,7 +132,10 @@ class RouterTextAdapter:
         payload: dict[str, Any] = {
             "model": target_model,
             "messages": messages,
-            "stream": False,
+            # Bắt buộc `stream: True`: 9Router đặt `headersTimeout=60s` cho
+            # upstream — gọi `stream: False` khiến upstream giữ header tới khi
+            # sinh xong toàn bộ JSON (>60s) ⇒ 9Router cắt 502 liên tục.
+            "stream": True,
         }
         if self.max_tokens > 0:
             payload["max_tokens"] = self.max_tokens
@@ -156,7 +162,12 @@ class RouterTextAdapter:
 
         9Router không có `responseSchema` ⇒ schema được **ép bằng prompt**. Model
         có thể trả về JSON bọc markdown ⇒ ta cắt bọc rồi parse; parse lỗi ⇒
-        `ProviderBadOutput` (không đoán, không trả object rỗng).
+        **thử model khác** (lỗi JSON là lỗi của *model*, không phải của
+        request — đo thật 2026-12-18: `laguna` trả JSON hỏng 2 lần liên tiếp
+        với cùng 1 prompt, còn `oc/hy4-flash-free` trả JSON sạch).
+
+        Hết model mà vẫn hỏng ⇒ `ProviderBadOutput` (không đoán, không trả
+        object rỗng).
         """
         schema = dict(schema or {})
         json_prompt = (
@@ -175,14 +186,59 @@ class RouterTextAdapter:
             system_instruction=effective_system,
             model=model,
         )
-        return self._parse_json_text(text), raw, used_model
+        try:
+            return self._parse_json_text(text), raw, used_model
+        except ProviderBadOutput as exc:
+            # JSON hỏng ⇒ **retry** (PO 2026-12-18: `minh` là model DUY NHẤT —
+            # không có model dự phòng, đổi model là không được).
+            # Nếu cấu hình **có** model dự phòng thì thử model đó trước.
+            others = [m for m in self._models_to_try() if m != used_model]
+            last: Exception = exc
+            for other in others:
+                try:
+                    alt_text, alt_raw, alt_model = self.generate_text(
+                        json_prompt,
+                        system_instruction=effective_system,
+                        model=other,
+                    )
+                    return self._parse_json_text(alt_text), alt_raw, alt_model
+                except ProviderBadOutput as alt_exc:
+                    last = alt_exc
+            # Không có model dự phòng ⇒ retry cùng model (giữ đúng giọng).
+            for attempt in range(self.max_retries):
+                try:
+                    retry_text, retry_raw, retry_model = self.generate_text(
+                        json_prompt,
+                        system_instruction=effective_system,
+                        model=model,
+                    )
+                    return self._parse_json_text(retry_text), retry_raw, retry_model
+                except ProviderBadOutput as retry_exc:
+                    last = retry_exc
+                if attempt + 1 < self.max_retries:
+                    time.sleep(self.retry_delay_seconds * (2**attempt))
+            raise ProviderBadOutput(
+                f"{self.provider_id}: model {used_model!r} không trả JSON hợp lệ "
+                f"sau {self.max_retries} lần thử: {last}",
+                provider_id=self.provider_id,
+            ) from last
 
     # -- internals --------------------------------------------------------
 
     def _decode(self, raw: bytes) -> dict[str, Any]:
         try:
-            document = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as exc:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ProviderBadOutput(
+                f"{self.provider_id}: response không phải UTF-8 hợp lệ ({exc}).",
+                provider_id=self.provider_id,
+            ) from exc
+        stripped = text.lstrip()
+        if stripped.startswith("data:") or "\ndata:" in text:
+            return self._decode_sse(text)
+        try:
+            document = json.loads(text)
+        except ValueError as exc:
             raise ProviderBadOutput(
                 f"{self.provider_id}: response không phải JSON hợp lệ ({exc}).",
                 provider_id=self.provider_id,
@@ -193,6 +249,70 @@ class RouterTextAdapter:
                 provider_id=self.provider_id,
             )
         return document
+
+    def _decode_sse(self, text: str) -> dict[str, Any]:
+        """Ghép SSE chunks (`data: {...}`) thành object chat-completion chuẩn."""
+        chunks: list[str] = []
+        used_model = ""
+        finish_reason = ""
+        usage: dict[str, Any] = {}
+        seen_event = False
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if not payload or payload == "[DONE]":
+                continue
+            try:
+                event = json.loads(payload)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            seen_event = True
+            if event.get("error"):
+                raise ProviderUnavailable(
+                    f"{self.provider_id}: upstream SSE error ({event['error']}).",
+                    provider_id=self.provider_id,
+                )
+            if event.get("model") and not used_model:
+                used_model = str(event["model"])
+            if isinstance(event.get("usage"), Mapping):
+                usage = dict(event["usage"])
+            for choice in event.get("choices") or ():
+                if not isinstance(choice, Mapping):
+                    continue
+                delta = choice.get("delta")
+                if isinstance(delta, Mapping):
+                    piece = delta.get("content")
+                    if isinstance(piece, str) and piece:
+                        chunks.append(piece)
+                message = choice.get("message")
+                if isinstance(message, Mapping):
+                    piece = message.get("content")
+                    if isinstance(piece, str) and piece:
+                        chunks.append(piece)
+                if choice.get("finish_reason"):
+                    finish_reason = str(choice["finish_reason"])
+        if not seen_event:
+            raise ProviderBadOutput(
+                f"{self.provider_id}: SSE stream không chứa event hợp lệ.",
+                provider_id=self.provider_id,
+            )
+        result: dict[str, Any] = {
+            "model": used_model,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "".join(chunks)},
+                    "finish_reason": finish_reason or "stop",
+                }
+            ],
+        }
+        if usage:
+            result["usage"] = usage
+        return result
 
     @staticmethod
     def _content_of(document: Mapping[str, Any]) -> str:

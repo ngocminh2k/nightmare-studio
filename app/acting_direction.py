@@ -32,6 +32,9 @@ class RigModeRule:
     allowed_joints: frozenset[str]
     forbidden_motions: frozenset[str]
     forbidden_motions_for_human: frozenset[str]
+    #: Joint dùng khi LLM **không** chỉ định (hoặc chỉ định sai) (D-154).
+    #: Không có mặc định ⇒ validate fail ⇒ vứt cả lời gọi 5 phút.
+    default_joints: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,15 @@ class ActingPolicy:
     subject_types: frozenset[str]
     rig_modes: dict[str, RigModeRule]
     reference_patterns: dict[str, dict[str, Any]]
+    camera_motions: frozenset[str] = frozenset(
+        {"static", "slow_drift", "slow_push", "handheld_shake", "jolt"}
+    )
+    tension_levels: frozenset[str] = frozenset({"calm", "uneasy", "dread", "climax"})
+    voice_directions: dict[str, dict[str, Any]] = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.voice_directions is None:
+            object.__setattr__(self, "voice_directions", {})
 
 
 def load_acting_policy(path: Path | None = None) -> ActingPolicy:
@@ -49,6 +61,16 @@ def load_acting_policy(path: Path | None = None) -> ActingPolicy:
         raise ActingDirectionError(f"Invalid acting policy YAML at {policy_path}")
 
     subjects = frozenset(str(s).strip() for s in raw.get("subject_types", ()) if str(s).strip())
+    raw_cam = raw.get("camera_motions")
+    if isinstance(raw_cam, Mapping):
+        camera_motions = frozenset(str(k).strip() for k in raw_cam.keys() if str(k).strip())
+    else:
+        camera_motions = frozenset(
+            str(x).strip() for x in (raw_cam or ()) if str(x).strip()
+        ) or frozenset({"static", "slow_drift", "slow_push", "handheld_shake", "jolt"})
+    tension_levels = frozenset(
+        str(x).strip() for x in (raw.get("tension_levels") or ()) if str(x).strip()
+    ) or frozenset({"calm", "uneasy", "dread", "climax"})
     rig_modes: dict[str, RigModeRule] = {}
     for name, cfg in (raw.get("rig_modes") or {}).items():
         if not isinstance(cfg, Mapping):
@@ -64,6 +86,9 @@ def load_acting_policy(path: Path | None = None) -> ActingPolicy:
             forbidden_motions_for_human=frozenset(
                 str(x).lower() for x in cfg.get("forbidden_motions_for_human", ())
             ),
+            default_joints=tuple(
+                str(x).strip() for x in cfg.get("default_joints", ()) if str(x).strip()
+            ),
         )
 
     patterns = {
@@ -71,7 +96,19 @@ def load_acting_policy(path: Path | None = None) -> ActingPolicy:
         for k, v in (raw.get("reference_patterns") or {}).items()
         if isinstance(v, Mapping)
     }
-    return ActingPolicy(subject_types=subjects, rig_modes=rig_modes, reference_patterns=patterns)
+    voice_directions = {
+        str(k).strip().lower(): dict(v)
+        for k, v in (raw.get("voice_directions") or {}).items()
+        if isinstance(v, Mapping)
+    }
+    return ActingPolicy(
+        subject_types=subjects,
+        rig_modes=rig_modes,
+        reference_patterns=patterns,
+        camera_motions=camera_motions,
+        tension_levels=tension_levels,
+        voice_directions=voice_directions,
+    )
 
 
 def validate_scene_acting(
@@ -162,6 +199,25 @@ def validate_scene_acting(
         normalized["template_hint"] = str(scene["template_hint"]).strip()
     if scene.get("notes"):
         normalized["notes"] = str(scene["notes"]).strip()
+    raw_cam = str(scene.get("camera_motion") or "").strip().lower()
+    if raw_cam:
+        if active_policy.camera_motions and raw_cam not in active_policy.camera_motions:
+            raise ActingDirectionError(
+                f"Scene {raw_num}: unknown camera_motion {raw_cam!r}. "
+                f"Allowed: {sorted(active_policy.camera_motions)}"
+            )
+        normalized["camera_motion"] = raw_cam
+    raw_tension = str(scene.get("tension_level") or "").strip().lower()
+    if raw_tension:
+        if active_policy.tension_levels and raw_tension not in active_policy.tension_levels:
+            raise ActingDirectionError(
+                f"Scene {raw_num}: unknown tension_level {raw_tension!r}. "
+                f"Allowed: {sorted(active_policy.tension_levels)}"
+            )
+        normalized["tension_level"] = raw_tension
+    raw_voice_dir = str(scene.get("voice_direction") or "").strip()
+    if raw_voice_dir:
+        normalized["voice_direction"] = raw_voice_dir[:260]
     return normalized
 
 

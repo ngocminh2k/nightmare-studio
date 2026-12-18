@@ -35,7 +35,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 import yaml
 
@@ -106,7 +106,17 @@ STORYBOARD_SCHEMA: dict[str, Any] = {
                     "subject": {"type": "STRING"},
                     "environment": {"type": "STRING"},
                 },
-                "required": ["number", "narration", "visual_description"],
+                # `subject` + `environment` BẮT BUỘC (D-152): không có chúng thì
+                # bước ⑥ không gán được ảnh nhân vật + nền ⇒ scene trống nhân
+                # vật. 9Router ép schema bằng prompt ⇒ cần khai báo rõ ở đây
+                # VÀ trong `config/prompt/mode_c.yaml`.
+                "required": [
+                    "number",
+                    "narration",
+                    "visual_description",
+                    "subject",
+                    "environment",
+                ],
             },
         }
     },
@@ -130,6 +140,9 @@ ACTING_SCHEMA: dict[str, Any] = {
                     "active_joints": {"type": "ARRAY", "items": {"type": "STRING"}},
                     "motions": {"type": "ARRAY", "items": {"type": "STRING"}},
                     "required_action_asset": {"type": "STRING"},
+                    "camera_motion": {"type": "STRING"},
+                    "tension_level": {"type": "STRING"},
+                    "voice_direction": {"type": "STRING"},
                     "template_hint": {"type": "STRING"},
                     "notes": {"type": "STRING"},
                 },
@@ -139,6 +152,28 @@ ACTING_SCHEMA: dict[str, Any] = {
     },
     "required": ["scenes"],
 }
+
+EPISODE_CAST_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "characters": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "name": {"type": "STRING"},
+                    "aliases": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "role": {"type": "STRING"},
+                    "profile": {"type": "STRING"},
+                    "from_roster": {"type": "BOOLEAN"},
+                },
+                "required": ["name", "profile"],
+            },
+        }
+    },
+    "required": ["characters"],
+}
+
 
 ART_SET_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
@@ -249,28 +284,33 @@ class GeminiBridge:
 
     @property
     def _text(self) -> Any:
-        """Adapter phục vụ lời gọi **text** (9Router nếu có, không thì Gemini)."""
-        return self.text_adapter or self.adapter
+        """Adapter phục vụ lời gọi **text** — LUÔN là 9Router (D-149).
+
+        PO chốt 2026-12-17: *"chúng ta có llm ở đây tôi chỉ dùng llm của 9router
+        còn ảnh thì gọi gemini"*. Gemini **chỉ** sinh ảnh. Nếu 9Router chết thì
+        lời gọi **fail** (⇒ `blocked_reason` + resume, D-135), **không** lùi sang
+        Gemini — lùi sẽ phá vỡ "LLM text đi qua 9Router" và làm giọng rò.
+        """
+        if self.text_adapter is not None:
+            return self.text_adapter
+        raise ModeCContractError(
+            "Mode C cần adapter LLM text (9Router) nhưng không có. "
+            "Cấu hình provider `router_text` trong config/providers.yaml."
+        )
 
     def _text_call(self, method: str, *args: Any, **kwargs: Any) -> Any:
-        """Gọi adapter text; nếu 9Router hỏng hẳn ⇒ lùi về Gemini.
+        """Gọi adapter text — **không** fallback sang Gemini (D-149).
 
-        9Router là hạ tầng ngoài — nó có thể hết credential hoặc upstream chết.
-        Lùi về Gemini (đã ép schema bằng `response_format.schema` ⇒ chắc hơn)
-        giữ Mode C chạy được, đổi lại tốn credit Gemini — nên **luôn ghi lại
-        việc lùi** trong trace để PO thấy.
+        9Router hết credential hoặc upstream chết là lỗi **hạ tầng**, không phải
+        lý do đổi model: đổi model ⇒ giọng trong tập không nhất quán, và PO
+        không kiểm soát được chi phí. Lỗi được ném ra ⇒ `ModeCBlocked` ⇒ tập
+        dừng ở `blocked_reason` và `resume()` được khi router sống lại.
         """
         adapter = self._text
-        try:
-            return getattr(adapter, method)(*args, **kwargs)
-        except ProviderError as exc:
-            if adapter is self.adapter:
-                raise
-            self.fallback_notices.append(f"{adapter.kind}: {exc}")
-            return getattr(self.adapter, method)(*args, **kwargs)
+        return getattr(adapter, method)(*args, **kwargs)
 
     def _fallback_note(self, since: int) -> str:
-        """Ghi chú lần lùi về Gemini (nếu có) để PO thấy trong trace."""
+        """Ghi chú lần lùi (hiện không có — 9Router không lùi, D-149)."""
         notices = self.fallback_notices[since:]
         if not notices:
             return ""
@@ -521,7 +561,9 @@ def ascii_slug(text: str) -> str:
     """Chuyển chuỗi thành slug ASCII gọn, không dấu, không trùng lặp."""
     from unicodedata import combining, normalize
 
-    decomposed = normalize("NFKD", str(text))
+    # NFKD không tách `đ/Đ` tiếng Việt ⇒ map tường minh trước khi chuẩn hoá.
+    pre = str(text).replace("đ", "d").replace("Đ", "D")
+    decomposed = normalize("NFKD", pre)
     ascii_text = "".join(ch for ch in decomposed if not combining(ch))
     slug = "".join(char if char.isalnum() else "_" for char in ascii_text.lower())
     slug = "_".join(part for part in slug.split("_") if part)
@@ -529,10 +571,46 @@ def ascii_slug(text: str) -> str:
 
 
 def scene_asset_key(kind: str, label: str) -> str:
-    """Khoá của 1 asset trong `assets` map của scene spec (không có extension)."""
-    slug = "".join(char if char.isalnum() else "_" for char in str(label).lower())
-    slug = "_".join(part for part in slug.split("_") if part)
-    return f"{kind}_{slug}"
+    """Khoá của 1 asset trong `assets` map của scene spec (không có extension).
+
+    **Dùng `ascii_slug()` — cùng hệ với `asset_filename()`** (D-152). Trước đây
+    hàm này giữ dấu ("bg_01_hầm" ⇒ `background_bg_01_hầm`) còn tên file thì
+    không ("background_bg_01_ham.png") ⇒ **khoá trong DB ≠ tên file trên đĩa**
+    ⇒ bước ⑥ join rỗng ⇒ "scene spec thiếu layer bắt buộc". Một nguồn duy
+    nhất ⇒ khoá = tên file bỏ extension = khoá thư viện ảnh.
+    """
+    return f"{kind}_{ascii_slug(label)}"
+
+
+def asset_key_map(assets: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """Map `asset_key → path` từ danh sách asset của repository.
+
+    Khoá lấy từ `metadata_json["asset_key"]` (không có thì dựng lại từ
+    `kind` + `label` — cùng công thức `scene_asset_key`).
+    """
+    import json
+
+    mapping: dict[str, str] = {}
+    for asset in assets or ():
+        path = str(asset.get("path") or "").strip()
+        if not path:
+            continue
+        metadata = asset.get("metadata_json")
+        parsed: dict[str, Any] = {}
+        if isinstance(metadata, str) and metadata:
+            try:
+                loaded = json.loads(metadata)
+            except ValueError:
+                loaded = {}
+            parsed = loaded if isinstance(loaded, dict) else {}
+        key = str(parsed.get("asset_key") or asset.get("key") or "").strip()
+        if not key:
+            key = scene_asset_key(
+                str(asset.get("kind") or ASSET_KIND_BACKGROUND),
+                str(asset.get("label") or ""),
+            )
+        mapping[key] = path
+    return mapping
 
 
 def normalize_asset_kind(raw: str) -> str:
@@ -560,6 +638,7 @@ __all__ = [
     "ASSET_KIND_PROP",
     "BEATS_SCHEMA",
     "EDL_SCHEMA",
+    "EPISODE_CAST_SCHEMA",
     "GeminiBridge",
     "ModeCBlocked",
     "ModeCContractError",
@@ -569,6 +648,8 @@ __all__ = [
     "STORYBOARD_SCHEMA",
     "asset_background_is_transparent",
     "asset_filename",
+    "asset_key_map",
+    "ascii_slug",
     "load_mode_c_prompts",
     "normalize_asset_kind",
     "scene_asset_key",

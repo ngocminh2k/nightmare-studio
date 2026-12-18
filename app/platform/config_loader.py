@@ -429,15 +429,21 @@ class CharacterIdentityConfig:
 class ImageRulesConfig:
     """Prompt copy sent to the LLM / Nano Banana (art direction wording).
 
-    Replaces the ``NANOBANANA_IMAGE_RULES`` / ``NANOBANANA_NEGATIVE_PROMPT`` /
-    ``NANOBANANA_STYLE_LOCK`` / ``VICTOR_KANE_CHARACTER_SPEC`` literals in
+    Replaces the ``NANOBANANA_IMAGE_RULES`` / ``NANOBANANA_STYLE_LOCK`` /
+    ``VICTOR_KANE_CHARACTER_SPEC`` literals in
     ``app/nanobanana_prompt_rules.py``.
+
+    **Không có ``negative_prompt``** (D-150): Nano Banana không có field negative
+    prompt, và viết "no X" vào prompt khiến model vẫn đọc thấy "X". Mọi ràng
+    buộc "tránh" được diễn đạt bằng positive framing.
     """
 
     image_rules: str = ""
-    negative_prompt: str = ""
     style_lock: str = ""
     character_spec: str = ""
+    background_prompt_guide: str = ""
+    character_prompt_guide: str = ""
+    prompt_output_format: str = ""
     source: str = ""
 
 
@@ -1665,13 +1671,6 @@ def _parse_image_rules(ctx: _Context) -> ImageRulesConfig:
         doc.get("image_rules"),
         fix="khai báo khối luật prompt (multi-line string) cho storyboard LLM.",
     )
-    negative_prompt = _require_text(
-        ctx,
-        path,
-        "negative_prompt",
-        doc.get("negative_prompt"),
-        fix="khai báo negative prompt cho Nano Banana.",
-    )
     style_lock = _require_text(
         ctx,
         path,
@@ -1686,11 +1685,34 @@ def _parse_image_rules(ctx: _Context) -> ImageRulesConfig:
         doc.get("character_spec"),
         fix="khai báo mô tả ngoại hình nhân vật chính cho mệnh đề 'Subject:'.",
     )
+    background_prompt_guide = _require_text(
+        ctx,
+        path,
+        "background_prompt_guide",
+        doc.get("background_prompt_guide"),
+        fix="khai báo cách viết prompt NỀN cho Nano Banana (nạp vào system của LLM).",
+    )
+    character_prompt_guide = _require_text(
+        ctx,
+        path,
+        "character_prompt_guide",
+        doc.get("character_prompt_guide"),
+        fix="khai báo cách viết prompt NHÂN VẬT cho Nano Banana (nạp vào system của LLM).",
+    )
+    prompt_output_format = _require_text(
+        ctx,
+        path,
+        "prompt_output_format",
+        doc.get("prompt_output_format"),
+        fix="khai báo cấu trúc JSON mà LLM phải trả về khi viết prompt ảnh.",
+    )
     return ImageRulesConfig(
         image_rules=image_rules,
-        negative_prompt=negative_prompt,
         style_lock=style_lock,
         character_spec=character_spec,
+        background_prompt_guide=background_prompt_guide,
+        character_prompt_guide=character_prompt_guide,
+        prompt_output_format=prompt_output_format,
         source=ctx.rel(path),
     )
 

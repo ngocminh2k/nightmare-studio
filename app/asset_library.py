@@ -22,10 +22,9 @@ Metadata JSON lưu `label` (tên có dấu, đọc được), `prompt` (để si
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from .mode_c import ascii_slug
 
@@ -120,18 +119,30 @@ def find_by_prompt_hint(
 ) -> LibraryEntry | None:
     """Tìm ảnh có `label` chứa từ khoá trong `hint` (dùng khi LLM không điền label).
 
-    Ví dụ hint = "hầm bê tông ẩm" ⇒ tìm ảnh có label chứa "hầm".
+    Ví dụ hint = "hầm bê tông ẩm" ⇒ tìm ảnh có label "hầm".
+
+    So khớp theo **từ** (không phải chuỗi con): "hầm bê tông" phải khớp "hầm",
+    không được khớp "hầmxyz". Ưu tiên nhãn **cụ thể hơn** (nhiều từ khớp hơn).
     """
-    needle = _match_key(hint)
-    if not needle:
+    needle_words = set(_match_words(hint))
+    if not needle_words:
         return None
     best: LibraryEntry | None = None
+    best_score = 0
     for entry in list_library(project_id, kind=kind, root=root):
-        haystack = _match_key(entry.label)
-        if needle in haystack:
-            # Khớp càng ngắn càng tốt (nhãn cụ thể hơn).
-            if best is None or len(haystack) < len(_match_key(best.label)):
-                best = entry
+        label_words = set(_match_words(entry.label))
+        if not label_words:
+            continue
+        score = len(needle_words & label_words)
+        if not score:
+            continue
+        if score > best_score or (
+            score == best_score
+            and best is not None
+            and len(label_words) < len(set(_match_words(best.label)))
+        ):
+            best = entry
+            best_score = score
     return best
 
 
@@ -198,6 +209,12 @@ def _match_key(text: str) -> str:
     """Khoá so khớp: bỏ dấu, chữ thường, gạch dưới → dấu cách."""
     slug = ascii_slug(text)
     return slug.replace("_", " ")
+
+
+def _match_words(text: str) -> list[str]:
+    """Danh sách từ để so khớp (đã bỏ dấu, chữ thường)."""
+    key = _match_key(text)
+    return [word for word in key.split() if word]
 
 
 def _now() -> str:

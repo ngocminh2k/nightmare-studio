@@ -2,7 +2,6 @@ import json
 from pathlib import Path
 
 from app.jobs import JobRunner, build_storyboard_scenes
-from app.nanobanana_prompt_rules import NANOBANANA_NEGATIVE_PROMPT
 from app.repository import StudioRepository
 
 
@@ -307,9 +306,11 @@ def test_storyboard_job_uses_the_llm_scene_table_and_builds_nano_banana_prompts(
     assert "16:9" in scenes[0]["prompt"]
     assert "STYLE LOCK" in scenes[0]["prompt"]
     assert "A frightened man faces an opening door in a dim corridor." in scenes[0]["prompt"]
-    assert scenes[0]["negative_prompt"] == NANOBANANA_NEGATIVE_PROMPT
+    # D-150: không còn negative prompt trong scene — Nano Banana không có field
+    # đó, và viết "no X" vào prompt khiến model vẫn đọc thấy "X".
+    assert "negative_prompt" not in scenes[0]
     assert "120-180 characters" in provider.messages[0][0]["content"]
-    assert "NANO BANANA 2 / PRO IMAGE RULES" in provider.messages[0][0]["content"]
+    assert "NANO BANANA 3" in provider.messages[0][0]["content"]
     assert "2.5D dark comic-book illustration" in provider.messages[0][0]["content"]
 
 

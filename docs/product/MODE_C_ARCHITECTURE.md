@@ -487,3 +487,67 @@ through rotten meat."*
 
 OQ-26…OQ-30 ở `PRODUCT_DECISIONS.md` §5.3d vẫn treo. **OQ-26** và **OQ-27**
 giờ có tác động thật (xem §13.4) vì bộ ảnh là bước tốn tiền nhất của Mode C.
+
+### 13.8 Hợp đồng "khoá asset" — sửa sau lần chạy thật hỏng (2026-12-18, D-152/D-153)
+
+Tập `8c9eff4a` (96 scene, 25 ảnh Gemini thật) **hỏng ở bước ⑥**:
+`ModeCAssetError: scene spec thiếu layer bắt buộc ['character']`.
+
+Đọc `llm_call_traces` cho thấy **3 triệu chứng, 1 nguyên nhân gốc** — *code và
+LLM không có hợp đồng về "khoá asset"*:
+
+| # | Triệu chứng (đo thật) | Nguyên nhân |
+|---|---|---|
+| 1 | Trace ghi `Asset có sẵn: - chưa có` dù DB có 25 row | `scene_asset_key()` giữ dấu (`background_bg_01_hầm`) còn `asset_filename()` dùng `ascii_slug()` (`background_bg_01_ham.png`) ⇒ **khoá DB ≠ tên file trên đĩa** |
+| 2 | LLM trả `"background": "Toàn cảnh rừng Appalachia xanh thẫm…"` (mô tả, không phải khoá) | 9Router **không** có `responseSchema` ⇒ schema chỉ ép **bằng prompt**, mà prompt ⑥ không nhắc khoá |
+| 3 | `scene["subject"]` rỗng **0/96** | `_scene_lines()` chỉ gửi `number: narration` ⇒ LLM không được yêu cầu viết |
+
+**Sửa:**
+
+| Mục | Thay đổi |
+|---|---|
+| Khoá asset | `scene_asset_key()` → `ascii_slug()` ⇒ **khoá = tên file bỏ extension = khoá thư viện ảnh** (D-152). Helper mới `asset_key_map()` đọc `metadata_json["asset_key"]` |
+| Bước ③ | Schema + prompt bắt buộc `subject` + `environment`; LLM bỏ trống ⇒ **code suy ra** (`infer_subject()` / `infer_environment()`) |
+| Bước ⑤ | **1 ảnh/nhân vật** (PO chốt 2026-12-18) — tư thế đa dạng do **code** chọn ở bước ⑥ qua biến CSS + motion. Nhân vật **không có mặt** trong bất kỳ scene nào ⇒ không sinh ảnh |
+| Bước ⑥ | `build_scene_assets()` — **code** gán nền theo **cụm nền** + nhân vật theo `subject`; scene không có nhân vật ⇒ không gán layer `character`. LLM chỉ chọn **layer phụ**, khoá phải **có thật** trong `asset_paths`; code ghi đè `assets` + `duration_seconds` ⇒ **LLM không thể làm hỏng tập** |
+| Template | `comic_scene_v2.html` (PO chốt: 1 template cho cả tập) — **không** phải `comic_parallax_v1`: template đó dùng `.clip img { object-fit: cover }` ⇒ ảnh nhân vật PNG **nền trong suốt** sẽ phủ kín khung |
+| Biến template | Code **luôn** gán `char_height` / `char_align` / `char_opacity` — thiếu ⇒ placeholder `{{char_height}}` sót trong HTML ⇒ HyperFrames fail |
+
+**Vì sao Mode B không dính:** Mode B đã publish (`d9baaf30`, 136 scene / 20 nền)
+**code** tự gán asset — `bg_06_keeper_desk.png` dùng 15 lần, không LLM nào chọn sai.
+
+**Migrate dữ liệu cũ:** `scripts/migrate-mode-c-asset-keys.py` (idempotent, `--dry-run`).
+Đã chạy: 7 asset có dấu + 7 file trên đĩa đổi tên ⇒ **25/25 khoá trỏ tới file
+tồn tại**.
+
+### 13.9 Giới hạn thật của 9Router — đo, không đoán (D-154)
+
+Lần chạy thứ ba (`61e1ec78`) lộ ra: bước ③ chỉ nhận **24/86** scene (`finish_reason:
+"stop"`, `completion_tokens: 5175`) ⇒ 62 scene không có mô tả hình ⇒ ra nền trống.
+
+**Đo trực tiếp** (`scripts/probe-9router-models.py`):
+
+| Cách gọi | `finish_reason` | `completion_tokens` | Kết luận |
+|---|---|---|---|
+| `max_tokens: 500` | `length` | 500 | bị cắt cụt |
+| `max_tokens: 50000` | `stop` | 8.586 (`minh`) / 947 (`laguna`) | **không ai chạm trần** |
+
+⇒ **KHÔNG** phải trần token của 9Router. Nguyên nhân thật: `timeout_s: 120` khiến
+`minh` timeout ở prompt lớn ⇒ lùi sang `laguna-xs-2.1` ⇒ model đó **tự dừng**.
+
+| Model | prompt ngắn | JSON 20 scene |
+|---|---|---|
+| `minh` (combo) | 157,7s | 207,3s |
+| `nvidia/poolside/laguna-xs-2.1` | 5,7s | **17,3s** |
+| `nvidia/minimaxai/minimax-m3.1-flash` | 42,2s | timeout |
+
+**Sửa:** (1) **chia lô 20 scene/lô** cho bước ③ + ④ · (2) `timeout_s: 120 → 300` ·
+(3) **`max_tokens: 50000` tường minh** trong `config/providers.yaml` (trước đó **không**
+set ⇒ phụ thuộc mặc định 9Router) · (4) `default_joints` cho rig trong
+`acting_direction.yaml` (LLM bỏ trống `active_joints` ⇒ validate fail ⇒ vứt cả
+lời gọi 5 phút) · (5) scene LLM **không** trả về ở bước ④ ⇒ code điền chỉ đạo tối
+thiểu (validate của `acting_direction` **không** bắt được scene *thiếu*).
+
+**Thêm:** "bỏ trần số nền" (PO chốt 2026-12-17) **KHÔNG** có nghĩa "không gom" —
+40/96 scene không biết nơi chốn ⇒ mỗi scene một cụm ⇒ **50 nền**. Sửa: scene không
+biết nơi chốn ⇒ gom vào cụm của scene **liền trước** ⇒ **10 cụm**.

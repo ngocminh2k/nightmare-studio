@@ -1,32 +1,38 @@
-# config/prompt/image_rules.yaml — văn bản prompt gửi cho LLM / Nano Banana
+# config/prompt/image_rules.yaml — nguồn sự thật DUY NHẤT về prompt ảnh (D-151)
+#
+# Một lý thuyết prompt ảnh cho **toàn hệ thống**: Nano Banana. Mode A (Google Flow)
+# và Mode C (Gemini direct) dùng **cùng** cách viết prompt, chỉ khác **provider**.
 #
 # Thay các hằng trong app/nanobanana_prompt_rules.py:
 #   · NANOBANANA_IMAGE_RULES      — khối luật prompt dán vào system prompt của storyboard LLM
-#   · NANOBANANA_NEGATIVE_PROMPT  — negative prompt gửi cho Nano Banana
 #   · NANOBANANA_STYLE_LOCK       — câu STYLE LOCK chèn vào prompt dương
 #   · VICTOR_KANE_CHARACTER_SPEC  — mô tả ngoại hình nhân vật chính
 #
 # Đây là *prompt copy* (ngôn ngữ mô tả), không phải luật kiểm tra — nhưng nó cũng là
 # nội dung: PO muốn đổi art direction thì sửa YAML, không sửa và deploy code
-# (D-96). Giá trị chép NGUYÊN từ code cũ.
-version: 1
+# (D-96).
+#
+# ⚠ KHÔNG CÓ NEGATIVE PROMPT (D-150). Google ghi rõ cho Nano Banana: *"use positive
+# framing: describe what you want, not what you don't want (e.g. 'empty street'
+# instead of 'no cars')"*, và Nano Banana **không có** field negative prompt. Viết
+# "no text / no watermark / not photorealistic" vào prompt ⇒ model vẫn ĐỌC THẤY các
+# từ đó ⇒ dễ ra ảnh có watermark, hoặc bị kéo về photorealistic.
+#
+# ⇒ Mọi ràng buộc "tránh" đều được diễn đạt bằng **positive framing**: mô tả trạng
+# thái mong muốn thay vì liệt kê thứ không muốn.
+version: 2
 
 image_rules: |
-  NANO BANANA 2 / PRO IMAGE RULES
-  - Create exactly one full-bleed 16:9 still image; never a grid, contact sheet, split screen, panel, caption, watermark, or text.
-  - STYLE LOCK: 2.5D dark comic-book illustration, tightly inked linework, painterly cel shading, cinematic chiaroscuro, volumetric haze. Never photorealistic, anime, or 3D render.
+  NANO BANANA 3 — PROMPT RULES
+  - Create exactly one full-bleed 16:9 still frame — one continuous scene, never a grid, contact sheet, split screen, panel, or montage.
+  - STYLE LOCK: 2.5D dark comic-book illustration, tightly inked linework, painterly cel shading, cinematic chiaroscuro, volumetric haze.
+  - Describe in full sentences, not loose keywords. Name the subject, the setting, the materials, the light, the camera angle, and the palette.
+  - Put the most important detail first — the model weighs early words more heavily.
   - State one clear subject with visible age, build, clothing, expression, and physical action; do not rely on a proper name for identity.
   - Lighting and color palette MUST match the scene's emotional beat: horror/dread → cold blue-grey with deep shadow; revelation/shock → harsh rim light; warmth/memory → amber; violence → red-black.
   - Keep the composition legible: one dominant action, uncluttered silhouette, no competing focal subjects.
-  - Negative prompt must reject: text, watermark, collage, duplicate subjects, malformed hands or limbs, unreadable faces, oversaturation, styles outside the lock.
+  - Write only what you want to see. Describe the clean empty state instead of naming what to avoid ("an unmarked image with clean empty edges" rather than "no watermark").
   - If a Victor reference image is supplied, preserve his face, hair, black coat with fur collar, red vest, and silver ring; do not copy the reference layout or force Victor into absent scenes.
-  - Nano Banana 2: default for high-volume scenes. Nano Banana Pro: difficult compositions, fidelity-critical identity/style matching, final hero frames.
-
-negative_prompt: >-
-  text, watermark, caption, title, label, logo, split screen, grid, contact sheet, montage,
-  multiple angles, collage, duplicate subjects, malformed limbs, deformed fingers, extra hands,
-  missing limbs, mutated anatomy, distorted faces, unreadable features, blurry, oversaturated colors,
-  photorealistic, 3D render, anime, CGI
 
 # Câu STYLE LOCK chèn vào prompt dương (app/nanobanana_prompt_rules.py).
 style_lock: >-
@@ -39,7 +45,64 @@ character_spec: >-
   dark charcoal wool coat with prominent black fur collar, deep red vest, silver ring,
   composed cold observant expression
 
+# ── Cách viết prompt ảnh (dùng để dạy LLM viết prompt) ────────────────────
+# Nạp vào system instruction của lời gọi LLM viết prompt ảnh (Mode C).
+
+background_prompt_guide: >-
+  You are an art director writing complete, self-contained ENGLISH image prompts
+  for Nano Banana 3 (Gemini image). Your prompt will be sent VERBATIM to the
+  image generator with no code wrapper, so every prompt must be complete on its own:
+  1. ALWAYS write in pure, vivid ENGLISH full sentences (never Vietnamese, never loose keywords).
+  2. EMPTY UNINHABITED ENVIRONMENT ONLY: this image is a standalone 2.5D background
+     plate layered behind separate character sprites. Describe ONLY the empty space,
+     architecture, terrain, weather, vehicles, lighting, and props. Use positive framing
+     for an uninhabited, deserted location — NEVER include people, narrators, drivers,
+     silhouettes, hands, boots, or characters, even if the scene hints mention them.
+  3. Put the most important spatial and atmospheric details FIRST.
+  4. Naturally include "16:9" widescreen full-bleed single continuous still framing,
+     scene-specific lighting (using clear lighting terms such as chiaroscuro, moonlight,
+     lantern, or lighting that match that exact location and time of day), and a
+     restrained horror color palette fitting the scene (grounding it with tones such as
+     charcoal, slate blue, amber, crimson, ivory, or deep shadow where natural).
+  5. Positive framing ONLY — describe what IS present ("an unmarked full-bleed image
+     with clean edges"), never list things to avoid.
+  6. End EVERY prompt with the exact project lock sentence:
+     "STYLE LOCK: <project style_lock>." (once, never duplicated).
+
+character_prompt_guide: >-
+  You are an art director writing complete, self-contained ENGLISH character sprite
+  prompts for Nano Banana 3 (Gemini image). Your prompt will be sent VERBATIM to the
+  image generator with no code wrapper, so every prompt must be complete on its own:
+  1. ALWAYS write in pure, vivid ENGLISH full sentences (never Vietnamese, never loose keywords).
+  2. Describe ONLY the specific character given in this item using THAT character's own
+     appearance profile, build, age, expression, and wardrobe. NEVER copy traits from any
+     other character and NEVER double-layer conflicting garments (follow one consistent vest/waistcoat).
+  3. HANDS & PROPS RULE (CRITICAL): obey `Current state/pose` strictly for what is in the
+     character's hands. If it says hands empty (neutral base sprite), keep BOTH hands completely
+     empty (wearing only clothing and worn accessories like a ring — omit notebooks, maps,
+     flashlights, or other hand-held props even if listed in the profile). If it specifies a
+     required prop/action, hold ONLY that exact prop naturally with realistic two-hand anatomy
+     and leave the other hand empty or supporting that single action.
+  4. If this character is Victor Kane (or an investigator with a reference sheet), naturally
+     include "matching reference image character identity" together with his signature wardrobe
+     (dark charcoal wool coat, black fur collar, waistcoat/vest, silver ring).
+  5. Frame as a single 16:9 isolated three-quarter or full-body character figure on a
+     clean transparent background, with scene-appropriate lighting (chiaroscuro, lantern,
+     moonlight, or directional lighting) and a restrained horror palette (charcoal, slate
+     blue, amber, crimson, or deep shadow).
+  6. Positive framing ONLY — describe what IS visible, never use "no ..." phrasing.
+  7. End EVERY prompt with the exact project lock sentence:
+     "STYLE LOCK: <project style_lock>." (once, never duplicated).
+
+#: Cấu trúc JSON LLM phải trả về khi viết prompt ảnh.
+prompt_output_format: >-
+  {"assets": [{"label": "<exact label from the list>", "prompt": "<complete standalone English Nano Banana 3 prompt>"}]}
+
 rationale: >
-  Prompt copy là nội dung, không phải logic: đổi câu chữ trong hướng dẫn cho LLM hay
-  danh sách phủ định chỉ đổi chất lượng đầu ra, không đổi hợp đồng của hệ thống.
-  Vì vậy nó nằm ở config cùng với các luật còn lại (D-96).
+  Prompt copy là nội dung, không phải logic: đổi câu chữ trong hướng dẫn cho LLM chỉ
+  đổi chất lượng đầu ra, không đổi hợp đồng của hệ thống. Vì vậy nó nằm ở config
+  cùng với các luật còn lại (D-96).
+
+  D-151: gộp về MỘT nguồn — đường Flow (Mode A) và Gemini direct (Mode C) dùng
+  cùng lý thuyết Nano Banana, chỉ khác provider. D-150: bỏ negative prompt vì
+  Nano Banana không có field đó và viết từ phủ định khiến model đọc thấy chúng.
