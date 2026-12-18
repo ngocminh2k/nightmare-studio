@@ -588,8 +588,20 @@ def ensure_voicestudio_engine(
     *,
     timeout_s: float = 60.0,
 ) -> dict:
-    """Select active TTS backend on VoiceStudio (``omnivoice`` / ``cosyvoice``)."""
+    """Select active TTS backend on VoiceStudio (``omnivoice`` / ``cosyvoice``).
+
+    Checks ``GET /health`` first: if ``backend_id`` is already active (e.g. on a
+    LAN node where ``POST /engines/select`` is loopback-only), returns without
+    issuing a switch request.
+    """
     clean_base, auth_headers = parse_voicestudio_endpoint(base_url)
+    try:
+        with urlopen(Request(f"{clean_base}/health", headers=auth_headers, method="GET"), timeout=10.0) as hresp:
+            health = json.loads(hresp.read().decode("utf-8"))
+        if str(health.get("engine") or "").strip().lower() == backend_id.strip().lower():
+            return {"family": "tts", "active": backend_id, "already_active": True, **health}
+    except Exception:
+        pass
     endpoint = f"{clean_base}/engines/select"
     req = Request(
         endpoint,
