@@ -65,12 +65,12 @@ def test_post_returns_parsed_json():
 
     assert result == {"data": [{"url": STORY_URL}]}
     request = mock_open.call_args[0][0]
-    assert request.full_url == "https://api.firecrawl.dev/v1/search"
+    assert request.full_url == "https://api.firecrawl.dev/v2/search"
     assert request.headers["Authorization"] == "Bearer test-key"
 
 
 def test_post_wraps_http_error():
-    error = HTTPError("https://api.firecrawl.dev/v1/search", 402, "Payment Required", {}, None)
+    error = HTTPError("https://api.firecrawl.dev/v2/search", 402, "Payment Required", {}, None)
 
     with patch("app.firecrawl_discovery.urlopen", side_effect=error):
         with pytest.raises(RuntimeError, match="Firecrawl /search HTTP 402"):
@@ -216,3 +216,22 @@ def test_provider_available_depends_on_api_key(monkeypatch):
 
     monkeypatch.delenv("FIRECRAWL_API_KEY", raising=False)
     assert FirecrawlSourceProvider.available() is False
+
+
+def test_discover_firecrawl_batch_deduplicates_and_skips_sequels():
+    from app.firecrawl_discovery import discover_firecrawl_batch
+
+    body = "A chilling paragraph of horror narration. " * 40
+    payload = {
+        "data": [
+            {"url": "https://www.reddit.com/r/nosleep/comments/1/story_one/", "title": "The Night Shift", "markdown": body},
+            {"url": "https://www.reddit.com/r/nosleep/comments/2/story_part2/", "title": "The Night Shift (Part 2)", "markdown": body},
+            {"url": "https://www.reddit.com/r/nosleep/comments/1/story_one/", "title": "Duplicate", "markdown": body},
+            {"url": "https://www.reddit.com/r/nosleep/comments/3/story_three/", "title": "The Locked Cellar", "markdown": body},
+        ]
+    }
+    with patch("app.firecrawl_discovery.urlopen", return_value=_FakeResponse(payload)):
+        stories = discover_firecrawl_batch(set(), count=2)
+
+    assert len(stories) == 2
+    assert [s.title for s in stories] == ["The Night Shift", "The Locked Cellar"]
