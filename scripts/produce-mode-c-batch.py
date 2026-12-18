@@ -26,7 +26,7 @@ load_dotenv(project_root / ".env")
 
 from app.domain import EpisodeStatus  # noqa: E402
 from app.firecrawl_discovery import discover_firecrawl_batch  # noqa: E402
-from app.jobs import JobRunner  # noqa: E402
+from app.jobs import JobRunner, clip_duration_seconds  # noqa: E402
 from app.mode_b import render_clip, resolve_template  # noqa: E402
 from app.mode_c import GeminiBridge, asset_key_map, load_mode_c_prompts  # noqa: E402
 from app.mode_c_pipeline import (  # noqa: E402
@@ -38,7 +38,6 @@ from app.mode_c_pipeline import (  # noqa: E402
     extract_episode_cast,
 )
 from app.platform.registry import ProviderRegistry  # noqa: E402
-from app.production import EpisodeProductionService  # noqa: E402
 from app.repository import StudioRepository  # noqa: E402
 from app.sfx_mixer import DEFAULT_SFX_DIR, discover_sfx_catalog, plan_episode_sfx  # noqa: E402
 
@@ -155,21 +154,23 @@ def _produce_single_episode(
     t_ep = time.time()
 
     runner = JobRunner(repo)
-    service = EpisodeProductionService(repo, runner)
 
-    # 1. Rewrite -> Storyboard -> Step 4 Acting (auto-approve script)
+    # 1. Rewrite -> auto-approve script -> Storyboard + Step 4 Acting
     ep = repo.get_episode(ep_id)
     if ep["status"] in (
         EpisodeStatus.DISCOVERED.value,
         EpisodeStatus.SELECTED.value,
         EpisodeStatus.REWRITTEN.value,
-        EpisodeStatus.AWAITING_SCRIPT_REVIEW.value,
     ):
-        service.resume(ep_id, approve_all=True, stop_after="rewrite")
-        ep = repo.get_episode(ep_id)
-        if ep["status"] == EpisodeStatus.AWAITING_SCRIPT_REVIEW.value:
-            repo.add_review(ep_id, "script", "approved", "Batch auto-approve")
-            repo.transition_episode(ep_id, EpisodeStatus.SCRIPT_APPROVED, note="Batch approved")
+        job = runner.enqueue(ep_id, "rewrite")
+        res = runner.run(job["id"])
+        if res.get("status") != "completed":
+            raise RuntimeError(f"rewrite failed for {ep_id}: {res.get('error')}")
+    ep = repo.get_episode(ep_id)
+    if ep["status"] == EpisodeStatus.AWAITING_SCRIPT_REVIEW.value:
+        repo.add_review(ep_id, "script", "approved", "Batch auto-approve")
+        repo.transition_episode(ep_id, EpisodeStatus.SCRIPT_APPROVED, note="Batch approved")
+
     ep = repo.get_episode(ep_id)
     if not (ep.get("storyboard") and repo.get_acting_direction(ep_id)):
         job = runner.enqueue(ep_id, "storyboard")
@@ -193,11 +194,16 @@ def _produce_single_episode(
     )
     cast = _ensure_cast_and_sfx(repo, bridge, ep, out_dir)
 
-    # 3. Step 5 (100% LLM English prompts + Gemini 2K assets) + Step 6 (acting-directed specs)
+    # 3. Auto-approve assets -> Step 5 (100% LLM English prompts + Gemini 2K) + Step 6 (specs)
     ep = repo.get_episode(ep_id)
-    if ep["status"] in (EpisodeStatus.STORYBOARDED.value, EpisodeStatus.AWAITING_ASSET_REVIEW.value) or not repo.list_specs(ep_id):
-        if ep["status"] == EpisodeStatus.AWAITING_ASSET_REVIEW.value:
-            repo.add_review(ep_id, "assets", "approved", "Batch auto-approve")
+    if ep["status"] == EpisodeStatus.STORYBOARDED.value:
+        repo.transition_episode(ep_id, EpisodeStatus.AWAITING_ASSET_REVIEW, note="Batch ready for asset review")
+        ep = repo.get_episode(ep_id)
+    if ep["status"] == EpisodeStatus.AWAITING_ASSET_REVIEW.value:
+        repo.add_review(ep_id, "assets", "approved", "Batch auto-approve Gemini 2K")
+        repo.transition_episode(ep_id, EpisodeStatus.ASSETS_APPROVED, note="Batch approved Gemini 2K")
+        ep = repo.get_episode(ep_id)
+    if ep["status"] == EpisodeStatus.ASSETS_APPROVED.value:
         job = runner.enqueue(ep_id, "assets")
         res = runner.run(job["id"])
         if res.get("status") != "completed":
@@ -291,7 +297,15 @@ def _produce_single_episode(
     if edl_path.is_file():
         edl = json.loads(edl_path.read_text(encoding="utf-8"))["edl"]
     else:
-        edl = build_edl(bridge, prompts, scenes=scenes)
+        source_durations = {sn: clip_duration_seconds(Path(path)) for sn, path in clips_map.items()}
+        target_durations = {int(sc["number"]): float(sc.get("target_duration_seconds") or 5.0) for sc in scenes}
+        edl = build_edl(
+            bridge,
+            prompts,
+            scenes=scenes,
+            source_durations=source_durations,
+            target_durations=target_durations,
+        )
         edl_path.write_text(json.dumps({"episode_id": ep_id, "edl": edl}, indent=2), encoding="utf-8")
 
     assemble_final(plan=edl, clips=clips_map, output_dir=out_dir)
