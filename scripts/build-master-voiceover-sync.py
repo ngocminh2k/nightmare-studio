@@ -21,6 +21,13 @@ load_dotenv(project_root / ".env")
 
 from app.jobs import clip_duration_seconds
 from app.repository import StudioRepository
+from app.sfx_mixer import (
+    DEFAULT_SFX_DIR,
+    discover_sfx_catalog,
+    materialize_generated_sfx_cues,
+    mix_sfx_and_bgm_onto_track,
+    resolve_default_bgm,
+)
 from app.validation import validate_generated_video
 
 DEFAULT_EPISODE_ID = "a87b7580-84af-49b8-a658-36e94a851352"
@@ -28,11 +35,26 @@ FFMPEG = "ffmpeg"
 FFPROBE = "ffprobe"
 
 
-def resolve_episode_id() -> str:
-    """Episode to assemble: --episode-id > NIGHTMARE_EPISODE_ID > last known default."""
+def parse_args() -> argparse.Namespace:
+    """Parse CLI options: --episode-id, optional --audio-dir, --output-name, --sfx-plan, --bgm."""
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--episode-id", default=os.environ.get("NIGHTMARE_EPISODE_ID", DEFAULT_EPISODE_ID))
-    return parser.parse_known_args()[0].episode_id
+    parser.add_argument("--audio-dir", default="audio", help="Subdir under output_dir containing scene-NNN.mp3")
+    parser.add_argument(
+        "--output-name",
+        default="final_master_with_voiceover.mp4",
+        help="Output master MP4 filename inside output_dir",
+    )
+    parser.add_argument("--sfx-plan", default="", help="Optional path to sfx_plan.json (auto-detected if present)")
+    parser.add_argument("--bgm", default="", help="Optional horror BGM track path (auto-detected when SFX/BGM enabled)")
+    parser.add_argument("--no-bgm", action="store_true", help="Disable horror BGM auto-ducking bed")
+    parser.add_argument("--bgm-volume", type=float, default=0.14, help="BGM volume before sidechain ducking")
+    return parser.parse_known_args()[0]
+
+
+def resolve_episode_id() -> str:
+    """Episode to assemble: --episode-id > NIGHTMARE_EPISODE_ID > last known default."""
+    return parse_args().episode_id
 
 
 def get_duration(path: Path) -> float:
@@ -44,9 +66,10 @@ def get_duration(path: Path) -> float:
 
 
 def main() -> int:
-    episode_id = resolve_episode_id()
+    args = parse_args()
+    episode_id = args.episode_id
     out_dir = project_root / "data" / "outputs" / episode_id
-    audio_dir = out_dir / "audio"
+    audio_dir = Path(args.audio_dir) if Path(args.audio_dir).is_absolute() else (out_dir / args.audio_dir)
     clips_dir = out_dir / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
 
@@ -153,10 +176,46 @@ def main() -> int:
     master_track_dur = get_duration(master_track)
     print(f"-> Master synchronized audio track created: {master_track_dur:.3f}s ({master_track.stat().st_size:,} bytes)")
 
-    # Step 3: Mux with final_no_voiceover.mp4 into final_master_with_voiceover.mp4
+    # Optional Step 2b: Mix curated SFX cues + auto-ducked dark horror BGM bed
+    sfx_plan_path = Path(args.sfx_plan) if args.sfx_plan else (out_dir / "sfx_plan.json")
+    sfx_cues: list[dict] = []
+    if sfx_plan_path.is_file():
+        raw_plan = json.loads(sfx_plan_path.read_text(encoding="utf-8"))
+        sfx_cues = raw_plan.get("cues", raw_plan) if isinstance(raw_plan, dict) else list(raw_plan)
+
+    bgm_track: Path | None = None
+    if not args.no_bgm:
+        if args.bgm:
+            bgm_track = Path(args.bgm)
+        elif sfx_cues:
+            bgm_track = resolve_default_bgm()
+
+    if sfx_cues or bgm_track is not None:
+        catalog = discover_sfx_catalog(DEFAULT_SFX_DIR)
+        sfx_cues, catalog = materialize_generated_sfx_cues(sfx_cues, catalog=catalog)
+        print(
+            f"\n[Step 2b] Mixing {len(sfx_cues)} SFX cue(s)"
+            + (f" + auto-ducked BGM ({bgm_track.name}, vol={args.bgm_volume:.2f})" if bgm_track else "")
+            + "..."
+        )
+        mixed_track = out_dir / "master_synchronized_with_sfx_bgm.wav"
+        mix_sfx_and_bgm_onto_track(
+            master_track,
+            timeline=timeline,
+            sfx_cues=sfx_cues,
+            catalog=catalog,
+            output_wav=mixed_track,
+            bgm_track=bgm_track,
+            bgm_volume=args.bgm_volume,
+            ffmpeg_path=FFMPEG,
+        )
+        mixed_track.replace(master_track)
+        print(f"-> Master sound-designed track ready: {master_track.stat().st_size:,} bytes")
+
+    # Step 3: Mux with final_no_voiceover.mp4 into output master
     print("\n[Step 3/4] Muxing master video with synchronized VoiceStudio voiceover...")
-    master_vo = out_dir / "final_master_with_voiceover.mp4"
-    temp_vo = out_dir / "final_master_temp.mp4"
+    master_vo = out_dir / args.output_name
+    temp_vo = out_dir / f".tmp_{args.output_name}"
 
     mux_cmd = [
         FFMPEG, "-y",
@@ -190,13 +249,15 @@ def main() -> int:
         dur = item["rendered_duration"]
         seg_audio = temp_dir / f"seg-{num:03d}.wav"
 
-        # Slice video from final_no_voiceover and attach voiced audio segment
+        # Slice video + synchronized audio directly from master_track so clips carry SFX + BGM too
         slice_cmd = [
             FFMPEG, "-y",
             "-ss", f"{start_t:.4f}",
             "-t", f"{dur:.4f}",
             "-i", str(final_no_vo),
-            "-i", str(seg_audio),
+            "-ss", f"{start_t:.4f}",
+            "-t", f"{dur:.4f}",
+            "-i", str(master_track),
             "-map", "0:v:0",
             "-map", "1:a:0",
             "-c:v", "copy",

@@ -42,6 +42,23 @@ adapters:
     response:
       mode: binary                   # trả thẳng bytes audio
 
+  # VoiceStudio / CosyVoice 3 chạy LOCAL trên GPU (:3900) — hỗ trợ `instruct` cảm xúc tự do.
+  # Không gửi `num_step` / `guidance_scale` vì CosyVoice từ chối 2 tham số riêng của OmniVoice.
+  voicestudio_cosyvoice:
+    kind: openai_compatible
+    base_url: "${NIGHTMARE_VOICE_STUDIO_URL:-http://127.0.0.1:3900}"
+    path: /v1/audio/speech
+    method: POST
+    auth: none
+    timeout_s: 600
+    limits:
+      concurrency: 1
+      cooldown_s: 2
+    extra_body:
+      language: en
+    response:
+      mode: binary
+
   # Ví dụ "cắm được endpoint khác": OpenAI Cloud TTS.
   openai_tts:
     kind: openai_compatible
@@ -91,6 +108,19 @@ voices:
     limits:
       max_words_per_request: 26      # đo trên GPU 4GB: >26 từ ⇒ dễ vượt 300s
       pause_between_requests_s: 5
+    cache: true
+
+  mrkane_cosyvoice:
+    adapter: voicestudio_cosyvoice
+    params:
+      voice: mrkane
+      model: cosyvoice
+      format: mp3
+      speed: 0.88
+    dsp: warm_broadcast_v1
+    limits:
+      max_words_per_request: 32
+      pause_between_requests_s: 2
     cache: true
 
   # Ví dụ giọng cloud — cùng interface, DSP riêng (D-103: giọng là khái niệm của config).
