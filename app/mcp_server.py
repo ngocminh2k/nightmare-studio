@@ -232,9 +232,7 @@ async def handle_mcp_jsonrpc(
                 session_id,
             )
         except Exception as exc:
-            logging.getLogger("nightmare_studio.mcp").error(
-                "MCP tool %s failed: %s", tool_name, traceback.format_exc()
-            )
+            logging.getLogger("nightmare_studio.mcp").error("MCP tool %s failed: %s", tool_name, traceback.format_exc())
             return (
                 {
                     "jsonrpc": "2.0",
@@ -262,10 +260,10 @@ async def mcp_streamable_http(request: Request):
     """Standard MCP Streamable HTTP endpoint (JSON-RPC 2.0) for `agy` & ACP clients."""
     try:
         payload = await request.json()
-    except Exception as exc:
+    except Exception:
         return JSONResponse(
             status_code=400,
-            content={"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Invalid JSON: {exc}"}},
+            content={"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid JSON payload"}},
         )
     incoming_sid = request.headers.get("mcp-session-id")
     if isinstance(payload, list):

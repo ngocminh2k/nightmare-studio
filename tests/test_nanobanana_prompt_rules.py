@@ -230,9 +230,7 @@ def test_image_prompt_has_no_negative_framing():
     model vẫn ĐỌC THẤY "X" ⇒ dễ ra ảnh có watermark hoặc bị kéo về
     photorealistic. Ràng buộc "tránh" phải diễn đạt bằng positive framing.
     """
-    prompt = build_nanobanana_image_prompt(
-        {"shot_type": "wide_establishing", "visual_description": "a wet tunnel"}
-    )
+    prompt = build_nanobanana_image_prompt({"shot_type": "wide_establishing", "visual_description": "a wet tunnel"})
     lowered = prompt.lower()
     assert "never photorealistic" not in lowered
     assert "negative prompt" not in lowered

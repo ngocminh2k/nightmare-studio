@@ -79,11 +79,13 @@ class _FakeGeminiAdapter:
         return self.responses.pop(0)
 
     def generate_json(self, prompt, *, system_instruction="", schema=None, model=""):
-        self.calls.append(
-            {"kind": "json", "prompt": prompt, "system": system_instruction, "schema": schema}
-        )
+        self.calls.append({"kind": "json", "prompt": prompt, "system": system_instruction, "schema": schema})
         payload = self._next("json")
-        return payload, {"candidates": [{"content": {"parts": [{"text": json.dumps(payload)}]}}]}, model or self.text_model
+        return (
+            payload,
+            {"candidates": [{"content": {"parts": [{"text": json.dumps(payload)}]}}]},
+            model or self.text_model,
+        )
 
     def generate_text(self, prompt, *, system_instruction="", model=""):
         self.calls.append({"kind": "text", "prompt": prompt, "system": system_instruction})
@@ -91,9 +93,7 @@ class _FakeGeminiAdapter:
         return payload, {"candidates": [{"content": {"parts": [{"text": payload}]}}]}, model or self.text_model
 
     def generate_image(self, prompt, *, model="", aspect_ratio="1:1", image_size="2K", background="transparent"):
-        self.calls.append(
-            {"kind": "image", "prompt": prompt, "aspect_ratio": aspect_ratio, "background": background}
-        )
+        self.calls.append({"kind": "image", "prompt": prompt, "aspect_ratio": aspect_ratio, "background": background})
         payload = self._next("image")
         if isinstance(payload, Exception):
             raise payload
@@ -164,11 +164,7 @@ def test_gemini_adapter_parses_json_response(monkeypatch: pytest.MonkeyPatch) ->
 def test_gemini_adapter_rejects_non_json_text(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.platform.adapters import gemini as gemini_module
 
-    payload = {
-        "steps": [
-            {"type": "model_output", "content": [{"type": "text", "text": "not json"}]}
-        ]
-    }
+    payload = {"steps": [{"type": "model_output", "content": [{"type": "text", "text": "not json"}]}]}
     monkeypatch.setattr(
         gemini_module,
         "http_post_json",
@@ -187,9 +183,7 @@ def test_gemini_adapter_reads_image_base64(monkeypatch: pytest.MonkeyPatch) -> N
         "steps": [
             {
                 "type": "model_output",
-                "content": [
-                    {"type": "image", "data": base64.b64encode(png_bytes).decode("ascii")}
-                ],
+                "content": [{"type": "image", "data": base64.b64encode(png_bytes).decode("ascii")}],
             }
         ]
     }
@@ -250,9 +244,7 @@ def test_gemini_adapter_kwargs_carry_declared_models() -> None:
 def test_bridge_records_request_and_response() -> None:
     recorder = _RecordingRepository()
     adapter = _FakeGeminiAdapter([{"script": "text"}])
-    bridge = GeminiBridge(
-        adapter, repository=recorder, episode_id="ep-1", project_id="pr-1", text_adapter=adapter
-    )
+    bridge = GeminiBridge(adapter, repository=recorder, episode_id="ep-1", project_id="pr-1", text_adapter=adapter)
 
     result = bridge.generate_json("write_script", "prompt", schema=SCRIPT_SCHEMA)
 
@@ -356,9 +348,7 @@ def test_write_script_returns_prose() -> None:
     """Bước ② trả PROSE (guide gốc yêu cầu 1 khối văn bản), không phải JSON."""
     adapter = _FakeGeminiAdapter(["Victor bước vào."])
     bridge = GeminiBridge(adapter, repository=_RecordingRepository(), episode_id="ep-1", text_adapter=adapter)
-    script = write_script(
-        bridge, load_mode_c_prompts(), title="T", brand_bible="B", beats=[{"beat": "a"}]
-    )
+    script = write_script(bridge, load_mode_c_prompts(), title="T", brand_bible="B", beats=[{"beat": "a"}])
     assert script == "Victor bước vào."
 
 
@@ -388,9 +378,7 @@ def test_build_storyboard_splits_by_code_not_by_llm() -> None:
     ⇒ master 5,7 phút thay vì 15. Tập Mode B đã publish: 136 scene / 19,3 phút.
     """
     script = ". ".join(f"Câu {i} đủ dài để tách riêng thành một scene" for i in range(12))
-    adapter = _FakeGeminiAdapter(
-        [{"scenes": [{"number": 1, "visual_description": "v1", "shot_type": "wide"}]}]
-    )
+    adapter = _FakeGeminiAdapter([{"scenes": [{"number": 1, "visual_description": "v1", "shot_type": "wide"}]}])
     bridge = GeminiBridge(adapter, repository=_RecordingRepository(), episode_id="ep-1", text_adapter=adapter)
     scenes = build_storyboard(bridge, load_mode_c_prompts(), title="T", script=script)
 
@@ -536,24 +524,15 @@ def test_direct_acting_batched_covers_every_scene() -> None:
         [
             {
                 "summary": "",
-                "scenes": [
-                    {"scene_number": n, "subject_type": "human", "rig_mode": "none"}
-                    for n in range(1, 21)
-                ],
+                "scenes": [{"scene_number": n, "subject_type": "human", "rig_mode": "none"} for n in range(1, 21)],
             },
             {
                 "summary": "",
-                "scenes": [
-                    {"scene_number": n, "subject_type": "human", "rig_mode": "none"}
-                    for n in range(21, 41)
-                ],
+                "scenes": [{"scene_number": n, "subject_type": "human", "rig_mode": "none"} for n in range(21, 41)],
             },
             {
                 "summary": "",
-                "scenes": [
-                    {"scene_number": n, "subject_type": "human", "rig_mode": "none"}
-                    for n in range(41, 46)
-                ],
+                "scenes": [{"scene_number": n, "subject_type": "human", "rig_mode": "none"} for n in range(41, 46)],
             },
         ]
     )
@@ -604,9 +583,7 @@ def _context_with_art_direction(repo: StudioRepository, project_id: str) -> Any:
     """ContextPack thật cho project — art direction lấy từ project hoặc mặc định."""
     from app.context_pack import build_context_pack
 
-    return build_context_pack(
-        project_id=project_id, repository=repo, title="T"
-    )
+    return build_context_pack(project_id=project_id, repository=repo, title="T")
 
 
 def test_make_art_set_writes_images_and_records_assets(repo: StudioRepository) -> None:
@@ -638,9 +615,7 @@ def test_make_art_set_writes_images_and_records_assets(repo: StudioRepository) -
         ]
     )
     text_adapter.kind = "router_text"
-    bridge = GeminiBridge(
-        adapter, repository=repo, episode_id=episode["id"], text_adapter=text_adapter
-    )
+    bridge = GeminiBridge(adapter, repository=repo, episode_id=episode["id"], text_adapter=text_adapter)
     assets = make_art_set(
         bridge,
         load_mode_c_prompts(),
@@ -695,9 +670,7 @@ def test_make_art_set_uses_transparent_background_for_characters(repo: StudioRep
         ]
     )
     text_adapter.kind = "router_text"
-    bridge = GeminiBridge(
-        adapter, repository=repo, episode_id=episode["id"], text_adapter=text_adapter
-    )
+    bridge = GeminiBridge(adapter, repository=repo, episode_id=episode["id"], text_adapter=text_adapter)
     make_art_set(
         bridge,
         load_mode_c_prompts(),
@@ -756,8 +729,7 @@ def test_build_storyboard_skips_batches_already_done() -> None:
     script = ". ".join(f"Câu {i} đủ dài để tách riêng thành một scene riêng" for i in range(120))
     # Lô 1 (20 scene) đã có sẵn với mô tả hình ⇒ không được gọi lại.
     existing = [
-        {"number": n, "visual_description": f"v{n}", "narration": f"n{n}"}
-        for n in range(1, STORYBOARD_BATCH_SIZE + 1)
+        {"number": n, "visual_description": f"v{n}", "narration": f"n{n}"} for n in range(1, STORYBOARD_BATCH_SIZE + 1)
     ]
     adapter = _FakeGeminiAdapter(
         [
@@ -799,9 +771,7 @@ def test_make_art_set_background_prompt_uses_scene_descriptions() -> None:
     class _CapturingAdapter(_FakeGeminiAdapter):
         def generate_json(self, prompt, *, system_instruction="", schema=None, model=""):
             captured.setdefault("prompts", []).append(prompt)
-            return super().generate_json(
-                prompt, system_instruction=system_instruction, schema=schema, model=model
-            )
+            return super().generate_json(prompt, system_instruction=system_instruction, schema=schema, model=model)
 
     adapter = _CapturingAdapter(
         [
@@ -1123,14 +1093,10 @@ def test_build_scene_assets_assigns_background_by_cluster() -> None:
         "background_bg_02_rung": "p2.png",
         "character_victor_kane": "p3.png",
     }
-    chosen = build_scene_assets(
-        {"number": 2}, backgrounds=backgrounds, asset_paths=asset_paths
-    )
+    chosen = build_scene_assets({"number": 2}, backgrounds=backgrounds, asset_paths=asset_paths)
     assert chosen["background"] == "background_bg_01_ham"
 
-    other = build_scene_assets(
-        {"number": 5}, backgrounds=backgrounds, asset_paths=asset_paths
-    )
+    other = build_scene_assets({"number": 5}, backgrounds=backgrounds, asset_paths=asset_paths)
     assert other["background"] == "background_bg_02_rung"
 
 
@@ -1245,9 +1211,7 @@ def _mode_c_bridge_for(repo: StudioRepository, episode_id: str, responses: list[
     adapter.kind = "gemini"
     text_adapter = _FakeGeminiAdapter(responses)
     text_adapter.kind = "router_text"
-    return GeminiBridge(
-        adapter, repository=repo, episode_id=episode_id, text_adapter=text_adapter
-    )
+    return GeminiBridge(adapter, repository=repo, episode_id=episode_id, text_adapter=text_adapter)
 
 
 def test_mode_c_rewrite_stage_writes_script_and_draft(repo: StudioRepository) -> None:
@@ -1365,9 +1329,7 @@ def test_mode_c_storyboard_stage_writes_scenes_and_acting(repo: StudioRepository
             },
             {
                 "summary": "s",
-                "scenes": [
-                    {"scene_number": 1, "subject_type": "human", "rig_mode": "none"}
-                ],
+                "scenes": [{"scene_number": 1, "subject_type": "human", "rig_mode": "none"}],
             },
         ],
     )
@@ -1432,9 +1394,7 @@ def test_mode_c_assets_stage_writes_art_and_specs(repo: StudioRepository) -> Non
     assert repo.get_episode(episode["id"])["status"] == EpisodeStatus.ASSETS_READY.value
 
 
-def test_mode_c_full_pipeline_reaches_final_review(
-    repo: StudioRepository, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_mode_c_full_pipeline_reaches_final_review(repo: StudioRepository, monkeypatch: pytest.MonkeyPatch) -> None:
     """Mode C đi từ `selected` tới `awaiting_final_review` mà không chạm Flow."""
     from app import jobs as jobs_module
 
@@ -1635,9 +1595,7 @@ def test_gemini_adapter_endpoint_excludes_credentials() -> None:
 def test_gemini_adapter_builds_auth_headers() -> None:
     from app.platform.adapters.gemini import GeminiAdapter
 
-    adapter = GeminiAdapter(
-        "gemini", auth={"type": "header", "name": "x-goog-api-key", "value": "k"}
-    )
+    adapter = GeminiAdapter("gemini", auth={"type": "header", "name": "x-goog-api-key", "value": "k"})
     assert adapter.build_headers() == {"x-goog-api-key": "k"}
 
 
@@ -1657,11 +1615,7 @@ def test_gemini_adapter_rejects_empty_text_response(monkeypatch: pytest.MonkeyPa
 def test_gemini_adapter_rejects_non_object_json(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.platform.adapters import gemini as gemini_module
 
-    payload = {
-        "steps": [
-            {"type": "model_output", "content": [{"type": "text", "text": "[1, 2]"}]}
-        ]
-    }
+    payload = {"steps": [{"type": "model_output", "content": [{"type": "text", "text": "[1, 2]"}]}]}
     monkeypatch.setattr(
         gemini_module,
         "http_post_json",
@@ -1701,11 +1655,7 @@ def test_gemini_adapter_rejects_non_object_body(monkeypatch: pytest.MonkeyPatch)
 def test_gemini_adapter_generate_text_returns_plain_text(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.platform.adapters import gemini as gemini_module
 
-    payload = {
-        "steps": [
-            {"type": "model_output", "content": [{"type": "text", "text": "thuần"}]}
-        ]
-    }
+    payload = {"steps": [{"type": "model_output", "content": [{"type": "text", "text": "thuần"}]}]}
     monkeypatch.setattr(
         gemini_module,
         "http_post_json",
@@ -1796,9 +1746,7 @@ def test_router_text_adapter_rejects_non_json(monkeypatch: pytest.MonkeyPatch) -
         "http_post_json",
         lambda *args, **kwargs: json.dumps(payload).encode("utf-8"),
     )
-    adapter = router_module.RouterTextAdapter(
-        "router_text", text_model="m", retry_delay_seconds=0
-    )
+    adapter = router_module.RouterTextAdapter("router_text", text_model="m", retry_delay_seconds=0)
     with pytest.raises(ProviderBadOutput):
         adapter.generate_json("p", schema={"type": "object"})
 
@@ -1823,9 +1771,7 @@ def test_router_text_adapter_tries_other_model_when_json_is_broken(
         return json.dumps({"choices": [{"message": {"content": content}}]}).encode("utf-8")
 
     monkeypatch.setattr(router_module, "http_post_json", _fake_post)
-    adapter = router_module.RouterTextAdapter(
-        "router_text", text_model="model-hỏng", fallback_model="model-tốt"
-    )
+    adapter = router_module.RouterTextAdapter("router_text", text_model="model-hỏng", fallback_model="model-tốt")
     parsed, _raw, used = adapter.generate_json("p", schema={"type": "object"})
     assert parsed == {"ok": True}
     assert used == "model-tốt"
@@ -1867,9 +1813,7 @@ def test_router_text_adapter_falls_back_to_second_model(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(router_module, "http_post_json", _fake_post)
     monkeypatch.setattr(router_module.time, "sleep", lambda _s: None)
-    adapter = router_module.RouterTextAdapter(
-        "router_text", text_model="main", fallback_model="backup", max_retries=2
-    )
+    adapter = router_module.RouterTextAdapter("router_text", text_model="main", fallback_model="backup", max_retries=2)
     text, _raw, used_model = adapter.generate_text("p")
 
     assert text == "ok"
@@ -1885,9 +1829,7 @@ def test_router_text_adapter_raises_when_all_models_fail(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(router_module, "http_post_json", _fake_post)
     monkeypatch.setattr(router_module.time, "sleep", lambda _s: None)
-    adapter = router_module.RouterTextAdapter(
-        "router_text", text_model="main", fallback_model="backup", max_retries=1
-    )
+    adapter = router_module.RouterTextAdapter("router_text", text_model="main", fallback_model="backup", max_retries=1)
     with pytest.raises(ProviderUnavailable):
         adapter.generate_text("p")
 
@@ -1919,9 +1861,7 @@ def test_bridge_uses_text_adapter_for_text_and_gemini_for_image() -> None:
     gemini = _FakeGeminiAdapter([b"\x89PNG\r\n\x1a\nfake"])
     gemini.kind = "gemini"
 
-    bridge = GeminiBridge(
-        gemini, repository=recorder, episode_id="ep-1", text_adapter=router
-    )
+    bridge = GeminiBridge(gemini, repository=recorder, episode_id="ep-1", text_adapter=router)
 
     bridge.generate_json("write_script", "p", schema=SCRIPT_SCHEMA)
     bridge.generate_image("make_art_set", "p")
@@ -1942,9 +1882,7 @@ def test_bridge_does_not_fall_back_to_gemini_when_router_dies() -> None:
     gemini = _FakeGeminiAdapter([{"script": "qua gemini"}])
     gemini.kind = "gemini"
 
-    bridge = GeminiBridge(
-        gemini, repository=recorder, episode_id="ep-1", text_adapter=router
-    )
+    bridge = GeminiBridge(gemini, repository=recorder, episode_id="ep-1", text_adapter=router)
     with pytest.raises(ModeCBlocked):
         bridge.generate_json("write_script", "p", schema=SCRIPT_SCHEMA)
 
@@ -1983,9 +1921,7 @@ def test_gemini_adapter_falls_back_to_generate_content_on_404(monkeypatch: pytes
                 "HTTP 404 từ ...: Model 'x' not found for API version v1beta",
                 provider_id="gemini",
             )
-        payload = {
-            "candidates": [{"content": {"parts": [{"text": json.dumps({"script": "ok"})}]}}]
-        }
+        payload = {"candidates": [{"content": {"parts": [{"text": json.dumps({"script": "ok"})}]}}]}
         return json.dumps(payload).encode("utf-8")
 
     monkeypatch.setattr(gemini_module, "http_post_json", _fake_post)
@@ -2071,11 +2007,7 @@ def test_gemini_adapter_interactions_sends_schema_in_response_format(monkeypatch
 
     def _fake_post(url, body, **kwargs):
         seen["body"] = body
-        payload = {
-            "steps": [
-                {"type": "model_output", "content": [{"type": "text", "text": '{"script":"x"}'}]}
-            ]
-        }
+        payload = {"steps": [{"type": "model_output", "content": [{"type": "text", "text": '{"script":"x"}'}]}]}
         return json.dumps(payload).encode("utf-8")
 
     monkeypatch.setattr(gemini_module, "http_post_json", _fake_post)
@@ -2368,9 +2300,7 @@ def test_pace_scenes_matches_mode_b_duration_range() -> None:
     """Thời lượng scene kẹp trong [4s, 8s] và không cắt lời kể (như Mode B)."""
     from app.mode_c_pipeline import pace_scenes
 
-    scenes = [
-        {"number": i, "narration": " ".join(["từ"] * 20)} for i in range(1, 11)
-    ]
+    scenes = [{"number": i, "narration": " ".join(["từ"] * 20)} for i in range(1, 11)]
     paced = pace_scenes(scenes, script=" ".join(["từ"] * 200))
     for scene in paced:
         assert 4.0 <= scene["target_duration_seconds"] <= 8.0
@@ -2419,9 +2349,7 @@ def test_cluster_backgrounds_keeps_at_most_max_backgrounds() -> None:
     """Số nền không vượt trần — và đủ scene được gán nền."""
     from app.mode_c_pipeline import cluster_backgrounds
 
-    scenes = [
-        {"number": i, "environment": f"hầm biến thể {i % 30}"} for i in range(1, 101)
-    ]
+    scenes = [{"number": i, "environment": f"hầm biến thể {i % 30}"} for i in range(1, 101)]
     clusters = cluster_backgrounds(scenes, max_backgrounds=20)
     assert len(clusters) <= 20
     assigned = [n for c in clusters for n in c["scene_numbers"]]
@@ -2582,9 +2510,7 @@ def test_make_art_set_reused_library_background_is_copied_and_recorded(
         [{"assets": [{"kind": "background", "label": "bg_01_ham", "prompt": "dark wet tunnel"}]}]
     )
     text_adapter.kind = "router_text"
-    bridge = GeminiBridge(
-        image_adapter, repository=repo, episode_id=episode["id"], text_adapter=text_adapter
-    )
+    bridge = GeminiBridge(image_adapter, repository=repo, episode_id=episode["id"], text_adapter=text_adapter)
     assets_dir = repo.database_path.parent / "outputs" / episode["id"] / "assets"
     created = make_art_set(
         bridge,
@@ -2713,9 +2639,7 @@ def test_plan_art_set_prompts_returns_exact_prompts_without_calling_image_api(
         ]
     )
     text_adapter.kind = "router_text"
-    bridge = GeminiBridge(
-        image_adapter, repository=repo, episode_id=episode["id"], text_adapter=text_adapter
-    )
+    bridge = GeminiBridge(image_adapter, repository=repo, episode_id=episode["id"], text_adapter=text_adapter)
 
     plan = plan_art_set_prompts(
         bridge,
@@ -2747,9 +2671,7 @@ def test_make_art_set_reuses_approved_prompt_plan_without_recalling_text_llm(
     image_adapter = _FakeGeminiAdapter([b"\x89PNG\r\n\x1a\nbg"])
     text_adapter = _FakeGeminiAdapter([])
     text_adapter.kind = "router_text"
-    bridge = GeminiBridge(
-        image_adapter, repository=repo, episode_id=episode["id"], text_adapter=text_adapter
-    )
+    bridge = GeminiBridge(image_adapter, repository=repo, episode_id=episode["id"], text_adapter=text_adapter)
     from app.nanobanana_prompt_rules import build_asset_image_prompt
 
     art = _context_with_art_direction(repo, project["id"]).art_direction
@@ -2837,9 +2759,7 @@ def test_build_scene_spec_direct_derives_framing_from_shot_and_acting() -> None:
     assert int(close_spec["variables"]["char_height"].rstrip("%")) > int(
         wide_spec["variables"]["char_height"].rstrip("%")
     )
-    assert float(entity_spec["variables"]["char_opacity"]) < float(
-        close_spec["variables"]["char_opacity"]
-    )
+    assert float(entity_spec["variables"]["char_opacity"]) < float(close_spec["variables"]["char_opacity"])
 
 
 def test_build_edl_backfills_scenes_omitted_by_llm() -> None:
@@ -2932,9 +2852,7 @@ def test_plan_art_set_prompts_uses_llm_prompt_verbatim_without_code_gluing(
         ]
     )
     text_adapter.kind = "router_text"
-    bridge = GeminiBridge(
-        image_adapter, repository=repo, episode_id=episode["id"], text_adapter=text_adapter
-    )
+    bridge = GeminiBridge(image_adapter, repository=repo, episode_id=episode["id"], text_adapter=text_adapter)
 
     plan = plan_art_set_prompts(
         bridge,
@@ -2945,9 +2863,7 @@ def test_plan_art_set_prompts_uses_llm_prompt_verbatim_without_code_gluing(
             {"name": "Unused Captain", "profile": "absent captain"},
         ],
         backgrounds=[{"label": "bg_01_tunnel", "hint": "tunnel", "scene_numbers": [1]}],
-        scene_context=[
-            {"number": 1, "subject": "The Sea Entity", "visual_description": "The Sea Entity emerges."}
-        ],
+        scene_context=[{"number": 1, "subject": "The Sea Entity", "visual_description": "The Sea Entity emerges."}],
         context=_context_with_art_direction(repo, project["id"]),
     )
 
@@ -2984,9 +2900,7 @@ def test_plan_art_set_prompts_repairs_invalid_prompt_via_llm_not_code(
         ]
     )
     text_adapter.kind = "router_text"
-    bridge = GeminiBridge(
-        image_adapter, repository=repo, episode_id=episode["id"], text_adapter=text_adapter
-    )
+    bridge = GeminiBridge(image_adapter, repository=repo, episode_id=episode["id"], text_adapter=text_adapter)
 
     plan = plan_art_set_prompts(
         bridge,
@@ -3194,9 +3108,7 @@ def test_make_art_set_persists_base_and_action_variants_as_distinct_assets(
         ]
     )
     text_adapter.kind = "router_text"
-    bridge = GeminiBridge(
-        image_adapter, repository=repo, episode_id=episode["id"], text_adapter=text_adapter
-    )
+    bridge = GeminiBridge(image_adapter, repository=repo, episode_id=episode["id"], text_adapter=text_adapter)
     created = make_art_set(
         bridge,
         load_mode_c_prompts(),
@@ -3400,9 +3312,7 @@ def test_acting_policy_declares_camera_motions_and_tension_levels() -> None:
     from app.acting_direction import load_acting_policy, validate_scene_acting
 
     policy = load_acting_policy()
-    assert {"static", "slow_drift", "slow_push", "handheld_shake", "jolt"}.issubset(
-        policy.camera_motions
-    )
+    assert {"static", "slow_drift", "slow_push", "handheld_shake", "jolt"}.issubset(policy.camera_motions)
     assert {"calm", "uneasy", "dread", "climax"}.issubset(policy.tension_levels)
 
     clean = validate_scene_acting(
@@ -3593,4 +3503,3 @@ def test_comic_scene_v2_obeys_static_and_horror_acting_directives(tmp_path: Path
         assert f'data-camera-motion="{mode_vars["camera_motion"]}"' in html
         assert f'data-rig-mode="{mode_vars["rig_mode"]}"' in html
         assert f'data-fx-mode="{mode_vars["fx_mode"]}"' in html
-

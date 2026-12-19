@@ -76,12 +76,8 @@ def test_list_library_is_empty_for_unknown_project(tmp_path: Path) -> None:
 
 def test_list_library_filters_by_kind(tmp_path: Path) -> None:
     root = tmp_path / "library"
-    save_to_library(
-        "proj-1", kind="background", label="nền", image_path=_png(tmp_path / "a.png"), root=root
-    )
-    save_to_library(
-        "proj-1", kind="character", label="nhân vật", image_path=_png(tmp_path / "b.png"), root=root
-    )
+    save_to_library("proj-1", kind="background", label="nền", image_path=_png(tmp_path / "a.png"), root=root)
+    save_to_library("proj-1", kind="character", label="nhân vật", image_path=_png(tmp_path / "b.png"), root=root)
     assert len(list_library("proj-1", root=root)) == 2
     assert len(list_library("proj-1", kind="background", root=root)) == 1
 
@@ -99,9 +95,7 @@ def test_save_to_library_rejects_unknown_kind(tmp_path: Path) -> None:
 
 def test_find_by_label_ignores_case_and_diacritics(tmp_path: Path) -> None:
     root = tmp_path / "library"
-    save_to_library(
-        "proj-1", kind="background", label="hầm bê tông", image_path=_png(tmp_path / "a.png"), root=root
-    )
+    save_to_library("proj-1", kind="background", label="hầm bê tông", image_path=_png(tmp_path / "a.png"), root=root)
     assert find_by_label("proj-1", "Hầm Bê Tông", root=root) is not None
     assert find_by_label("proj-1", "ham be tong", root=root) is not None
     assert find_by_label("proj-1", "rung", root=root) is None
@@ -110,9 +104,7 @@ def test_find_by_label_ignores_case_and_diacritics(tmp_path: Path) -> None:
 def test_find_by_prompt_hint_matches_place_word(tmp_path: Path) -> None:
     """Scene ghi 'hầm bê tông ẩm' ⇒ tìm nền 'hầm' trong thư viện."""
     root = tmp_path / "library"
-    save_to_library(
-        "proj-1", kind="background", label="hầm", image_path=_png(tmp_path / "a.png"), root=root
-    )
+    save_to_library("proj-1", kind="background", label="hầm", image_path=_png(tmp_path / "a.png"), root=root)
     found = find_by_prompt_hint("proj-1", "hầm bê tông ẩm", kind="background", root=root)
     assert found is not None
     assert found.label == "hầm"
@@ -120,17 +112,13 @@ def test_find_by_prompt_hint_matches_place_word(tmp_path: Path) -> None:
 
 def test_find_by_prompt_hint_returns_none_when_no_match(tmp_path: Path) -> None:
     root = tmp_path / "library"
-    save_to_library(
-        "proj-1", kind="background", label="hầm", image_path=_png(tmp_path / "a.png"), root=root
-    )
+    save_to_library("proj-1", kind="background", label="hầm", image_path=_png(tmp_path / "a.png"), root=root)
     assert find_by_prompt_hint("proj-1", "phòng khám", kind="background", root=root) is None
 
 
 def test_library_catalog_exposes_key_and_path(tmp_path: Path) -> None:
     root = tmp_path / "library"
-    save_to_library(
-        "proj-1", kind="background", label="hầm", image_path=_png(tmp_path / "a.png"), root=root
-    )
+    save_to_library("proj-1", kind="background", label="hầm", image_path=_png(tmp_path / "a.png"), root=root)
     catalog = library_catalog("proj-1", root=root)
     assert len(catalog) == 1
     assert catalog[0]["key"] == "background_ham"

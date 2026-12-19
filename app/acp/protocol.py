@@ -151,7 +151,9 @@ def should_auto_approve(
     if kind in {"edit", "write"}:
         target_path = str(raw_input.get("path") or raw_input.get("Path") or "").replace("\\", "/")
         root_posix = workspace_root.resolve().as_posix().rstrip("/")
-        rel = target_path[len(root_posix) + 1 :] if target_path.startswith(root_posix + "/") else target_path.lstrip("./")
+        rel = (
+            target_path[len(root_posix) + 1 :] if target_path.startswith(root_posix + "/") else target_path.lstrip("./")
+        )
         if any(rel.startswith(prefix) for prefix in _TRUSTED_WRITE_SUBDIRS) and ".." not in rel:
             return pick_option_id(options, "allow_once")
 

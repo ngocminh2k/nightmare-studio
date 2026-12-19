@@ -139,9 +139,7 @@ def test_render_story_chunk_posts_preview_and_downloads_audio(tmp_path: Path):
         index=1,
         scene_numbers=[1, 2],
         text="# Chunk 1\n\n[voice:Narrator] [emotion:dread] Hello dark world.",
-        scenes=[
-            {"scene_number": 1, "narration": "Hello dark world.", "markup": "[voice:Narrator] Hello dark world."}
-        ],
+        scenes=[{"scene_number": 1, "narration": "Hello dark world.", "markup": "[voice:Narrator] Hello dark world."}],
     )
     out_wav = tmp_path / "chunk-001.wav"
 

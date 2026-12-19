@@ -222,9 +222,7 @@ class VoiceStudioAudioProvider:
 
         try:
             if len(clean_text) <= 400:
-                audio_bytes = self._synthesize_single_chunk(
-                    clean_text, selected_voice, speed, instruct=instruct
-                )
+                audio_bytes = self._synthesize_single_chunk(clean_text, selected_voice, speed, instruct=instruct)
                 output_path.write_bytes(audio_bytes)
                 return output_path
 
@@ -247,9 +245,7 @@ class VoiceStudioAudioProvider:
                 chunks.append(" ".join(current))
 
             if len(chunks) == 1:
-                audio_bytes = self._synthesize_single_chunk(
-                    chunks[0], selected_voice, speed, instruct=instruct
-                )
+                audio_bytes = self._synthesize_single_chunk(chunks[0], selected_voice, speed, instruct=instruct)
                 output_path.write_bytes(audio_bytes)
                 return output_path
 
@@ -257,9 +253,7 @@ class VoiceStudioAudioProvider:
                 temp_path = Path(temp_dir)
                 chunk_files: list[Path] = []
                 for i, chunk in enumerate(chunks):
-                    c_bytes = self._synthesize_single_chunk(
-                        chunk, selected_voice, speed, instruct=instruct
-                    )
+                    c_bytes = self._synthesize_single_chunk(chunk, selected_voice, speed, instruct=instruct)
                     c_file = temp_path / f"part_{i:03d}.mp3"
                     c_file.write_bytes(c_bytes)
                     chunk_files.append(c_file)
@@ -655,9 +649,7 @@ def sync_voicestudio_voice_profile(
         ("seed", str(src_prof.get("seed") or 770661142)),
         ("kind", "clone"),
     ):
-        parts.append(
-            f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{val}\r\n'.encode("utf-8")
-        )
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{val}\r\n'.encode("utf-8"))
     parts.append(
         (
             f'--{boundary}\r\nContent-Disposition: form-data; name="ref_audio"; '
@@ -676,4 +668,3 @@ def sync_voicestudio_voice_profile(
     )
     with urlopen(req, timeout=timeout_s) as r:
         return json.loads(r.read().decode("utf-8"))
-

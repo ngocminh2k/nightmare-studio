@@ -26,7 +26,9 @@ class AcpTransport(Protocol):
         on_exit: Callable[[int | None], Awaitable[None]],
     ) -> None: ...
 
-    async def send_request(self, method: str, message: dict[str, Any], *, timeout_s: float = 120.0) -> dict[str, Any]: ...
+    async def send_request(
+        self, method: str, message: dict[str, Any], *, timeout_s: float = 120.0
+    ) -> dict[str, Any]: ...
 
     async def send_notification(self, message: dict[str, Any]) -> None: ...
 
@@ -98,9 +100,7 @@ class SubprocessAcpTransport:
             self._proc.stdin.write(line)
             await self._proc.stdin.drain()
 
-    async def send_request(
-        self, method: str, message: dict[str, Any], *, timeout_s: float = 300.0
-    ) -> dict[str, Any]:
+    async def send_request(self, method: str, message: dict[str, Any], *, timeout_s: float = 300.0) -> dict[str, Any]:
         req_id = message.get("id")
         if req_id is None:
             raise ValueError(f"JSON-RPC request for {method} must include an 'id'")

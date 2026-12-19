@@ -242,13 +242,13 @@ class GeminiAdapter:
             )
         return parsed
 
-    def generate_text(self, prompt: str, *, system_instruction: str = "", model: str = "") -> tuple[str, dict[str, Any], str]:
+    def generate_text(
+        self, prompt: str, *, system_instruction: str = "", model: str = ""
+    ) -> tuple[str, dict[str, Any], str]:
         """Trả về ``(text, raw_response, model)`` cho một lời gọi text thuần."""
         target_model = str(model or self.text_model)
         try:
-            document = self._post_interaction(
-                target_model, prompt, system_instruction=system_instruction
-            )
+            document = self._post_interaction(target_model, prompt, system_instruction=system_instruction)
             text = self._interaction_text(document)
         except _InteractionUnsupported:
             return self._generate_content_text(target_model, prompt, system_instruction=system_instruction)
@@ -367,12 +367,7 @@ class GeminiAdapter:
                 break
             except ProviderError as exc:
                 msg = str(exc).lower()
-                is_transient = (
-                    "429" in msg
-                    or "resource_exhausted" in msg
-                    or "503" in msg
-                    or "unavailable" in msg
-                )
+                is_transient = "429" in msg or "resource_exhausted" in msg or "503" in msg or "unavailable" in msg
                 if not is_transient or attempt >= len(backoff_schedule):
                     raise
                 time.sleep(backoff_schedule[attempt])

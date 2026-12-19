@@ -120,9 +120,7 @@ class RouterTextAdapter:
             provider_id=self.provider_id,
         )
 
-    def _request(
-        self, target_model: str, prompt: str, system_instruction: str
-    ) -> tuple[str, dict[str, Any], str]:
+    def _request(self, target_model: str, prompt: str, system_instruction: str) -> tuple[str, dict[str, Any], str]:
         """Một lần gọi chat-completion; không retry (vòng lặp ở trên lo)."""
         messages: list[dict[str, str]] = []
         if str(system_instruction or "").strip():
@@ -177,8 +175,7 @@ class RouterTextAdapter:
             f"Schema: {json.dumps(schema, ensure_ascii=False)}"
         )
         effective_system = (
-            f"{system_instruction}\n\n"
-            "Bạn là bộ phận sáng tạo của Nightmare Studio. Chỉ trả về JSON hợp lệ."
+            f"{system_instruction}\n\nBạn là bộ phận sáng tạo của Nightmare Studio. Chỉ trả về JSON hợp lệ."
         ).strip()
 
         text, raw, used_model = self.generate_text(

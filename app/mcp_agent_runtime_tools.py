@@ -187,10 +187,7 @@ AGENT_RUNTIME_TOOL_NAMES: frozenset[str] = frozenset(t["name"] for t in AGENT_RU
 
 def handle_list_sfx_catalog(_repo: StudioRepository, _args: dict[str, Any]) -> dict[str, Any]:
     sfx = discover_sfx_catalog()
-    bgm = [
-        {"name": p.stem, "filename": p.name, "path": str(p)}
-        for p in discover_bgm_tracks()
-    ]
+    bgm = [{"name": p.stem, "filename": p.name, "path": str(p)} for p in discover_bgm_tracks()]
     return {"sfx": sfx, "sfx_count": len(sfx), "bgm": bgm, "bgm_count": len(bgm)}
 
 
@@ -224,7 +221,9 @@ def handle_save_sfx_plan(repo: StudioRepository, args: dict[str, Any]) -> dict[s
 
     plan_path = _output_dir(repo, episode_id) / "sfx_plan.json"
     plan_path.write_text(
-        json.dumps({"episode_id": episode_id, "source": "agent_runtime", "cues": cleaned}, indent=2, ensure_ascii=False),
+        json.dumps(
+            {"episode_id": episode_id, "source": "agent_runtime", "cues": cleaned}, indent=2, ensure_ascii=False
+        ),
         encoding="utf-8",
     )
     repo.add_activity(episode_id, "agent_runtime_sfx", f"Saved SFX plan ({len(cleaned)} cues)")
@@ -259,7 +258,9 @@ def handle_save_story_tts_markup(repo: StudioRepository, args: dict[str, Any]) -
 
     markup_path = _output_dir(repo, episode_id) / "story_voice_markup.json"
     markup_path.write_text(
-        json.dumps({"episode_id": episode_id, "source": "agent_runtime", "scenes": normalized}, indent=2, ensure_ascii=False),
+        json.dumps(
+            {"episode_id": episode_id, "source": "agent_runtime", "scenes": normalized}, indent=2, ensure_ascii=False
+        ),
         encoding="utf-8",
     )
     repo.add_activity(episode_id, "agent_runtime_story_tts", f"Saved Story TTS markup ({len(normalized)} scenes)")
@@ -390,7 +391,9 @@ def handle_compose_thumbnail_ab(repo: StudioRepository, args: dict[str, Any]) ->
         thumbnail_a_path=str(out_a),
         thumbnail_b_path=out_b_str,
     )
-    repo.add_activity(episode_id, "agent_runtime_thumbnail", f"Composed text_left_subject_right thumbnails ({out_a.name})")
+    repo.add_activity(
+        episode_id, "agent_runtime_thumbnail", f"Composed text_left_subject_right thumbnails ({out_a.name})"
+    )
     return {
         "episode_id": episode_id,
         "layout": "text_left_subject_right",

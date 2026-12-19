@@ -182,9 +182,10 @@ def job_stream_snapshot(
     repository: StudioRepository, *, episode_id: str | None = None, limit: int = 200
 ) -> list[dict[str, Any]]:
     """Lean job rows for the SSE `jobs` event (no `result` payloads)."""
-    return [{field: job.get(field) for field in _JOB_STREAM_FIELDS} for job in collect_jobs(
-        repository, episode_id=episode_id, limit=limit
-    )]
+    return [
+        {field: job.get(field) for field in _JOB_STREAM_FIELDS}
+        for job in collect_jobs(repository, episode_id=episode_id, limit=limit)
+    ]
 
 
 def _snapshot_digest(jobs: list[dict[str, Any]]) -> str:
@@ -261,7 +262,6 @@ def event_stream(
             yield ": keep-alive\n\n"
             emitted += 1
         time.sleep(poll)
-
 
 
 @contextmanager
@@ -958,7 +958,9 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         cadence = policy.get("daily_publish_schedule") or {}
         tpl_root = mode_b.DEFAULT_TEMPLATES_DIR
         all_tpls = list(tpl_root.glob("*.html")) if tpl_root.is_dir() else []
-        yt_published = [e for e in episodes if (e.get("youtube") or {}).get("youtube_video_id") or e["status"] == "published"]
+        yt_published = [
+            e for e in episodes if (e.get("youtube") or {}).get("youtube_video_id") or e["status"] == "published"
+        ]
         with_master = [e for e in episodes if e.get("master_video_url")]
         return {
             "generated_at": utc_now(),
@@ -1035,18 +1037,24 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         }
 
     def _episode_media_summary(episode_id: str) -> dict[str, Any]:
-        out_dir = db_path.parent / "outputs" / episode_id
+        from .youtube_publisher import safe_episode_output_dir
+
+        empty_summary: dict[str, Any] = {
+            "master_video_url": None,
+            "thumbnail_url": None,
+            "backup_thumbnail_url": None,
+            "qc_frames": [],
+            "youtube": None,
+            "scene_count": 0,
+            "duration_seconds": None,
+            "size_mb": None,
+        }
+        try:
+            out_dir = safe_episode_output_dir(db_path.parent / "outputs", episode_id)
+        except ValueError:
+            return empty_summary
         if not out_dir.is_dir():
-            return {
-                "master_video_url": None,
-                "thumbnail_url": None,
-                "backup_thumbnail_url": None,
-                "qc_frames": [],
-                "youtube": None,
-                "scene_count": 0,
-                "duration_seconds": None,
-                "size_mb": None,
-            }
+            return empty_summary
         master = next(
             (
                 p
@@ -1068,11 +1076,7 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             None,
         )
         backup_thumb = next(
-            (
-                p
-                for name in ("thumbnail_b.jpg", "thumbnail_v2_backup_cctv.jpg")
-                if (p := out_dir / name).is_file()
-            ),
+            (p for name in ("thumbnail_b.jpg", "thumbnail_v2_backup_cctv.jpg") if (p := out_dir / name).is_file()),
             None,
         )
         srt_file = out_dir / "subtitles.srt"
@@ -1121,9 +1125,7 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         return {
             "master_video_url": f"/api/media/episode/{episode_id}/{master.name}" if master else None,
             "thumbnail_url": f"/api/media/episode/{episode_id}/{thumb.name}" if thumb else None,
-            "backup_thumbnail_url": (
-                f"/api/media/episode/{episode_id}/{backup_thumb.name}" if backup_thumb else None
-            ),
+            "backup_thumbnail_url": (f"/api/media/episode/{episode_id}/{backup_thumb.name}" if backup_thumb else None),
             "subtitles_url": f"/api/media/episode/{episode_id}/{srt_file.name}" if srt_file.is_file() else None,
             "qc_frames": qc_frames,
             "youtube": yt_meta,
@@ -1135,12 +1137,17 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
 
     @app.get("/api/media/episode/{episode_id}/{rel_path:path}")
     def stream_episode_media(episode_id: str, rel_path: str) -> FileResponse:
-        base_dir = (db_path.parent / "outputs" / episode_id).resolve()
-        target = (base_dir / rel_path).resolve()
+        from .youtube_publisher import safe_episode_output_dir
+
         try:
-            target.relative_to(base_dir)
+            base_dir = safe_episode_output_dir(db_path.parent / "outputs", episode_id)
         except ValueError as exc:
-            raise HTTPException(status_code=403, detail="Invalid media path") from exc
+            raise HTTPException(status_code=403, detail="Invalid episode id") from exc
+        base_norm = os.path.normpath(str(base_dir))
+        target_norm = os.path.normpath(os.path.join(base_norm, rel_path))
+        if not target_norm.startswith(base_norm + os.sep):
+            raise HTTPException(status_code=403, detail="Invalid media path")
+        target = Path(target_norm)
         if not target.is_file():
             raise HTTPException(status_code=404, detail="Media file not found")
         return FileResponse(target)
@@ -1240,9 +1247,7 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         note = payload.note.strip()
         if not note:
             raise HTTPException(status_code=422, detail="Feedback note must not be empty")
-        review = repository.add_review(
-            episode_id, gate="operator_feedback", decision="changes_requested", note=note
-        )
+        review = repository.add_review(episode_id, gate="operator_feedback", decision="changes_requested", note=note)
         task = repository.create_task(
             "orchestrator",
             "operator_feedback",
@@ -1288,22 +1293,26 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             if not assets_dir.is_dir():
                 continue
             for p in sorted(assets_dir.glob("bg_*.png")):
-                locations.append({
-                    "name": p.stem.replace("bg_", "").replace("_", " ").title(),
-                    "file": p.name,
-                    "episode_id": str(ep["id"]),
-                    "episode_title": str(ep["title"]),
-                    "image_url": f"/api/media/episode/{ep['id']}/assets/{p.name}",
-                })
-            for pat in ("prop_*.png", "door_*.png", "victor_torch_arm.png"):
-                for p in sorted(assets_dir.glob(pat)):
-                    props.append({
-                        "name": p.stem.replace("prop_", "").replace("_", " ").title(),
+                locations.append(
+                    {
+                        "name": p.stem.replace("bg_", "").replace("_", " ").title(),
                         "file": p.name,
                         "episode_id": str(ep["id"]),
                         "episode_title": str(ep["title"]),
                         "image_url": f"/api/media/episode/{ep['id']}/assets/{p.name}",
-                    })
+                    }
+                )
+            for pat in ("prop_*.png", "door_*.png", "victor_torch_arm.png"):
+                for p in sorted(assets_dir.glob(pat)):
+                    props.append(
+                        {
+                            "name": p.stem.replace("prop_", "").replace("_", " ").title(),
+                            "file": p.name,
+                            "episode_id": str(ep["id"]),
+                            "episode_title": str(ep["title"]),
+                            "image_url": f"/api/media/episode/{ep['id']}/assets/{p.name}",
+                        }
+                    )
 
         # Read real Art Direction from YAML config files (D-96)
         cfg_root = Path(__file__).resolve().parents[1] / "config" / "prompt"
@@ -1377,12 +1386,14 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         if tpl_root.is_dir():
             for p in sorted(tpl_root.glob("*.html")):
                 ph = mode_b.extract_template_placeholders(p.read_text(encoding="utf-8"))
-                templates.append({
-                    "template": p.name,
-                    "is_action": p.name.startswith("action_"),
-                    "asset_placeholders": ph["assets"],
-                    "variable_placeholders": ph["variables"],
-                })
+                templates.append(
+                    {
+                        "template": p.name,
+                        "is_action": p.name.startswith("action_"),
+                        "asset_placeholders": ph["assets"],
+                        "variable_placeholders": ph["variables"],
+                    }
+                )
         music_tracks = [
             {
                 "name": p.name,
@@ -1395,13 +1406,15 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         for ep in repository.list_episodes():
             media = _episode_media_summary(ep["id"])
             if media["master_video_url"] or media["thumbnail_url"] or media["qc_frames"]:
-                rendered_episodes.append({
-                    "id": ep["id"],
-                    "title": ep["title"],
-                    "status": ep["status"],
-                    "updated_at": ep["updated_at"],
-                    **media,
-                })
+                rendered_episodes.append(
+                    {
+                        "id": ep["id"],
+                        "title": ep["title"],
+                        "status": ep["status"],
+                        "updated_at": ep["updated_at"],
+                        **media,
+                    }
+                )
         return {
             "state": "ok",
             "generated_at": utc_now(),
@@ -1517,11 +1530,14 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         episode_id: str,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        from .youtube_publisher import prepare_episode_youtube_package
+        from .youtube_publisher import prepare_episode_youtube_package, safe_episode_output_dir
 
         episode = episode_or_404(episode_id)
         opts = payload or {}
-        out_dir = db_path.parent / "outputs" / episode_id
+        try:
+            out_dir = safe_episode_output_dir(db_path.parent / "outputs", episode_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid episode id") from exc
         try:
             result = prepare_episode_youtube_package(
                 episode,
@@ -1542,10 +1558,13 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         background_tasks: BackgroundTasks,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        from .youtube_publisher import publish_episode_to_youtube, resolve_master_video_path
+        from .youtube_publisher import publish_episode_to_youtube, resolve_master_video_path, safe_episode_output_dir
 
         episode_or_404(episode_id)
-        out_dir = db_path.parent / "outputs" / episode_id
+        try:
+            out_dir = safe_episode_output_dir(db_path.parent / "outputs", episode_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid episode id") from exc
         if resolve_master_video_path(out_dir) is None:
             raise HTTPException(status_code=409, detail="Chưa có video master hoàn chỉnh để đăng YouTube")
         if (youtube_tasks.get(episode_id) or {}).get("state") == "running":
@@ -1618,12 +1637,14 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
                 packaging_reviews.append({"episode_title": ep["title"], **pr})
             media = _episode_media_summary(ep["id"])
             if media.get("youtube"):
-                published_videos.append({
-                    "episode_id": ep["id"],
-                    "episode_title": ep["title"],
-                    "thumbnail_url": media.get("thumbnail_url"),
-                    **media["youtube"],
-                })
+                published_videos.append(
+                    {
+                        "episode_id": ep["id"],
+                        "episode_title": ep["title"],
+                        "thumbnail_url": media.get("thumbnail_url"),
+                        **media["youtube"],
+                    }
+                )
         projects = repository.list_projects()
         pref_pid = _preferred_project_id(projects, None)
         strategy_row = repository.get_strategy(pref_pid) if pref_pid else None
@@ -1664,16 +1685,18 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         for item in policy_benchmarks:
             handle = str(item.get("handle") or "").strip()
             live = live_by_handle.get(handle.lower()) or {}
-            merged_benchmarks.append({
-                "handle": handle,
-                "focus": str(item.get("focus") or ""),
-                "channel_url": live.get("channel_url") or f"https://www.youtube.com/{handle}",
-                "title": live.get("title") or handle,
-                "subscribers": int(live.get("subscribers") or 0),
-                "total_views": int(live.get("total_views") or 0),
-                "video_count": int(live.get("video_count") or 0),
-                "top_videos": live.get("top_videos") or [],
-            })
+            merged_benchmarks.append(
+                {
+                    "handle": handle,
+                    "focus": str(item.get("focus") or ""),
+                    "channel_url": live.get("channel_url") or f"https://www.youtube.com/{handle}",
+                    "title": live.get("title") or handle,
+                    "subscribers": int(live.get("subscribers") or 0),
+                    "total_views": int(live.get("total_views") or 0),
+                    "video_count": int(live.get("video_count") or 0),
+                    "top_videos": live.get("top_videos") or [],
+                }
+            )
 
         return {
             "generated_at": utc_now(),
@@ -1776,12 +1799,14 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             accounts = []
             for idx, acc in enumerate(raw.get("accounts") or [], start=1):
                 if isinstance(acc, dict):
-                    accounts.append({
-                        "index": acc.get("index", acc.get("id", idx)),
-                        "label": acc.get("label") or acc.get("name") or f"Account {idx}",
-                        "project_id": acc.get("project_id", ""),
-                        "status": acc.get("status", "ready"),
-                    })
+                    accounts.append(
+                        {
+                            "index": acc.get("index", acc.get("id", idx)),
+                            "label": acc.get("label") or acc.get("name") or f"Account {idx}",
+                            "project_id": acc.get("project_id", ""),
+                            "status": acc.get("status", "ready"),
+                        }
+                    )
             return {
                 "state": "ok",
                 "active_account": raw.get("active_account"),
@@ -1978,7 +2003,9 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         return {"generated_at": utc_now(), **repository.get_kill_switch()}
 
     @app.get("/api/batches")
-    def list_batches(project_id: str | None = Query(default=None), limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+    def list_batches(
+        project_id: str | None = Query(default=None), limit: int = Query(default=20, ge=1, le=100)
+    ) -> dict[str, Any]:
         items = repository.list_episode_batches(project_id=project_id, limit=limit)
         return {"batches": items, "total": len(items)}
 
@@ -2033,6 +2060,7 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
 
     watchdog_stop = threading.Event()
     if watchdog_state["auto_enabled"]:
+
         def _watchdog_loop() -> None:
             from .analytics_watchdog import sync_all_video_checkpoints
 

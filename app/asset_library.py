@@ -137,9 +137,7 @@ def find_by_prompt_hint(
         if not score:
             continue
         if score > best_score or (
-            score == best_score
-            and best is not None
-            and len(label_words) < len(set(_match_words(best.label)))
+            score == best_score and best is not None and len(label_words) < len(set(_match_words(best.label)))
         ):
             best = entry
             best_score = score
@@ -174,9 +172,7 @@ def save_to_library(
         "source_episode_id": source_episode_id,
         "created_at": _now(),
     }
-    target.with_suffix(_META_SUFFIX).write_text(
-        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    target.with_suffix(_META_SUFFIX).write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     return LibraryEntry(
         kind=kind,
         label=label,

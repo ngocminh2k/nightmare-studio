@@ -65,7 +65,9 @@ def episode(repo: StudioRepository, project: dict[str, Any]) -> dict[str, Any]:
     return repo.create_episode(project["id"], "The Attic Ledger", "", "Raw attic story", production_mode="code")
 
 
-def _mcp_call(client: TestClient, method: str, params: dict[str, Any] | None = None, *, req_id: int = 1, sid: str | None = None):
+def _mcp_call(
+    client: TestClient, method: str, params: dict[str, Any] | None = None, *, req_id: int = 1, sid: str | None = None
+):
     headers = {"mcp-session-id": sid} if sid else {}
     body: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
     if req_id is not None:
@@ -104,7 +106,15 @@ def test_mcp_streamable_http_lifecycle_and_no_json_schema_refs(client: TestClien
     listed = _mcp_call(client, "tools/list", req_id=3, sid=sid)
     tools = listed.json()["result"]["tools"]
     names = {t["name"] for t in tools}
-    assert {"save_beats", "save_episode_cast", "get_art_set_plan", "upsert_project_asset", "build_scene_specs_auto", "create_episode_batch", "get_batch_progress"}.issubset(names)
+    assert {
+        "save_beats",
+        "save_episode_cast",
+        "get_art_set_plan",
+        "upsert_project_asset",
+        "build_scene_specs_auto",
+        "create_episode_batch",
+        "get_batch_progress",
+    }.issubset(names)
     # Gemini compaction safeguard: zero $ref or $defs anywhere in MCP schemas.
     raw_tools = json.dumps(tools)
     assert '"$ref"' not in raw_tools
@@ -115,13 +125,16 @@ def test_mcp_streamable_http_lifecycle_and_no_json_schema_refs(client: TestClien
 
 
 def test_mcp_stdio_handles_initialize_and_tools_list() -> None:
-    lines = "\n".join(
-        [
-            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
-        ]
-    ) + "\n"
+    lines = (
+        "\n".join(
+            [
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+                json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            ]
+        )
+        + "\n"
+    )
     out = io.StringIO()
     mcp_stdio.run_stdio(io.StringIO(lines), out)
     replies = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
@@ -207,8 +220,18 @@ def test_mode_b_v2_full_hybrid_workflow_via_mcp(
                     "episode_id": ep_id,
                     "role": "director",
                     "cast": [
-                        {"name": "Victor Kane", "role": "protagonist", "profile": "ignored drift", "aliases": ["I", "narrator"]},
-                        {"name": "Attic Shadow", "role": "entity", "profile": "Gaunt silhouette with elongated arms", "aliases": ["shadow"]},
+                        {
+                            "name": "Victor Kane",
+                            "role": "protagonist",
+                            "profile": "ignored drift",
+                            "aliases": ["I", "narrator"],
+                        },
+                        {
+                            "name": "Attic Shadow",
+                            "role": "entity",
+                            "profile": "Gaunt silhouette with elongated arms",
+                            "aliases": ["shadow"],
+                        },
                     ],
                 },
             },
@@ -326,7 +349,11 @@ def test_mode_b_v2_full_hybrid_workflow_via_mcp(
                     "scene_number": 2,
                     "role": "artist",
                     "template": "action_flashlight_confrontation.html",
-                    "spec_json": {"manual_override": True, "template": "action_flashlight_confrontation.html", "assets": {}},
+                    "spec_json": {
+                        "manual_override": True,
+                        "template": "action_flashlight_confrontation.html",
+                        "assets": {},
+                    },
                 },
             },
         )
@@ -374,7 +401,10 @@ def test_mode_b_v2_full_hybrid_workflow_via_mcp(
     denied = _mcp_call(
         client,
         "tools/call",
-        {"name": "schedule_publish", "arguments": {"episode_id": ep_id, "role": "publisher", "planned_for": "2026-12-25T18:00:00Z"}},
+        {
+            "name": "schedule_publish",
+            "arguments": {"episode_id": ep_id, "role": "publisher", "planned_for": "2026-12-25T18:00:00Z"},
+        },
     )
     assert denied.json()["result"]["isError"] is True
 
@@ -515,7 +545,13 @@ def test_agent_runtime_mode_c_parity_tools_zero_external_llm(
                     "episode_id": ep_id,
                     "role": "acting_director",
                     "cues": [
-                        {"scene_number": 1, "sfx_id": "creak_door", "offset_s": 0.4, "volume": 1.1, "reason": "attic hatch"}
+                        {
+                            "scene_number": 1,
+                            "sfx_id": "creak_door",
+                            "offset_s": 0.4,
+                            "volume": 1.1,
+                            "reason": "attic hatch",
+                        }
                     ],
                 },
             },

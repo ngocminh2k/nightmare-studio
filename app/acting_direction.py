@@ -13,9 +13,7 @@ from typing import Any, Mapping, Sequence
 
 import yaml
 
-DEFAULT_ACTING_POLICY_PATH = (
-    Path(__file__).resolve().parents[1] / "config" / "prompt" / "acting_direction.yaml"
-)
+DEFAULT_ACTING_POLICY_PATH = Path(__file__).resolve().parents[1] / "config" / "prompt" / "acting_direction.yaml"
 
 
 class ActingDirectionError(ValueError):
@@ -42,9 +40,7 @@ class ActingPolicy:
     subject_types: frozenset[str]
     rig_modes: dict[str, RigModeRule]
     reference_patterns: dict[str, dict[str, Any]]
-    camera_motions: frozenset[str] = frozenset(
-        {"static", "slow_drift", "slow_push", "handheld_shake", "jolt"}
-    )
+    camera_motions: frozenset[str] = frozenset({"static", "slow_drift", "slow_push", "handheld_shake", "jolt"})
     tension_levels: frozenset[str] = frozenset({"calm", "uneasy", "dread", "climax"})
     voice_directions: dict[str, dict[str, Any]] = None  # type: ignore[assignment]
 
@@ -65,9 +61,9 @@ def load_acting_policy(path: Path | None = None) -> ActingPolicy:
     if isinstance(raw_cam, Mapping):
         camera_motions = frozenset(str(k).strip() for k in raw_cam.keys() if str(k).strip())
     else:
-        camera_motions = frozenset(
-            str(x).strip() for x in (raw_cam or ()) if str(x).strip()
-        ) or frozenset({"static", "slow_drift", "slow_push", "handheld_shake", "jolt"})
+        camera_motions = frozenset(str(x).strip() for x in (raw_cam or ()) if str(x).strip()) or frozenset(
+            {"static", "slow_drift", "slow_push", "handheld_shake", "jolt"}
+        )
     tension_levels = frozenset(
         str(x).strip() for x in (raw.get("tension_levels") or ()) if str(x).strip()
     ) or frozenset({"calm", "uneasy", "dread", "climax"})
@@ -83,19 +79,11 @@ def load_acting_policy(path: Path | None = None) -> ActingPolicy:
             allowed_subjects=frozenset(str(x) for x in cfg.get("allowed_subjects", ())),
             allowed_joints=frozenset(str(x) for x in cfg.get("allowed_joints", ())),
             forbidden_motions=frozenset(str(x).lower() for x in cfg.get("forbidden_motions", ())),
-            forbidden_motions_for_human=frozenset(
-                str(x).lower() for x in cfg.get("forbidden_motions_for_human", ())
-            ),
-            default_joints=tuple(
-                str(x).strip() for x in cfg.get("default_joints", ()) if str(x).strip()
-            ),
+            forbidden_motions_for_human=frozenset(str(x).lower() for x in cfg.get("forbidden_motions_for_human", ())),
+            default_joints=tuple(str(x).strip() for x in cfg.get("default_joints", ()) if str(x).strip()),
         )
 
-    patterns = {
-        str(k): dict(v)
-        for k, v in (raw.get("reference_patterns") or {}).items()
-        if isinstance(v, Mapping)
-    }
+    patterns = {str(k): dict(v) for k, v in (raw.get("reference_patterns") or {}).items() if isinstance(v, Mapping)}
     voice_directions = {
         str(k).strip().lower(): dict(v)
         for k, v in (raw.get("voice_directions") or {}).items()
@@ -128,16 +116,14 @@ def validate_scene_acting(
     subject_type = str(scene.get("subject_type") or "").strip()
     if subject_type not in active_policy.subject_types:
         raise ActingDirectionError(
-            f"Scene {raw_num}: unknown subject_type {subject_type!r}. "
-            f"Allowed: {sorted(active_policy.subject_types)}"
+            f"Scene {raw_num}: unknown subject_type {subject_type!r}. Allowed: {sorted(active_policy.subject_types)}"
         )
 
     rig_mode = str(scene.get("rig_mode") or "").strip()
     rule = active_policy.rig_modes.get(rig_mode)
     if rule is None:
         raise ActingDirectionError(
-            f"Scene {raw_num}: unknown rig_mode {rig_mode!r}. "
-            f"Allowed: {sorted(active_policy.rig_modes)}"
+            f"Scene {raw_num}: unknown rig_mode {rig_mode!r}. Allowed: {sorted(active_policy.rig_modes)}"
         )
 
     if subject_type not in rule.allowed_subjects:
@@ -163,9 +149,7 @@ def validate_scene_acting(
     raw_joints = scene.get("active_joints") or ()
     joints = [str(j).strip() for j in raw_joints if str(j).strip()]
     if rule.requires_action_asset and not joints:
-        raise ActingDirectionError(
-            f"Scene {raw_num}: rig_mode {rig_mode!r} must specify 'active_joints' to animate."
-        )
+        raise ActingDirectionError(f"Scene {raw_num}: rig_mode {rig_mode!r} must specify 'active_joints' to animate.")
     if rule.allowed_joints:
         invalid_joints = [j for j in joints if j not in rule.allowed_joints]
         if invalid_joints:
@@ -203,8 +187,7 @@ def validate_scene_acting(
     if raw_cam:
         if active_policy.camera_motions and raw_cam not in active_policy.camera_motions:
             raise ActingDirectionError(
-                f"Scene {raw_num}: unknown camera_motion {raw_cam!r}. "
-                f"Allowed: {sorted(active_policy.camera_motions)}"
+                f"Scene {raw_num}: unknown camera_motion {raw_cam!r}. Allowed: {sorted(active_policy.camera_motions)}"
             )
         normalized["camera_motion"] = raw_cam
     raw_tension = str(scene.get("tension_level") or "").strip().lower()

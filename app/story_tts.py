@@ -437,6 +437,7 @@ def render_story_chunk(
     for candidate in raw_attempts:
         if candidate not in attempts:
             attempts.append(candidate)
+
     def _post_with_retry(req_url: str, *, payload: dict[str, Any]) -> httpx.Response:
         backoffs = (5.0, 10.0, 20.0, 30.0)
         last_exc: Exception | None = None

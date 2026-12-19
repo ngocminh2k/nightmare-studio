@@ -1669,10 +1669,7 @@ class GoogleFlowKitMediaProvider:
         free = [i for i in order if self._blocked_accounts.get(accounts[i].get("id"), 0) <= now]
         # A trusted account renders a burst before Google blocks it, so go back
         # to the one that last produced a clip instead of a cold account.
-        trusted = [
-            i for i in free
-            if accounts[i].get("id") == self._last_good_account
-        ]
+        trusted = [i for i in free if accounts[i].get("id") == self._last_good_account]
         if trusted:
             free = trusted + [i for i in free if i not in trusted]
         if free:

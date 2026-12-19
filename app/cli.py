@@ -9,6 +9,7 @@ import os
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 from .audio import AudioSettings, configured_audio_provider
 from .discovery import RedditSourceProvider
@@ -272,13 +273,17 @@ def cmd_sf_status(args: argparse.Namespace, repository: StudioRepository) -> dic
         status = sf["status"]
         # Determine image path for display
         img_path = sf["path"] if sf["path"] and Path(sf["path"]).is_file() else ""
-        img_markup = f'<img src="{img_path}" alt="Scene {num}" style="max-width:200px;max-height:300px;">' if img_path else "<div>No image</div>"
+        img_markup = (
+            f'<img src="{img_path}" alt="Scene {num}" style="max-width:200px;max-height:300px;">'
+            if img_path
+            else "<div>No image</div>"
+        )
         html_rows += f"""
         <tr>
             <td>{num}</td>
             <td>{status}</td>
-            <td>{sf['provider']} / {sf['model']}</td>
-            <td>{sf['regeneration_count']}</td>
+            <td>{sf["provider"]} / {sf["model"]}</td>
+            <td>{sf["regeneration_count"]}</td>
             <td>{img_markup}</td>
         </tr>"""
 
@@ -424,7 +429,14 @@ def cmd_providers_verify(args: argparse.Namespace, repository: StudioRepository)
         elif spec.kind == "command":
             target = out_path or Path("data/provider-verify") / f"{provider_id}.out"
             target.parent.mkdir(parents=True, exist_ok=True)
-            context = {"text": args.text, "voice": args.voice, "out": str(target), "model": "", "format": "", "speed": 1.0}
+            context = {
+                "text": args.text,
+                "voice": args.voice,
+                "out": str(target),
+                "model": "",
+                "format": "",
+                "speed": 1.0,
+            }
             adapter.fetch_to_file(context, target)
             result["size_bytes"] = target.stat().st_size
             result["output"] = str(target)
@@ -496,8 +508,10 @@ def cmd_tts_verify(args: argparse.Namespace, repository: StudioRepository) -> di
             "answered back, patient, counting, waiting for me to turn around."
         )
 
-    out_path = Path(args.out) if getattr(args, "out", None) else (
-        Path("data/tts-verify") / f"{voice_id}.{voice.params.get('format', 'mp3')}"
+    out_path = (
+        Path(args.out)
+        if getattr(args, "out", None)
+        else (Path("data/tts-verify") / f"{voice_id}.{voice.params.get('format', 'mp3')}")
     )
     started = time.monotonic()
     result: dict = {
@@ -596,7 +610,9 @@ def cmd_sf_contact_sheet(args: argparse.Namespace, repository: StudioRepository)
         # Determine image path for display
         img_path = sf["path"] if sf["path"] and Path(sf["path"]).is_file() else ""
         if img_path:
-            img_markup = '<img src="' + img_path + '" alt="Scene ' + str(num) + '" style="max-width:200px;max-height:300px;">'
+            img_markup = (
+                '<img src="' + img_path + '" alt="Scene ' + str(num) + '" style="max-width:200px;max-height:300px;">'
+            )
         else:
             img_markup = "<div>No image</div>"
         html_rows += "<tr>"
@@ -615,7 +631,19 @@ def cmd_sf_contact_sheet(args: argparse.Namespace, repository: StudioRepository)
     contact_sheet += "th{color:#d8ab63}</style>"
     contact_sheet += "<title>Starting Frame Contact Sheet</title>"
     contact_sheet += "<h1>Starting Frame Contact Sheet � " + episode.get("title") + "</h1>"
-    contact_sheet += "<p>Total scenes: " + str(total_scenes) + " | Approved: " + str(approved) + " | Generated: " + str(generated) + " | Failed: " + str(failed) + " | Never: " + str(never) + "</p>"
+    contact_sheet += (
+        "<p>Total scenes: "
+        + str(total_scenes)
+        + " | Approved: "
+        + str(approved)
+        + " | Generated: "
+        + str(generated)
+        + " | Failed: "
+        + str(failed)
+        + " | Never: "
+        + str(never)
+        + "</p>"
+    )
     contact_sheet += "<table><thead><tr>"
     contact_sheet += "<th>#</th><th>Status</th><th>Provider/Model</th><th>Regenerations</th><th>Image</th>"
     contact_sheet += "</tr></thead><tbody>"
@@ -635,7 +663,9 @@ def cmd_sf_contact_sheet(args: argparse.Namespace, repository: StudioRepository)
         "never_generated": never,
         "contact_sheet": contact_sheet,
         "frame_status": {str(k): v for k, v in sorted(frame_status.items())},
-}
+    }
+
+
 def cmd_worker(args: argparse.Namespace, repository: StudioRepository) -> dict:
     """Chạy worker của hàng đợi (D-105): `--once` = 1 vòng, `--forever` = liên tục."""
     from .platform.worker import Worker, main as worker_main

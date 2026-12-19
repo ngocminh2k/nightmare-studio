@@ -7,10 +7,7 @@ một endpoint "chính" để gọi; probe `health.path` là bằng chứng rẻ
 import json
 from pathlib import Path
 
-import pytest
-
 from app.cli import cmd_providers_verify
-from app.platform.config_loader import ConfigError
 
 
 class _Args:
@@ -22,8 +19,6 @@ class _Args:
 
 
 def test_health_probe_reports_ok_without_generating_media(tmp_path, monkeypatch):
-    import app.cli as cli_module
-
     calls: dict[str, object] = {}
 
     def fake_probe(base_url, path, *, expect_status=200, timeout_s=5.0, opener=None):

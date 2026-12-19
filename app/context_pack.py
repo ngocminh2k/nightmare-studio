@@ -63,8 +63,7 @@ class ContextPack:
             parts.append(f"--- NHÂN VẬT & GIỌNG (tóm tắt) ---\n{self.guide_brief}")
         if self.brand_bible:
             parts.append(
-                "--- CHANNEL CANON & LORE (cùng nhân vật; quan hệ + tác dụng vật phẩm) ---\n"
-                f"{self.brand_bible}"
+                f"--- CHANNEL CANON & LORE (cùng nhân vật; quan hệ + tác dụng vật phẩm) ---\n{self.brand_bible}"
             )
         if self.art_direction.style_lock:
             parts.append(
@@ -75,9 +74,7 @@ class ContextPack:
         if self.acting_rules:
             parts.append(f"--- LUẬT DIỄN XUẤT ---\n{self.acting_rules}")
         parts.append(
-            "--- YÊU CẦU CHUNG ---\n"
-            f"Bước hiện tại: {step}. "
-            "Trả về đúng định dạng được yêu cầu, không thêm chú thích."
+            f"--- YÊU CẦU CHUNG ---\nBước hiện tại: {step}. Trả về đúng định dạng được yêu cầu, không thêm chú thích."
         )
         return "\n\n".join(part for part in parts if part)
 

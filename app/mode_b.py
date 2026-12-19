@@ -82,9 +82,7 @@ _DEFAULT_WIDTH = 1920
 _DEFAULT_HEIGHT = 1080
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_.:-]+)\s*\}\}")
 _SCRIPT_RE = re.compile(r"<script\b[^>]*>(.*?)</script>", re.IGNORECASE | re.DOTALL)
-_GSAP_CALL_RE = re.compile(
-    r"\b[A-Za-z_$][\w$]*\s*\.\s*(?:to|from|fromTo)\s*\(\s*[\"']([^\"']+)[\"']"
-)
+_GSAP_CALL_RE = re.compile(r"\b[A-Za-z_$][\w$]*\s*\.\s*(?:to|from|fromTo)\s*\(\s*[\"']([^\"']+)[\"']")
 _INACTIVE_MOTION_VALUES = frozenset({"", "none", "static", "false", "0"})
 _CAMERA_MOVE_KEYS = frozenset(
     {"zoom", "pan", "pan_x", "pan_y", "push", "dolly", "tilt", "scale_delta", "move", "amount"}
@@ -380,9 +378,7 @@ class _SpanParser(HTMLParser):
         raw_tag = self.get_starttag_text() or ""
         line, col = self.getpos()
         start = self._line_offsets[line - 1] + col
-        self.spans.append(
-            _TagSpan(len(self.spans), tag.lower(), list(attrs), start, start + len(raw_tag), raw_tag)
-        )
+        self.spans.append(_TagSpan(len(self.spans), tag.lower(), list(attrs), start, start + len(raw_tag), raw_tag))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self._record(tag, attrs)
@@ -481,9 +477,7 @@ def _collect_root_updates(
         updates["data-height"] = str(_DEFAULT_HEIGHT)
 
     if spec.variables:
-        updates["data-variable-values"] = _merge_variable_values(
-            root.attrs.get("data-variable-values"), spec.variables
-        )
+        updates["data-variable-values"] = _merge_variable_values(root.attrs.get("data-variable-values"), spec.variables)
     return updates
 
 
@@ -494,11 +488,7 @@ def _collect_layer_edits(
     dur_str: str,
 ) -> list[tuple[int, int, str]]:
     used_z = {
-        z_val
-        for el in elements
-        if _is_layer(el)
-        for z_val, _ in (_resolve_z_index(el, rules),)
-        if z_val is not None
+        z_val for el in elements if _is_layer(el) for z_val, _ in (_resolve_z_index(el, rules),) if z_val is not None
     }
     edits: list[tuple[int, int, str]] = []
     for element in elements:
@@ -558,8 +548,12 @@ def build_composition(
     root = _find_composition_root(parsed.elements)
     if root is not None and root.index < len(spans):
         root_updates = _collect_root_updates(
-            root, original_root, parsed_spec,
-            composition_id=composition_id, width=width, height=height,
+            root,
+            original_root,
+            parsed_spec,
+            composition_id=composition_id,
+            width=width,
+            height=height,
         )
         if root_updates:
             span = spans[root.index]
@@ -587,8 +581,7 @@ def _element_has_css_motion(element: _Element, rules: list[_CssRule]) -> bool:
     if _has_active_css_motion(_inline_declarations(element)):
         return True
     return any(
-        _has_active_css_motion(rule.declarations)
-        and any(selector.matches(element) for selector in rule.selectors)
+        _has_active_css_motion(rule.declarations) and any(selector.matches(element) for selector in rule.selectors)
         for rule in rules
     )
 
@@ -655,37 +648,25 @@ def _detect_spec_motion(spec_dict: Mapping[str, Any], moving_layers: set[str]) -
             if not isinstance(item, Mapping):
                 continue
             if _is_nonzero_motion(item.get("motion")) or _is_nonzero_motion(item.get("parallax")):
-                label = (
-                    item.get("kind") or item.get("layer") or item.get("id")
-                    or item.get("name") or f"layer-{idx}"
-                )
+                label = item.get("kind") or item.get("layer") or item.get("id") or item.get("name") or f"layer-{idx}"
                 moving_layers.add(str(label).strip().lower())
     return has_camera
 
 
-def _detect_html_camera_move(
-    elements: list[_Element], rules: list[_CssRule], gsap_targets: list[str]
-) -> bool:
+def _detect_html_camera_move(elements: list[_Element], rules: list[_CssRule], gsap_targets: list[str]) -> bool:
     for el in elements:
         cam_attr = el.attrs.get("data-camera", "").strip().lower()
         if cam_attr and cam_attr not in _INACTIVE_MOTION_VALUES:
             return True
-        is_cam_node = (
-            el.element_id in {"root", "camera"}
-            or "camera" in el.classes
-            or "data-camera" in el.attrs
-        )
+        is_cam_node = el.element_id in {"root", "camera"} or "camera" in el.classes or "data-camera" in el.attrs
         if is_cam_node and (
-            _element_has_css_motion(el, rules)
-            or any(_gsap_target_matches(t, el) for t in gsap_targets)
+            _element_has_css_motion(el, rules) or any(_gsap_target_matches(t, el) for t in gsap_targets)
         ):
             return True
     return False
 
 
-def _detect_html_moving_layers(
-    elements: list[_Element], rules: list[_CssRule], gsap_targets: list[str]
-) -> set[str]:
+def _detect_html_moving_layers(elements: list[_Element], rules: list[_CssRule], gsap_targets: list[str]) -> set[str]:
     layer_elements = [el for el in elements if _is_layer(el)]
     canonical_names = _canonical_layer_names(layer_elements)
     moving: set[str] = set()
@@ -763,9 +744,7 @@ def _invoke_runner(
             check=False,
         )
     sig = inspect.signature(runner)
-    accepts_kwargs = any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    )
+    accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
     optional_kw: dict[str, Any] = {
         "capture_output": True,
         "text": True,
@@ -807,9 +786,7 @@ def _parse_ffprobe_duration(stdout: str, path: Path) -> float:
     try:
         duration = float(raw_duration)
     except (TypeError, ValueError) as exc:
-        raise ModeBRenderError(
-            f"Rendered MP4 has non-numeric duration {raw_duration!r}: {path}"
-        ) from exc
+        raise ModeBRenderError(f"Rendered MP4 has non-numeric duration {raw_duration!r}: {path}") from exc
     if not math.isfinite(duration) or duration <= 0:
         raise ModeBRenderError(f"Rendered MP4 has non-positive duration {duration!r}: {path}")
     return duration
@@ -835,9 +812,16 @@ def probe_video_mp4(
         cmd = resolved_bin
 
     argv = [
-        cmd, "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=codec_type:format=duration",
-        "-of", "json", str(path),
+        cmd,
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=codec_type:format=duration",
+        "-of",
+        "json",
+        str(path),
     ]
     try:
         proc = _invoke_runner(runner, argv, timeout_s=30.0)
@@ -846,15 +830,11 @@ def probe_video_mp4(
 
     if getattr(proc, "returncode", 1) != 0:
         stderr = (getattr(proc, "stderr", "") or "").strip()
-        raise ModeBRenderError(
-            f"ffprobe exited with code {getattr(proc, 'returncode', 1)} for {path}: {stderr}"
-        )
+        raise ModeBRenderError(f"ffprobe exited with code {getattr(proc, 'returncode', 1)} for {path}: {stderr}")
     return _parse_ffprobe_duration(getattr(proc, "stdout", "") or "", path)
 
 
-def _write_composition_file(
-    composed_html: str, out_path: Path, assets_root: Path | str | None
-) -> Path:
+def _write_composition_file(composed_html: str, out_path: Path, assets_root: Path | str | None) -> Path:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if assets_root is not None:
         comp_dir = Path(assets_root).resolve()
@@ -891,17 +871,26 @@ def ffmpeg_video_encode_args(
     """Return FFmpeg H.264 video encoder flags for NVENC GPU or libx264 CPU."""
     if resolve_gpu_enabled(use_gpu):
         return [
-            "-c:v", "h264_nvenc",
-            "-preset", "p4",
-            "-rc", "vbr",
-            "-cq", str(crf),
-            "-pix_fmt", "yuv420p",
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            "p4",
+            "-rc",
+            "vbr",
+            "-cq",
+            str(crf),
+            "-pix_fmt",
+            "yuv420p",
         ]
     return [
-        "-c:v", "libx264",
-        "-preset", preset,
-        "-crf", str(crf),
-        "-pix_fmt", "yuv420p",
+        "-c:v",
+        "libx264",
+        "-preset",
+        preset,
+        "-crf",
+        str(crf),
+        "-pix_fmt",
+        "yuv420p",
     ]
 
 
@@ -918,12 +907,20 @@ def _run_hyperframes_cli(
 ) -> None:
     cmd = hyperframes_bin if hyperframes_bin is not None else shutil.which("hyperframes")
     if not cmd:
-        raise ModeBRenderError(
-            "HyperFrames CLI ('hyperframes') not found on PATH; install it or pass hyperframes_bin."
-        )
+        raise ModeBRenderError("HyperFrames CLI ('hyperframes') not found on PATH; install it or pass hyperframes_bin.")
     argv = [
-        cmd, "render", "-c", str(comp_path), "-o", str(out_path),
-        "-f", str(fps), "-q", str(quality), "--format", "mp4",
+        cmd,
+        "render",
+        "-c",
+        str(comp_path),
+        "-o",
+        str(out_path),
+        "-f",
+        str(fps),
+        "-q",
+        str(quality),
+        "--format",
+        "mp4",
     ]
     if resolve_gpu_enabled(use_gpu):
         argv.extend(["--gpu", "--browser-gpu"])
@@ -931,9 +928,7 @@ def _run_hyperframes_cli(
         proc = _invoke_runner(runner, argv, timeout_s=timeout_s, cwd=comp_path.parent)
     except subprocess.TimeoutExpired as exc:
         _unlink_if_exists(out_path)
-        raise ModeBRenderError(
-            f"HyperFrames render timed out after {timeout_s:.1f}s for {comp_path}"
-        ) from exc
+        raise ModeBRenderError(f"HyperFrames render timed out after {timeout_s:.1f}s for {comp_path}") from exc
     except (OSError, subprocess.SubprocessError) as exc:
         _unlink_if_exists(out_path)
         raise ModeBRenderError(f"HyperFrames render failed to execute: {exc}") from exc
@@ -941,9 +936,7 @@ def _run_hyperframes_cli(
     if getattr(proc, "returncode", 1) != 0:
         _unlink_if_exists(out_path)
         detail = (getattr(proc, "stderr", "") or getattr(proc, "stdout", "") or "unknown error").strip()
-        raise ModeBRenderError(
-            f"HyperFrames render exited with code {getattr(proc, 'returncode', 1)}: {detail}"
-        )
+        raise ModeBRenderError(f"HyperFrames render exited with code {getattr(proc, 'returncode', 1)}: {detail}")
 
 
 def _verify_rendered_mp4(out_path: Path, probe: Callable[[Path], float] | None) -> float:
@@ -958,9 +951,7 @@ def _verify_rendered_mp4(out_path: Path, probe: Callable[[Path], float] | None) 
 
     if not math.isfinite(actual_duration) or actual_duration <= 0:
         _unlink_if_exists(out_path)
-        raise ModeBRenderError(
-            f"MP4 probe returned invalid duration {actual_duration!r} for {out_path}"
-        )
+        raise ModeBRenderError(f"MP4 probe returned invalid duration {actual_duration!r} for {out_path}")
     return actual_duration
 
 
@@ -977,8 +968,11 @@ def _validate_template_early(
         assert_valid_template(template_html)
         return
     context = _build_placeholder_context(
-        parsed_spec, assets_root=assets_root,
-        composition_id=composition_id, width=width, height=height,
+        parsed_spec,
+        assets_root=assets_root,
+        composition_id=composition_id,
+        width=width,
+        height=height,
     )
     assert_valid_template(_expand_placeholders(template_html, context))
 
@@ -1008,12 +1002,20 @@ def render_clip(
         raise ValueError(f"timeout_s must be > 0, got {timeout_s}.")
 
     _validate_template_early(
-        parsed_spec, template_html, assets_root=assets_root,
-        composition_id=composition_id, width=width, height=height,
+        parsed_spec,
+        template_html,
+        assets_root=assets_root,
+        composition_id=composition_id,
+        width=width,
+        height=height,
     )
     composed_html = build_composition(
-        parsed_spec, template_html, assets_root=assets_root,
-        composition_id=composition_id, width=width, height=height,
+        parsed_spec,
+        template_html,
+        assets_root=assets_root,
+        composition_id=composition_id,
+        width=width,
+        height=height,
     )
     assert_valid_template(composed_html)
     layers = extract_layers(composed_html)
@@ -1022,8 +1024,14 @@ def render_clip(
     out_path = Path(output_path)
     comp_path = _write_composition_file(composed_html, out_path, assets_root)
     _run_hyperframes_cli(
-        comp_path, out_path, fps=fps, quality=quality, timeout_s=timeout_s,
-        use_gpu=use_gpu, runner=runner, hyperframes_bin=hyperframes_bin,
+        comp_path,
+        out_path,
+        fps=fps,
+        quality=quality,
+        timeout_s=timeout_s,
+        use_gpu=use_gpu,
+        runner=runner,
+        hyperframes_bin=hyperframes_bin,
     )
     actual_duration = _verify_rendered_mp4(out_path, probe)
     return ModeBRenderResult(
@@ -1086,7 +1094,7 @@ def register_novel_action_template(
     """Validate an agent-authored novel action HTML template and save it to ``templates/mode_b/``."""
     clean_slug = _SLUG_RE.sub("_", str(slug).strip().lower()).strip("_")
     if clean_slug.startswith("action_"):
-        clean_slug = clean_slug[len("action_"):]
+        clean_slug = clean_slug[len("action_") :]
     if not clean_slug:
         raise ValueError("Novel action template slug must contain alphanumeric characters.")
 

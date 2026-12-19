@@ -71,10 +71,7 @@ def _digest(repo, episode_id, character_id, scenes=(3, 4), event="Fell into the 
 
 def test_migrate_creates_the_three_character_tables(repo):
     with repo._connection() as conn:
-        names = {
-            row["name"]
-            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
-        }
+        names = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
 
     assert {"characters", "canon_entries", "character_digest_entries"} <= names
 
@@ -322,9 +319,7 @@ def test_list_canon_entries_filters_by_episode_and_character(repo):
 
     assert len(repo.list_canon_entries(episode_id=episode["id"])) == 2
     assert len(repo.list_canon_entries(character_id=character["id"])) == 2
-    by_character = repo.list_canon_entries(
-        episode_id=episode["id"], character_id=character["id"]
-    )
+    by_character = repo.list_canon_entries(episode_id=episode["id"], character_id=character["id"])
     assert [item["event"] for item in by_character] == ["Fell into the well"]
 
 
@@ -524,9 +519,7 @@ def test_get_digest_entry_history_filters_by_episode_and_scene_numbers(repo):
     assert len(by_scene) == 1
     assert by_scene[0]["event"] == "Came back"
 
-    by_both = repo.get_digest_entry_history(
-        character["id"], episode_id=other_episode["id"], scene_numbers=[3]
-    )
+    by_both = repo.get_digest_entry_history(character["id"], episode_id=other_episode["id"], scene_numbers=[3])
     assert by_both == []
 
 

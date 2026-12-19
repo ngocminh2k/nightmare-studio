@@ -130,9 +130,7 @@ class ModeBStoreMixin:
 
     def get_episode_cast(self, episode_id: str) -> list[dict[str, Any]]:
         with self._connection() as conn:  # type: ignore[attr-defined]
-            row = conn.execute(
-                "SELECT cast_json FROM episode_casts WHERE episode_id = ?", (episode_id,)
-            ).fetchone()
+            row = conn.execute("SELECT cast_json FROM episode_casts WHERE episode_id = ?", (episode_id,)).fetchone()
         if not row:
             return []
         loaded = _load_json(row["cast_json"], [])
@@ -163,12 +161,8 @@ class ModeBStoreMixin:
         next_srt = srt_text if srt_text else str(existing.get("srt_text") or "")
         next_thumb_a = thumbnail_a_path if thumbnail_a_path else str(existing.get("thumbnail_a_path") or "")
         next_thumb_b = thumbnail_b_path if thumbnail_b_path else str(existing.get("thumbnail_b_path") or "")
-        next_sched = (
-            scheduled_for if scheduled_for is not None else str(existing.get("scheduled_for") or "")
-        )
-        next_status = (
-            publish_status if publish_status is not None else str(existing.get("publish_status") or "draft")
-        )
+        next_sched = scheduled_for if scheduled_for is not None else str(existing.get("scheduled_for") or "")
+        next_status = publish_status if publish_status is not None else str(existing.get("publish_status") or "draft")
         with self._connection() as conn:  # type: ignore[attr-defined]
             conn.execute(
                 """
@@ -207,9 +201,7 @@ class ModeBStoreMixin:
 
     def get_episode_package(self, episode_id: str) -> dict[str, Any] | None:
         with self._connection() as conn:  # type: ignore[attr-defined]
-            row = conn.execute(
-                "SELECT * FROM episode_packages WHERE episode_id = ?", (episode_id,)
-            ).fetchone()
+            row = conn.execute("SELECT * FROM episode_packages WHERE episode_id = ?", (episode_id,)).fetchone()
         if not row:
             return None
         data = dict(row)
@@ -249,9 +241,8 @@ class ModeBStoreMixin:
                 "platform": platform,
                 "youtube_video_id": platform_video_id,
                 "watch_url": url,
-                "studio_url": studio_url or (
-                    f"https://studio.youtube.com/video/{platform_video_id}/edit" if platform_video_id else ""
-                ),
+                "studio_url": studio_url
+                or (f"https://studio.youtube.com/video/{platform_video_id}/edit" if platform_video_id else ""),
                 "status": status,
                 "publish_at": publish_at,
                 "recorded_at": now,
@@ -388,9 +379,7 @@ class ModeBStoreMixin:
     ) -> dict[str, Any]:
         policy = str(approval_policy or "trusted_studio").strip().lower()
         if policy not in _APPROVAL_POLICIES:
-            raise ValueError(
-                f"Invalid approval_policy: {approval_policy!r}. Expected one of {_APPROVAL_POLICIES}"
-            )
+            raise ValueError(f"Invalid approval_policy: {approval_policy!r}. Expected one of {_APPROVAL_POLICIES}")
         sid = session_id or f"acp_{uuid.uuid4().hex[:12]}"
         now = _utc_now()
         with self._connection() as conn:  # type: ignore[attr-defined]

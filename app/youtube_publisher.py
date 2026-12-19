@@ -16,6 +16,7 @@ app (FastAPI + Web UI + job runner) handles it natively without ad-hoc scripts:
 from __future__ import annotations
 
 import json
+import os
 import re
 import urllib.parse
 from collections import Counter
@@ -85,6 +86,27 @@ YOUTUBE_PACKAGE_SCHEMA: dict[str, Any] = {
 }
 
 
+def safe_episode_output_dir(outputs_root: Path, episode_id: str) -> Path:
+    """Validate ``episode_id`` and return a normalized path strictly under ``outputs_root``."""
+    safe_id = str(episode_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", safe_id):
+        raise ValueError(f"Invalid episode_id: {episode_id!r}")
+    root_norm = os.path.normpath(str(outputs_root.resolve()))
+    full_norm = os.path.normpath(os.path.join(root_norm, safe_id))
+    if not full_norm.startswith(root_norm + os.sep):
+        raise ValueError("Episode output path escapes outputs root")
+    return Path(full_norm)
+
+
+def _safe_child_path(base_dir: Path, filename: str) -> Path:
+    """Return a normalized child path strictly inside ``base_dir``."""
+    root_norm = os.path.normpath(str(base_dir.resolve()))
+    full_norm = os.path.normpath(os.path.join(root_norm, filename))
+    if not full_norm.startswith(root_norm + os.sep):
+        raise ValueError(f"Path escapes base directory: {filename!r}")
+    return Path(full_norm)
+
+
 def resolve_master_video_path(output_dir: Path) -> Path | None:
     """Return the highest-priority rendered master video file for an episode."""
     for name in (
@@ -92,7 +114,7 @@ def resolve_master_video_path(output_dir: Path) -> Path | None:
         "final_master_with_voiceover.mp4",
         "final_no_voiceover.mp4",
     ):
-        candidate = output_dir / name
+        candidate = _safe_child_path(output_dir, name)
         if candidate.is_file() and candidate.stat().st_size > 0:
             return candidate
     return None
@@ -349,9 +371,7 @@ def _summarize_seo_evidence(evidence: Mapping[str, Any]) -> str:
             ac_lines.append(f"- {seed}: {', '.join(str(x) for x in items[:6])}")
     raw_vids = evidence.get("top_videos") or evidence.get("top_search_videos_with_tags") or []
     top_titles = [
-        f"- {v.get('title')} ({int(v.get('views') or 0):,} views)"
-        for v in raw_vids[:10]
-        if isinstance(v, Mapping)
+        f"- {v.get('title')} ({int(v.get('views') or 0):,} views)" for v in raw_vids[:10] if isinstance(v, Mapping)
     ]
     meta = summarize_seo_evidence_meta(evidence)
     return (
@@ -387,9 +407,9 @@ def build_episode_youtube_package(
         if evidence_path.is_file()
         else {"videos_analyzed": 0, "top_tags": [], "autocomplete": {}, "top_videos": []}
     )
-    alignment_path = output_dir / "story_alignment.json"
+    alignment_path = _safe_child_path(output_dir, "story_alignment.json")
     if not alignment_path.is_file():
-        alignment_path = output_dir / "timeline.json"
+        alignment_path = _safe_child_path(output_dir, "timeline.json")
     chapters = extract_chapters_from_alignment(alignment_path, num_chapters=6)
     chapter_guide = "\n".join(f"{c['timestamp']} — {c['excerpt']}" for c in chapters)
     script_excerpt = str(episode.get("script_final") or episode.get("script_draft") or "")[:3600]
@@ -449,8 +469,10 @@ def build_episode_youtube_package(
         "seo_evidence_generated_at": str(evidence.get("generated_at") or ""),
     }
     output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / "youtube_package.json").write_text(json.dumps(pkg, indent=2, ensure_ascii=False), encoding="utf-8")
-    (output_dir / "youtube_description.txt").write_text(pkg["description"], encoding="utf-8")
+    _safe_child_path(output_dir, "youtube_package.json").write_text(
+        json.dumps(pkg, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    _safe_child_path(output_dir, "youtube_description.txt").write_text(pkg["description"], encoding="utf-8")
     return pkg
 
 
@@ -487,8 +509,8 @@ def generate_episode_thumbnails(
         ("a", "thumb_a_prompt", "thumb_a_hook_lines"),
         ("b", "thumb_b_prompt", "thumb_b_hook_lines"),
     ):
-        final_jpg = output_dir / f"thumbnail_{variant}.jpg"
-        raw_path = output_dir / f"thumbnail_{variant}_raw.png"
+        final_jpg = _safe_child_path(output_dir, f"thumbnail_{variant}.jpg")
+        raw_path = _safe_child_path(output_dir, f"thumbnail_{variant}_raw.png")
         if not final_jpg.is_file() or overwrite:
             if not raw_path.is_file() or overwrite:
                 prompt = str(pkg.get(prompt_key) or "").strip()
@@ -514,15 +536,16 @@ def prepare_episode_youtube_package(
     image_generator: Callable[[str, Path], Path] | None = None,
 ) -> dict[str, Any]:
     """One-call pipeline: SEO evidence -> SRT -> LLM metadata -> Thumbnail A/B -> DB save."""
-    data_root = output_dir.parent.parent
+    safe_dir = Path(os.path.normpath(str(output_dir.resolve())))
+    data_root = safe_dir.parent.parent
     ev_path = evidence_path or (data_root / "youtube_seo_evidence.json")
     if refresh_seo or not ev_path.is_file():
         harvest_youtube_seo_evidence(out_path=ev_path)
 
-    alignment_path = output_dir / "story_alignment.json"
+    alignment_path = _safe_child_path(safe_dir, "story_alignment.json")
     if not alignment_path.is_file():
-        alignment_path = output_dir / "timeline.json"
-    srt_path = output_dir / "subtitles.srt"
+        alignment_path = _safe_child_path(safe_dir, "timeline.json")
+    srt_path = _safe_child_path(safe_dir, "subtitles.srt")
     srt_cues = generate_srt_from_alignment(alignment_path, srt_path) if alignment_path.is_file() else 0
 
     schedule_utc = ""
@@ -535,13 +558,13 @@ def prepare_episode_youtube_package(
 
     pkg = build_episode_youtube_package(
         episode,
-        output_dir,
+        safe_dir,
         evidence_path=ev_path,
         schedule_utc=schedule_utc,
         bridge=bridge,
     )
     thumbs = generate_episode_thumbnails(
-        output_dir,
+        safe_dir,
         pkg=pkg,
         image_generator=image_generator,
         bridge=bridge,
@@ -585,22 +608,23 @@ def publish_episode_to_youtube(
     upload_thumb_fn: Callable[..., dict[str, Any]] = upload_thumbnail,
 ) -> dict[str, Any]:
     """Upload master video + chosen A/B thumbnail + schedule to YouTube and record receipt."""
-    video_path = resolve_master_video_path(output_dir)
+    safe_dir = Path(os.path.normpath(str(output_dir.resolve())))
+    video_path = resolve_master_video_path(safe_dir)
     if video_path is None:
-        raise FileNotFoundError(f"No rendered master video found in {output_dir}")
+        raise FileNotFoundError(f"No rendered master video found in {safe_dir}")
 
-    pkg_file = output_dir / "youtube_package.json"
+    pkg_file = _safe_child_path(safe_dir, "youtube_package.json")
     pkg = json.loads(pkg_file.read_text(encoding="utf-8")) if pkg_file.is_file() else {}
-    desc_file = output_dir / "youtube_description.txt"
+    desc_file = _safe_child_path(safe_dir, "youtube_description.txt")
     description = desc_file.read_text(encoding="utf-8") if desc_file.is_file() else str(pkg.get("description") or "")
 
     t_var = "b" if str(title_variant).lower() == "b" else "a"
     th_var = "b" if str(thumbnail_variant).lower() == "b" else "a"
     title = str(pkg.get(f"title_{t_var}") or pkg.get("title_a") or pkg.get("original_title") or episode_id).strip()
     tags = [str(t).strip() for t in (pkg.get("tags") or []) if str(t).strip()]
-    thumb_path = output_dir / f"thumbnail_{th_var}.jpg"
+    thumb_path = _safe_child_path(safe_dir, f"thumbnail_{th_var}.jpg")
     if not thumb_path.is_file():
-        thumb_path = output_dir / "thumbnail_a.jpg"
+        thumb_path = _safe_child_path(safe_dir, "thumbnail_a.jpg")
 
     token = access_token or refresh_access_token(load_env(env_path))
     resolved_publish_at = (publish_at or "").strip() or None
@@ -642,7 +666,7 @@ def publish_episode_to_youtube(
         "captions_uploaded": False,
         "video_file": video_path.name,
     }
-    (output_dir / "youtube_publication.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+    _safe_child_path(safe_dir, "youtube_publication.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
 
     if repository is not None and hasattr(repository, "record_publication"):
         repository.record_publication(

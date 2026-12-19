@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { messageOf, request, useQueryParam, useResource } from "../lib/api";
 import { labelFor, stamp, toneForStatus } from "../lib/format";
@@ -23,24 +23,23 @@ export function ReviewView() {
   const [sent, setSent] = useState("");
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    if (episodeId) return;
-    const list = episodes.data ?? [];
-    if (!list.length) return;
-    setEpisodeId(initialEpisode && list.some((item) => item.id === initialEpisode) ? initialEpisode : list[0].id);
-  }, [episodes.data, episodeId, initialEpisode]);
+  const defaultEpisodeId =
+    (initialEpisode && episodes.data?.some((item) => item.id === initialEpisode)
+      ? initialEpisode
+      : episodes.data?.[0]?.id) ?? "";
+  const activeEpisodeId = episodeId || defaultEpisodeId;
 
-  const review = useResource<ReviewPayload>(episodeId ? `episodes/${episodeId}/review` : null, {
+  const review = useResource<ReviewPayload>(activeEpisodeId ? `episodes/${activeEpisodeId}/review` : null, {
     pollMs: 30_000,
   });
 
   const submitFeedback = async () => {
-    if (!episodeId || !note.trim()) return;
+    if (!activeEpisodeId || !note.trim()) return;
     setSending(true);
     setError("");
     setSent("");
     try {
-      await request(`episodes/${episodeId}/review`, { method: "POST", body: JSON.stringify({ note }) });
+      await request(`episodes/${activeEpisodeId}/review`, { method: "POST", body: JSON.stringify({ note }) });
       setSent("Đã ghi góp ý và xếp vào hàng đợi orchestrator.");
       setNote("");
       await review.refresh();
@@ -75,7 +74,7 @@ export function ReviewView() {
       <Panel className="review-toolbar" ariaLabel="Chọn tập hậu kiểm">
         <label className="field inline">
           <span>Tập</span>
-          <select value={episodeId} onChange={(event) => setEpisodeId(event.currentTarget.value)}>
+          <select value={activeEpisodeId} onChange={(event) => setEpisodeId(event.currentTarget.value)}>
             {(episodes.data ?? []).map((item) => (
               <option key={item.id} value={item.id}>
                 {item.title} ({labelFor(item.status)})

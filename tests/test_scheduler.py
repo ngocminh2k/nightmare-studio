@@ -139,9 +139,9 @@ def test_three_episodes_progress_in_parallel_on_different_resources(repo, config
     """Tập 1 giữ `flow.render` ⇒ tập 2 VẪN tiến được ở `tts.gpu` (đây là D-105)."""
 
     ep1 = _episode(repo, "Ep1")
-    _force_status(repo, ep1["id"], "audio_ready")     # sẵn sàng render video
+    _force_status(repo, ep1["id"], "audio_ready")  # sẵn sàng render video
     ep2 = _episode(repo, "Ep2")
-    _force_status(repo, ep2["id"], "assets_ready")    # sẵn sàng TTS
+    _force_status(repo, ep2["id"], "assets_ready")  # sẵn sàng TTS
     ep3 = _episode(repo, "Ep3")
     _force_status(repo, ep3["id"], "assets_ready")
 
@@ -771,7 +771,7 @@ def test_scheduler_reports_the_resource_holder(repo, config):
     assert scheduler.holder_of("flow.render") == ep["id"]
 
 
-def test_scheduler_holder_is_released_when_the_episode_has_no_open_job(repo, config):
+def test_scheduler_holder_is_claimed_while_episode_has_open_job(repo, config):
     ep = _episode(repo, "Ep1")
     _force_status(repo, ep["id"], "audio_ready")
 

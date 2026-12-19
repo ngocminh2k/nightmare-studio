@@ -224,10 +224,22 @@ def test_discover_firecrawl_batch_deduplicates_and_skips_sequels():
     body = "A chilling paragraph of horror narration. " * 40
     payload = {
         "data": [
-            {"url": "https://www.reddit.com/r/nosleep/comments/1/story_one/", "title": "The Night Shift", "markdown": body},
-            {"url": "https://www.reddit.com/r/nosleep/comments/2/story_part2/", "title": "The Night Shift (Part 2)", "markdown": body},
+            {
+                "url": "https://www.reddit.com/r/nosleep/comments/1/story_one/",
+                "title": "The Night Shift",
+                "markdown": body,
+            },
+            {
+                "url": "https://www.reddit.com/r/nosleep/comments/2/story_part2/",
+                "title": "The Night Shift (Part 2)",
+                "markdown": body,
+            },
             {"url": "https://www.reddit.com/r/nosleep/comments/1/story_one/", "title": "Duplicate", "markdown": body},
-            {"url": "https://www.reddit.com/r/nosleep/comments/3/story_three/", "title": "The Locked Cellar", "markdown": body},
+            {
+                "url": "https://www.reddit.com/r/nosleep/comments/3/story_three/",
+                "title": "The Locked Cellar",
+                "markdown": body,
+            },
         ]
     }
     with (

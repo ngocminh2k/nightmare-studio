@@ -467,10 +467,7 @@ class ResourceGate:
             out[name] = {
                 "group": self.pool.group_of(name),
                 "capacity": self.pool.capacity(name),
-                "holders": [
-                    {"job_id": job_id, "worker_id": self.owner_of(job_id)}
-                    for job_id in self.holders(name)
-                ],
+                "holders": [{"job_id": job_id, "worker_id": self.owner_of(job_id)} for job_id in self.holders(name)],
                 "cooldown_remaining_s": round(self.cooldown_remaining(name), 3),
                 "batch_size": self.pool.batch_size(name),
                 "reason": self.pool.reason(name),

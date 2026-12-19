@@ -312,9 +312,7 @@ def _evaluate_leaf(node: Mapping[str, Any], context: Mapping[str, Any]) -> _Cond
     elif op in {"min_chars", "max_chars", "min_chars_exceeded"}:
         length = len(text)
         limit = node["value"]
-        matched = (
-            length >= limit if op == "min_chars" else length <= limit if op == "max_chars" else length > limit
-        )
+        matched = length >= limit if op == "min_chars" else length <= limit if op == "max_chars" else length > limit
         extra = {"limit": limit}
         observed = length
 

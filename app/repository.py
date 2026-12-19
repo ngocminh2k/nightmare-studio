@@ -215,9 +215,7 @@ class StudioRepository(AgentTaskMixin, CharacterMemoryMixin, ModeBStoreMixin):
             raise ValueError("Project does not exist")
         mode = str(production_mode or "flow").strip().lower()
         if mode not in PRODUCTION_MODES:
-            raise ValueError(
-                f"Invalid production_mode: {production_mode!r}. Expected one of {PRODUCTION_MODES}"
-            )
+            raise ValueError(f"Invalid production_mode: {production_mode!r}. Expected one of {PRODUCTION_MODES}")
         now, episode_id = utc_now(), str(uuid.uuid4())
         with self._connection() as conn:
             conn.execute(
@@ -459,11 +457,7 @@ class StudioRepository(AgentTaskMixin, CharacterMemoryMixin, ModeBStoreMixin):
         failed = sum(1 for r in rows if r["status"] in ("failed", "regenerated"))
         never = sum(1 for r in rows if r["status"] == "never_generated" or r["status"] == "pending")
 
-        unapproved_scenes = [
-            int(r["scene_number"])
-            for r in rows
-            if r["status"] != "approved"
-        ]
+        unapproved_scenes = [int(r["scene_number"]) for r in rows if r["status"] != "approved"]
 
         return {
             "approved": approved,

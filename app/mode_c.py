@@ -43,9 +43,7 @@ from .platform.adapters.gemini import GeminiAdapter
 from .platform.contracts import ProviderError
 
 #: Prompt config của Mode C (D-96 — luật là dữ liệu, không phải code).
-DEFAULT_MODE_C_PROMPT_PATH = (
-    Path(__file__).resolve().parents[1] / "config" / "prompt" / "mode_c.yaml"
-)
+DEFAULT_MODE_C_PROMPT_PATH = Path(__file__).resolve().parents[1] / "config" / "prompt" / "mode_c.yaml"
 
 
 class ModeCBlocked(RuntimeError):
@@ -503,9 +501,7 @@ class ModeCPrompts:
         try:
             return template.format(**values)
         except KeyError as exc:
-            raise KeyError(
-                f"Mode C prompt {step!r} needs placeholder {exc.args[0]!r}"
-            ) from exc
+            raise KeyError(f"Mode C prompt {step!r} needs placeholder {exc.args[0]!r}") from exc
 
 
 def load_mode_c_prompts(path: Path | None = None) -> ModeCPrompts:

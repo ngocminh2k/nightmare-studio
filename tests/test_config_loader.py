@@ -705,7 +705,9 @@ def test_command_kind_requires_argv(config_copy: Path):
 
 
 def test_invalid_expiry_raises(config_copy: Path):
-    _rewrite(config_copy / "rules" / "quality.yaml", "    scope: episode", "    scope: episode\n    expires_at: '31/12/2026'")
+    _rewrite(
+        config_copy / "rules" / "quality.yaml", "    scope: episode", "    scope: episode\n    expires_at: '31/12/2026'"
+    )
     with pytest.raises(ConfigError) as excinfo:
         load_config(config_copy)
     assert "expires_at" in str(excinfo.value)

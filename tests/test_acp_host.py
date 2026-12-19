@@ -62,7 +62,10 @@ def test_trusted_studio_policy_auto_approves_studio_mcp_and_blocks_shell() -> No
         },
         "options": options,
     }
-    shell_req = {"toolCall": {"title": "run_command", "kind": "execute", "rawInput": {"command": "rm -rf /"}}, "options": options}
+    shell_req = {
+        "toolCall": {"title": "run_command", "kind": "execute", "rawInput": {"command": "rm -rf /"}},
+        "options": options,
+    }
     outside_edit = {
         "toolCall": {
             "title": "edit_file",

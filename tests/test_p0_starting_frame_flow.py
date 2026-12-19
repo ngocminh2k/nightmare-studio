@@ -208,9 +208,7 @@ def test_video_job_renders_from_starting_frame_path_when_asset_path_is_empty(tmp
     frames = []
     for number in (1, 2):
         frame = _frame_file(tmp_path, number)
-        repository.upsert_starting_frame(
-            episode["id"], number, str(frame), prompt="p", provider="studio", model="nano"
-        )
+        repository.upsert_starting_frame(episode["id"], number, str(frame), prompt="p", provider="studio", model="nano")
         frames.append(frame)
     provider = _RecordingFrameProvider()
     runner = JobRunner(repository, media_provider=provider)
@@ -376,7 +374,9 @@ def test_produce_runs_end_to_end_when_frames_can_be_generated(tmp_path):
     finished = service.resume(episode["id"], approve_all=True)
 
     assert finished["status"] == "awaiting_final_review"
-    assert len(repository.list_starting_frames(episode["id"])) == len(repository.get_episode(episode["id"])["storyboard"])
+    assert len(repository.list_starting_frames(episode["id"])) == len(
+        repository.get_episode(episode["id"])["storyboard"]
+    )
 
 
 # ---------------------------------------------------------------------------

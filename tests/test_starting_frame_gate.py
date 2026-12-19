@@ -63,9 +63,7 @@ def _frame_image(repository, scene_number):
     return path
 
 
-def _add_starting_frame(
-    repository, episode_id, scene_number, status, path=None, regeneration_count=0, with_image=True
-):
+def _add_starting_frame(repository, episode_id, scene_number, status, path=None, regeneration_count=0, with_image=True):
     """Insert a starting frame record with the given status."""
     frame_path = path
     if frame_path is None:
@@ -117,6 +115,7 @@ def _audio_ready_episode(repository, tmp_path, num_scenes=3):
 # Test 1: audio never depends on starting frames
 # ---------------------------------------------------------------------------
 
+
 def test_audio_reaches_audio_ready_while_starting_frames_are_pending(tmp_path):
     """Audio generation is independent of starting frames: it runs while frames are pending."""
     repository = StudioRepository(tmp_path / "studio.db")
@@ -138,6 +137,7 @@ def test_audio_reaches_audio_ready_while_starting_frames_are_pending(tmp_path):
 # ---------------------------------------------------------------------------
 # Test 2: an unapproved frame no longer blocks the video stage
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize("status", ["pending", "generated"])
 def test_video_advances_on_an_unapproved_frame(tmp_path, status):
@@ -161,6 +161,7 @@ def test_video_advances_on_an_unapproved_frame(tmp_path, status):
 # ---------------------------------------------------------------------------
 # Test 3: approved frames are used as they are
 # ---------------------------------------------------------------------------
+
 
 def test_video_renders_from_approved_frames(tmp_path):
     """Approved frames are the source images of the clips."""
@@ -189,6 +190,7 @@ def test_video_renders_from_approved_frames(tmp_path):
 # Test 4: rejected / failed frames are regenerated, not fatal
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.parametrize("status", ["regenerated", "failed"])
 def test_a_rejected_or_failed_frame_is_regenerated_before_video(tmp_path, status):
     """A frame the operator rejected (or one that failed) is replaced, not used as-is."""
@@ -211,6 +213,7 @@ def test_a_rejected_or_failed_frame_is_regenerated_before_video(tmp_path, status
 # ---------------------------------------------------------------------------
 # Test 5: approved frames are never regenerated on resume
 # ---------------------------------------------------------------------------
+
 
 def test_resume_after_approval_no_duplicate_generation(tmp_path):
     """Approving all frames then resuming reuses them instead of regenerating."""
@@ -252,6 +255,7 @@ def test_resume_after_approval_no_duplicate_generation(tmp_path):
 # Test 6: a scene without a usable frame blocks clearly, and stays resumable
 # ---------------------------------------------------------------------------
 
+
 def test_scene_without_a_frame_blocks_the_video_stage_resumably(tmp_path):
     """No usable image and no provider => blocked with a reason; nothing is faked."""
 
@@ -292,6 +296,7 @@ def test_scene_without_a_frame_blocks_the_video_stage_resumably(tmp_path):
 # ---------------------------------------------------------------------------
 # Test 7: Publishing cannot bypass the video stage
 # ---------------------------------------------------------------------------
+
 
 def test_publishing_blocked_when_videos_missing(tmp_path):
     """Publishing must be blocked when scene videos have not been generated."""
@@ -417,6 +422,7 @@ def test_publishing_allowed_when_all_videos_exist(tmp_path):
 # Test: CLI sf-status reports frame state per scene
 # ---------------------------------------------------------------------------
 
+
 def test_cli_sf_status_reports_unapproved_scenes(tmp_path):
     """sf-status still reports which scenes are not approved (an operator view, not a gate)."""
     import argparse
@@ -431,10 +437,7 @@ def test_cli_sf_status_reports_unapproved_scenes(tmp_path):
     )
 
     # Set storyboard with 3 scenes
-    storyboard = [
-        {"number": i + 1, "narration": f"Scene {i + 1}", "story_beat": f"beat {i + 1}"}
-        for i in range(3)
-    ]
+    storyboard = [{"number": i + 1, "narration": f"Scene {i + 1}", "story_beat": f"beat {i + 1}"} for i in range(3)]
     repository.update_episode(episode["id"], storyboard=storyboard)
 
     # Add starting frames: scene 1 approved, scene 2 rejected, scene 3 never generated

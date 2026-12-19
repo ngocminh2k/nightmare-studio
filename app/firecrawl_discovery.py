@@ -11,7 +11,7 @@ import json
 import os
 import re
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
 from .discovery import SourceStory
@@ -116,14 +116,14 @@ _DISCOVERY_QUERIES: tuple[str, ...] = (
 
 
 def _is_valid_story_url(url: str) -> bool:
-    low = url.lower().rstrip("/")
-    if "/r/nosleep/comments/" in low:
+    parsed = urlparse(url.strip())
+    host = (parsed.hostname or "").lower()
+    path = (parsed.path or "").lower().rstrip("/")
+    if host in ("reddit.com", "www.reddit.com", "old.reddit.com") and "/r/nosleep/comments/" in path:
         return True
-    if "creepypasta.com/" in low:
+    if host in ("creepypasta.com", "www.creepypasta.com") and path:
         # Exclude root homepage, category/tag listings, author pages, and pagination
-        if low in ("https://www.creepypasta.com", "http://www.creepypasta.com"):
-            return False
-        if any(seg in low for seg in ("/category/", "/tag/", "/author/", "/page/", "/submit", "/about", "/wiki")):
+        if any(seg in path for seg in ("/category/", "/tag/", "/author/", "/page/", "/submit", "/about", "/wiki")):
             return False
         return True
     return False

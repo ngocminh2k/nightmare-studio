@@ -294,8 +294,7 @@ class EpisodeProductionService:
                 self.repository.add_activity(
                     episode_id,
                     "workflow",
-                    f"Mode C bị chặn ở stage {kind} ({blocked_reason}) — "
-                    "resume được khi provider sống lại.",
+                    f"Mode C bị chặn ở stage {kind} ({blocked_reason}) — resume được khi provider sống lại.",
                 )
                 return False
             raise RuntimeError(f"{kind} job failed: {completed['error']}")

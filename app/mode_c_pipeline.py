@@ -182,11 +182,7 @@ def extract_beats(
     """① Nén nguồn truyện thành các beat căng thẳng tăng dần."""
     if not source.strip():
         raise ModeCContractError("extract_beats requires a non-empty source text.")
-    system = (
-        context.system_for("extract_beats")
-        if context is not None
-        else prompts.system("extract_beats")
-    )
+    system = context.system_for("extract_beats") if context is not None else prompts.system("extract_beats")
     payload = bridge.generate_json(
         "extract_beats",
         prompts.render("extract_beats", title=title, source=source),
@@ -321,11 +317,7 @@ def build_storyboard(
     if not scene_texts:
         raise ModeCContractError("build_storyboard: script produced no scene text.")
 
-    system = (
-        context.system_for("build_storyboard")
-        if context is not None
-        else prompts.system("build_storyboard")
-    )
+    system = context.system_for("build_storyboard") if context is not None else prompts.system("build_storyboard")
     # ── Chia thành nhiều LÔ (D-154) ──────────────────────────────────────
     # Một lời gọi cho cả tập **không khả thi**: đo thật 2026-12-18 (tập
     # `61e1ec78`, 86 scene) — 9Router trả `finish_reason: "stop"` sau **24
@@ -354,9 +346,11 @@ def build_storyboard(
             continue  # lô này đã xong ⇒ không gọi lại
         payload = bridge.generate_json(
             "build_storyboard",
-            prompts.render("build_storyboard", title=title, scenes=_scene_lines(
-                [{"number": offset + i, "narration": t} for i, t in enumerate(batch, start=1)]
-            )),
+            prompts.render(
+                "build_storyboard",
+                title=title,
+                scenes=_scene_lines([{"number": offset + i, "narration": t} for i, t in enumerate(batch, start=1)]),
+            ),
             system_instruction=system,
             schema=STORYBOARD_SCHEMA,
         )
@@ -445,11 +439,7 @@ def extract_episode_cast(
         if str(c.get("name") or "").strip()
     ]
     observed_subjects = sorted(
-        {
-            str(s.get("subject") or "").strip()
-            for s in scenes
-            if str(s.get("subject") or "").strip()
-        }
+        {str(s.get("subject") or "").strip() for s in scenes if str(s.get("subject") or "").strip()}
     )
     system = (
         "You are a casting director for a 2.5D dark comic-book horror animation studio. "
@@ -467,7 +457,7 @@ def extract_episode_cast(
         "CRITICAL: describe ONLY that character's own appearance in `profile` — NEVER mention any other "
         "character's proper name (such as 'Victor' or 'Victor Kane') inside another character's profile.\n"
         "4. If the story features a recurring ghost, monster, creature, or ominous shadowy stalker figure "
-        "that looms in horror/entity scenes, include it as an explicit cast entry with `role: \"entity\"` "
+        'that looms in horror/entity scenes, include it as an explicit cast entry with `role: "entity"` '
         "so the art pipeline generates a dedicated horror silhouette/entity sprite.\n"
         "Return ONLY valid JSON matching the schema."
     )
@@ -499,9 +489,7 @@ def extract_episode_cast(
         return [dict(c) for c in project_characters]
 
     roster_by_folded = {
-        _fold(str(c.get("name") or "")): dict(c)
-        for c in project_characters
-        if str(c.get("name") or "").strip()
+        _fold(str(c.get("name") or "")): dict(c) for c in project_characters if str(c.get("name") or "").strip()
     }
     cast: list[dict[str, Any]] = []
     seen_names: set[str] = set()
@@ -522,11 +510,7 @@ def extract_episode_cast(
             if canonical and str(canonical.get("profile") or "").strip()
             else str(raw.get("profile") or "").strip()
         )
-        aliases = [
-            str(a).strip()
-            for a in (raw.get("aliases") or ())
-            if str(a).strip()
-        ]
+        aliases = [str(a).strip() for a in (raw.get("aliases") or ()) if str(a).strip()]
         cast.append(
             {
                 "name": final_name,
@@ -557,8 +541,7 @@ def infer_subjects(
     subject_word_set = set(subject_tokens)
 
     haystack = " ".join(
-        str(scene.get(key) or "")
-        for key in ("subject", "visual_description", "narration", "story_beat")
+        str(scene.get(key) or "") for key in ("subject", "visual_description", "narration", "story_beat")
     )
     folded_haystack = _fold(haystack)
     words = set(folded_haystack.split())
@@ -619,11 +602,7 @@ def infer_subjects(
         if not name:
             continue
         folded_name = _fold(name)
-        name_words = [
-            word
-            for word in folded_name.split()
-            if word and word not in _SUBJECT_STOPWORDS
-        ]
+        name_words = [word for word in folded_name.split() if word and word not in _SUBJECT_STOPWORDS]
         if not name_words:
             continue
         matched = [word for word in name_words if word in words]
@@ -657,9 +636,7 @@ def infer_subject(
 
 
 #: Từ chức từ — **không** dùng để nhận diện nhân vật.
-_SUBJECT_STOPWORDS = frozenset(
-    {"the", "a", "an", "of", "in", "on", "at", "to", "for", "and", "with", "de", "la"}
-)
+_SUBJECT_STOPWORDS = frozenset({"the", "a", "an", "of", "in", "on", "at", "to", "for", "and", "with", "de", "la"})
 
 #: Từ phổ thông trong mô tả cảnh — không đủ để nhận diện nhân vật khi đứng một mình.
 _SUBJECT_GENERIC_WORDS = frozenset(
@@ -778,21 +755,82 @@ def infer_environment(scene: Mapping[str, Any], fallback: str = "") -> str:
 
 #: Danh từ địa điểm hay gặp trong truyện kinh dị — nơi chốn để gom nền.
 _PLACE_WORDS: tuple[str, ...] = (
-    "hầm", "hầm mộ", "boong", "hành lang", "hành lang", "phòng", "phòng ngủ",
-    "căn phòng", "kho", "kho đồ", "nhà kho", "tầng", "cầu thang", "gác",
-    "gác mái", "sân", "vườn", "rừng", "rừng thông", "đồi", "biển", "bờ biển",
-    "cảng", "bến", "nhà", "căn nhà", "biệt thự", "chung cư", "khách sạn",
-    "khách sạn", "nhà máy", "xí nghiệp", "văn phòng", "quán bar", "quán cà phê",
-    "quán rượu", "nhà thờ", "nghĩa trang", "nghĩa trang", "trường học",
-    "bệnh viện", "nhà máy", "đường", "con đường", "đường sắt", "đường ray",
-    "hẻm", "ngõ", "cầu", "bến cảng", "ga", "nhà ga", "tàu", "toilet", "nhà vệ sinh",
+    "hầm",
+    "hầm mộ",
+    "boong",
+    "hành lang",
+    "hành lang",
+    "phòng",
+    "phòng ngủ",
+    "căn phòng",
+    "kho",
+    "kho đồ",
+    "nhà kho",
+    "tầng",
+    "cầu thang",
+    "gác",
+    "gác mái",
+    "sân",
+    "vườn",
+    "rừng",
+    "rừng thông",
+    "đồi",
+    "biển",
+    "bờ biển",
+    "cảng",
+    "bến",
+    "nhà",
+    "căn nhà",
+    "biệt thự",
+    "chung cư",
+    "khách sạn",
+    "khách sạn",
+    "nhà máy",
+    "xí nghiệp",
+    "văn phòng",
+    "quán bar",
+    "quán cà phê",
+    "quán rượu",
+    "nhà thờ",
+    "nghĩa trang",
+    "nghĩa trang",
+    "trường học",
+    "bệnh viện",
+    "nhà máy",
+    "đường",
+    "con đường",
+    "đường sắt",
+    "đường ray",
+    "hẻm",
+    "ngõ",
+    "cầu",
+    "bến cảng",
+    "ga",
+    "nhà ga",
+    "tàu",
+    "toilet",
+    "nhà vệ sinh",
 )
 
 #: Từ mô tả **camera** — không phải nơi chốn ⇒ bỏ khi gom nền.
 _CAMERA_WORDS: tuple[str, ...] = (
-    "cận cảnh", "toàn cảnh", "trung cảnh", "góc thấp", "góc cao", "từ trên xuống",
-    "cận", "xa", "chân trời", "phía sau", "nhìn từ", "theo nhịp", "cầm tay",
-    "mặt đất", "đường ray", "sâu trong", "trước mặt",
+    "cận cảnh",
+    "toàn cảnh",
+    "trung cảnh",
+    "góc thấp",
+    "góc cao",
+    "từ trên xuống",
+    "cận",
+    "xa",
+    "chân trời",
+    "phía sau",
+    "nhìn từ",
+    "theo nhịp",
+    "cầm tay",
+    "mặt đất",
+    "đường ray",
+    "sâu trong",
+    "trước mặt",
 )
 
 
@@ -809,7 +847,6 @@ def _place_phrase(text: str) -> str:
         if place in lowered:
             return place
     return ""
-
 
 
 # ---------------------------------------------------------------------------
@@ -844,11 +881,7 @@ def direct_acting(
     camera_motions = sorted(policy.camera_motions)
     tension_levels = sorted(policy.tension_levels)
 
-    system = (
-        context.system_for("direct_acting")
-        if context is not None
-        else prompts.system("direct_acting")
-    )
+    system = context.system_for("direct_acting") if context is not None else prompts.system("direct_acting")
     payload = bridge.generate_json(
         "direct_acting",
         prompts.render(
@@ -906,9 +939,7 @@ def direct_acting_batched(
     step = max(1, batch_size)
     for start in range(0, len(scenes), step):
         batch = scenes[start : start + step]
-        result = direct_acting(
-            bridge, prompts, title=title, scenes=batch, context=context
-        )
+        result = direct_acting(bridge, prompts, title=title, scenes=batch, context=context)
         summaries.append(str(result.get("summary") or "").strip())
         all_scenes.extend(result.get("scenes") or [])
     if not all_scenes:
@@ -936,9 +967,7 @@ def direct_acting_batched(
     }
 
 
-def _normalize_acting_scene(
-    scene: Mapping[str, Any], policy: Any
-) -> dict[str, Any]:
+def _normalize_acting_scene(scene: Mapping[str, Any], policy: Any) -> dict[str, Any]:
     """Chuẩn hoá các enum mà model bịa, về giá trị hợp lệ.
 
     Model có thể trả `subject_type: "surfer_man"` — ngoài danh sách của
@@ -1140,10 +1169,6 @@ def _closest_cluster(
     return None
 
 
-
-
-
-
 def prompts_by_label(payload: Mapping[str, Any]) -> dict[str, str]:
     """Tách `{"assets": [{label, prompt}]}` thành map `label → prompt` (chữ thường)."""
     raw_assets = payload.get("assets")
@@ -1168,12 +1193,9 @@ def _prompt_writing_system(guide: str, *, style_lock: str = "") -> str:
     """
     parts = [guide]
     if style_lock:
-        parts.append(
-            f"Exact project STYLE LOCK sentence to end every prompt with: STYLE LOCK: {style_lock}."
-        )
+        parts.append(f"Exact project STYLE LOCK sentence to end every prompt with: STYLE LOCK: {style_lock}.")
     parts.append(
-        "Write every prompt in complete, natural ENGLISH sentences. "
-        "Describe only what should appear in the frame."
+        "Write every prompt in complete, natural ENGLISH sentences. Describe only what should appear in the frame."
     )
     return "\n\n".join(part for part in parts if part)
 
@@ -1225,11 +1247,7 @@ def _active_characters_for_episode(
     for scene in scene_context:
         for matched in infer_subjects(scene, characters, max_subjects=2):
             present.add(matched)
-    return [
-        char
-        for char in characters
-        if str(char.get("name") or "").strip() in present
-    ]
+    return [char for char in characters if str(char.get("name") or "").strip() in present]
 
 
 def _repair_invalid_art_prompts(
@@ -1293,9 +1311,7 @@ def _validate_image_prompt(prompt: str, *, label: str = "") -> None:
     errors = validate_image_prompt(prompt)
     if errors:
         detail = "; ".join(errors)
-        raise ModeCContractError(
-            f"Prompt ảnh vi phạm luật của project{f' ({label})' if label else ''}: {detail}"
-        )
+        raise ModeCContractError(f"Prompt ảnh vi phạm luật của project{f' ({label})' if label else ''}: {detail}")
 
 
 def _variant_state(variant: Mapping[str, Any]) -> str:
@@ -1398,9 +1414,7 @@ def character_action_variants(
        cùng đạo cụ (vd `steel flashlight` + `steel flashlight beam` → 1 biến thể)
        và gắn thêm các scene `subtle_human` khác cùng nhắc tới đạo cụ đó.
     """
-    acting_rows = [
-        row for row in (acting.get("scenes") or ()) if isinstance(row, Mapping)
-    ]
+    acting_rows = [row for row in (acting.get("scenes") or ()) if isinstance(row, Mapping)]
 
     # Tìm mọi nhân vật xuất hiện ở từng scene (tối đa 2 người/scene).
     char_scenes: dict[str, list[int]] = {}
@@ -1438,9 +1452,7 @@ def character_action_variants(
             matched_group: dict[str, Any] | None = None
             for grp in action_groups:
                 overlap = grp["tokens"] & tokens
-                if grp["variant"] == slug or (
-                    overlap and len(overlap) >= min(len(grp["tokens"]), len(tokens))
-                ):
+                if grp["variant"] == slug or (overlap and len(overlap) >= min(len(grp["tokens"]), len(tokens))):
                     matched_group = grp
                     break
             motivation = str(row.get("motivation") or "").strip()
@@ -1503,8 +1515,7 @@ def character_action_variants(
             mot = "; ".join(grp["motivations"][:2])
             state_text = (
                 f"Active prop action ({grp['rig_mode']}): holding ONLY '{prop_name}' "
-                f"with natural two-hand posture (no extra props). "
-                + (f"Action context: {mot}" if mot else "")
+                f"with natural two-hand posture (no extra props). " + (f"Action context: {mot}" if mot else "")
             ).strip()
             entries.append(
                 {
@@ -1640,9 +1651,7 @@ def plan_art_set_prompts(
             }
         )
 
-    active_characters = _active_characters_for_episode(
-        characters, scene_context, character_states
-    )
+    active_characters = _active_characters_for_episode(characters, scene_context, character_states)
     char_targets: list[dict[str, str]] = []
     for character in active_characters:
         name = str(character.get("name") or "").strip()
@@ -1666,9 +1675,13 @@ def plan_art_set_prompts(
                     }
                 )
         else:
-            state = _variant_state(variants[0]) if variants else (
-                "Neutral composed standing/observing posture, BOTH hands completely empty "
-                "(wearing only signature outfit and worn accessories; zero hand-held props)."
+            state = (
+                _variant_state(variants[0])
+                if variants
+                else (
+                    "Neutral composed standing/observing posture, BOTH hands completely empty "
+                    "(wearing only signature outfit and worn accessories; zero hand-held props)."
+                )
             )
             char_targets.append(
                 {
@@ -1684,9 +1697,7 @@ def plan_art_set_prompts(
     if check_library and project_id:
         from .asset_library import list_library
 
-        library = {
-            entry.label.lower(): entry for entry in list_library(project_id, kind="background")
-        }
+        library = {entry.label.lower(): entry for entry in list_library(project_id, kind="background")}
 
     # Lời gọi 1: LLM viết prompt NỀN trọn vẹn (tiếng Anh, không có người).
     bg_prompts: dict[str, str] = {}
@@ -1737,9 +1748,7 @@ def plan_art_set_prompts(
         if kind == ASSET_KIND_BACKGROUND and library and project_id:
             from .asset_library import find_by_prompt_hint
 
-            existing = find_by_prompt_hint(
-                project_id, item.get("hint") or label, kind="background"
-            )
+            existing = find_by_prompt_hint(project_id, item.get("hint") or label, kind="background")
             if existing is not None:
                 plan.append(
                     {
@@ -1798,9 +1807,7 @@ def plan_art_set_prompts(
 
     # Nếu có prompt vi phạm luật ⇒ gọi LLM viết lại đúng những mục đó (1 lượt).
     if failing:
-        repaired = _repair_invalid_art_prompts(
-            bridge, rules=rules, style_lock=style_lock, failing=failing, title=title
-        )
+        repaired = _repair_invalid_art_prompts(bridge, rules=rules, style_lock=style_lock, failing=failing, title=title)
         for entry in plan:
             if entry.get("reused"):
                 continue
@@ -1870,8 +1877,7 @@ def make_art_set(
         if not label:
             continue
         base_label = str(
-            entry.get("base_label")
-            or (label.split("__", 1)[0] if kind == ASSET_KIND_CHARACTER else label)
+            entry.get("base_label") or (label.split("__", 1)[0] if kind == ASSET_KIND_CHARACTER else label)
         )
         asset_key = str(entry.get("key") or scene_asset_key(kind, label))
         filename = str(entry.get("filename") or asset_filename(kind, label))
@@ -1944,8 +1950,7 @@ def make_art_set(
 
         _validate_image_prompt(prompt, label=label)
         background = str(
-            entry.get("background")
-            or ("transparent" if asset_background_is_transparent(kind) else "opaque")
+            entry.get("background") or ("transparent" if asset_background_is_transparent(kind) else "opaque")
         )
         data = bridge.generate_image(
             "make_art_set",
@@ -2165,11 +2170,7 @@ def make_scene_specs(
     ⇒ LLM **không thể** làm hỏng tập (đây là điều làm lần chạy trước hỏng).
     """
     available = "\n".join(f"- {name} → {path}" for name, path in asset_paths.items())
-    system = (
-        context.system_for("make_scene_specs")
-        if context is not None
-        else prompts.system("make_scene_specs")
-    )
+    system = context.system_for("make_scene_specs") if context is not None else prompts.system("make_scene_specs")
     payload = bridge.generate_json(
         "make_scene_specs",
         prompts.render(
@@ -2336,8 +2337,7 @@ def _resolve_acting_directives(
 
     # ── Hiệu ứng ánh sáng / bầu không khí (`fx_mode`) ────────────────────
     wants_flashlight_sweep = "prop_beam" in joints or (
-        "flashlight" in hint_folded
-        and any(tok in hint_folded for tok in ("sweep", "pov", "intersecting"))
+        "flashlight" in hint_folded and any(tok in hint_folded for tok in ("sweep", "pov", "intersecting"))
     )
     if wants_flashlight_sweep:
         fx_mode = "flashlight_sweep"
@@ -2525,10 +2525,7 @@ def render_clips(
         # trước khi đưa cho Mode B / HyperFrames.
         assets_map = dict(spec.get("assets") or {})
         if resolved_asset_map:
-            assets_map = {
-                layer: resolved_asset_map.get(str(ref), str(ref))
-                for layer, ref in assets_map.items()
-            }
+            assets_map = {layer: resolved_asset_map.get(str(ref), str(ref)) for layer, ref in assets_map.items()}
 
         # Mode B ưu tiên starting frame làm nền; Mode C thay bằng asset nền đã sinh.
         frame_path = starting_frames.get(number)
@@ -2683,11 +2680,7 @@ def assemble_final(
             src_dur = clip_duration_seconds(clip)
         except Exception:
             src_dur = 0.0
-        needs_edit = (
-            start > 0.02
-            or abs(rate - 1.0) > 0.02
-            or (src_dur > 0.0 and end > 0.0 and end < src_dur - 0.1)
-        )
+        needs_edit = start > 0.02 or abs(rate - 1.0) > 0.02 or (src_dur > 0.0 and end > 0.0 and end < src_dur - 0.1)
         if not needs_edit:
             concat_entries.append(clip)
             continue
@@ -2728,11 +2721,7 @@ def assemble_final(
     concat_file.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
 
     final_video = output_dir / "final_no_voiceover.mp4"
-    video_args = (
-        ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
-        if any_reencoded
-        else ["-c:v", "copy"]
-    )
+    video_args = ["-c:v", "libx264", "-pix_fmt", "yuv420p"] if any_reencoded else ["-c:v", "copy"]
     command = [
         ffmpeg,
         "-y",

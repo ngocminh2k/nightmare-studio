@@ -67,9 +67,7 @@ class _Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw.decode("utf-8")) if raw else None
         except ValueError:
             payload = raw.decode("utf-8", errors="replace")
-        type(self).received.append(
-            {"path": self.path, "payload": payload, "headers": dict(self.headers)}
-        )
+        type(self).received.append({"path": self.path, "payload": payload, "headers": dict(self.headers)})
         route = type(self).routes.get(self.path)
         if route is None:
             self._respond(404, b'{"error":"no route"}')
@@ -269,9 +267,9 @@ def test_http_json_polls_until_the_job_is_done(fake_server):
     _Handler.routes["/v1/tts/jobs"] = (200, json.dumps({"job_id": "job-7"}).encode("utf-8"))
     _Handler.routes["/v1/tts/jobs/job-7"] = (
         200,
-        json.dumps(
-            {"status": "done", "result": {"audio_base64": base64.b64encode(b"polled").decode("ascii")}}
-        ).encode("utf-8"),
+        json.dumps({"status": "done", "result": {"audio_base64": base64.b64encode(b"polled").decode("ascii")}}).encode(
+            "utf-8"
+        ),
     )
     slept: list[float] = []
     adapter = HttpJsonAdapter(

@@ -89,9 +89,7 @@ def test_save_script_persists_verbatim_without_role(
     assert ep["script_final"] == script
 
 
-def test_save_script_enforces_role_when_provided(
-    client: TestClient, mode_b_episode: dict[str, Any]
-) -> None:
+def test_save_script_enforces_role_when_provided(client: TestClient, mode_b_episode: dict[str, Any]) -> None:
     bad = call_tool(
         client,
         "save_script",
@@ -211,9 +209,7 @@ def test_upsert_starting_frame_accepts_base64_png_and_writes_assets_file(
     assert meta["sha256"]
 
 
-def test_upsert_starting_frame_rejects_non_png_bytes(
-    client: TestClient, mode_b_episode: dict[str, Any]
-) -> None:
+def test_upsert_starting_frame_rejects_non_png_bytes(client: TestClient, mode_b_episode: dict[str, Any]) -> None:
     fake_b64 = base64.b64encode(b"NOT A PNG FILE AT ALL").decode("ascii")
     resp = call_tool(
         client,
@@ -293,7 +289,9 @@ def test_get_episode_context_returns_full_episode_bundle(
     client: TestClient, repo: StudioRepository, project: dict[str, Any], mode_b_episode: dict[str, Any]
 ) -> None:
     repo.create_character(project["id"], "Victor Kane", profile="Investigator", is_protagonist=True)
-    repo.update_episode(mode_b_episode["id"], script_final="Final script", storyboard=[{"number": 1, "narration": "Hi"}])
+    repo.update_episode(
+        mode_b_episode["id"], script_final="Final script", storyboard=[{"number": 1, "narration": "Hi"}]
+    )
     repo.upsert_spec(mode_b_episode["id"], 1, {"scene_number": 1, "duration_seconds": 4.0}, template="t.html")
 
     resp = call_tool(client, "get_episode_context", {"episode_id": mode_b_episode["id"]})
@@ -536,12 +534,8 @@ def test_canon_digest_history_and_strategy_read_tools(
     assert strat["project_id"] == project["id"]
 
 
-def test_upsert_starting_frame_validation_errors(
-    client: TestClient, mode_b_episode: dict[str, Any]
-) -> None:
-    missing_both = call_tool(
-        client, "upsert_starting_frame", {"episode_id": mode_b_episode["id"], "scene_number": 1}
-    )
+def test_upsert_starting_frame_validation_errors(client: TestClient, mode_b_episode: dict[str, Any]) -> None:
+    missing_both = call_tool(client, "upsert_starting_frame", {"episode_id": mode_b_episode["id"], "scene_number": 1})
     assert missing_both.status_code == 500
 
     bad_b64 = call_tool(

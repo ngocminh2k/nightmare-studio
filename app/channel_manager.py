@@ -62,7 +62,9 @@ def _validate_thumbnail(thumb: dict[str, Any], rules: dict[str, Any], violations
             "thumbnail_too_many_words",
             f"Thumbnail text has {len(words)} words (max {max_words} for mobile legibility).",
         )
-    if int(thumb.get("width", 0)) != int(rules.get("required_width", 1280)) or int(thumb.get("height", 0)) != int(rules.get("required_height", 720)):
+    if int(thumb.get("width", 0)) != int(rules.get("required_width", 1280)) or int(thumb.get("height", 0)) != int(
+        rules.get("required_height", 720)
+    ):
         _add_violation(violations, "invalid_thumbnail_dimensions", "Thumbnail must be exactly 1280x720.")
     if int(thumb.get("file_size_bytes", 0)) > int(rules.get("max_bytes", 2_000_000)):
         _add_violation(violations, "thumbnail_too_large", "Thumbnail exceeds YouTube 2 MB limit.")
@@ -102,7 +104,9 @@ def _validate_title_and_metadata(
 
     audited = [str(c).strip() for c in (package.get("benchmark_channels_audited") or []) if str(c).strip()]
     if p_rules.get("require_benchmark_audit") and not audited:
-        _add_violation(violations, "missing_benchmark_audit", "Channel Manager must audit benchmark channels before approval.")
+        _add_violation(
+            violations, "missing_benchmark_audit", "Channel Manager must audit benchmark channels before approval."
+        )
     if p_rules.get("require_backup_thumbnail_for_ab") and not str(package.get("backup_thumbnail_path", "")).strip():
         warnings.append("No backup thumbnail attached for 12h/24h A/B CTR swap.")
 
@@ -193,9 +197,8 @@ def diagnose_checkpoint(
             "learning_summary": f"At {checkpoint_hours}h, impressions stalled ({impressions}) -> refresh tags/title topic keywords against benchmark channels.",
         }
 
-    if (
-        (ctr_pct is not None and float(ctr_pct) >= healthy_ctr)
-        and (avg_view_pct is not None and float(avg_view_pct) >= healthy_ret)
+    if (ctr_pct is not None and float(ctr_pct) >= healthy_ctr) and (
+        avg_view_pct is not None and float(avg_view_pct) >= healthy_ret
     ):
         reasons.append(f"Strong CTR ({float(ctr_pct):.2f}%) and retention ({float(avg_view_pct):.1f}%).")
         return {
@@ -206,7 +209,9 @@ def diagnose_checkpoint(
             "learning_summary": f"At {checkpoint_hours}h, winning combo (CTR {float(ctr_pct):.2f}%, AVP {float(avg_view_pct):.1f}%) -> replicate packaging & topic pattern.",
         }
 
-    reasons.append(f"Checkpoint {checkpoint_hours}h captured ({views} views; waiting for full Analytics CTR/retention window).")
+    reasons.append(
+        f"Checkpoint {checkpoint_hours}h captured ({views} views; waiting for full Analytics CTR/retention window)."
+    )
     return {
         "checkpoint_hours": int(checkpoint_hours),
         "health": "monitoring",
@@ -235,53 +240,63 @@ def _directives_for_drop(drop: dict[str, Any]) -> list[dict[str, Any]]:
     directives: list[dict[str, Any]] = []
 
     if drop_ts <= 35.0:
-        directives.append({
-            "target_role": "narrator",
-            "priority": "high",
-            "scene_ref": scene_num,
-            "instruction": (
-                f"Opening drop (-{drop_pct:.1f}% at {drop_ts:.0f}s, scene {scene_num}): cut background exposition; "
-                "open Scene 1 immediately with an eerie sensory anomaly or ominous question within the first 10 seconds."
-            ),
-        })
-        directives.append({
-            "target_role": "director",
-            "priority": "high",
-            "scene_ref": scene_num,
-            "instruction": (
-                f"Opening visual drop (scene {scene_num}, template={tpl}): place a strong visual angle cut or prop reveal "
-                "inside the first 15 seconds rather than holding a static talking frame."
-            ),
-        })
+        directives.append(
+            {
+                "target_role": "narrator",
+                "priority": "high",
+                "scene_ref": scene_num,
+                "instruction": (
+                    f"Opening drop (-{drop_pct:.1f}% at {drop_ts:.0f}s, scene {scene_num}): cut background exposition; "
+                    "open Scene 1 immediately with an eerie sensory anomaly or ominous question within the first 10 seconds."
+                ),
+            }
+        )
+        directives.append(
+            {
+                "target_role": "director",
+                "priority": "high",
+                "scene_ref": scene_num,
+                "instruction": (
+                    f"Opening visual drop (scene {scene_num}, template={tpl}): place a strong visual angle cut or prop reveal "
+                    "inside the first 15 seconds rather than holding a static talking frame."
+                ),
+            }
+        )
     elif tpl in ("talking_character_v1.html", "comic_parallax_v1.html", ""):
-        directives.append({
-            "target_role": "narrator",
-            "priority": "medium",
-            "scene_ref": scene_num,
-            "instruction": (
-                f"Mid-episode pacing drop (-{drop_pct:.1f}% at {drop_ts:.0f}s, scene {scene_num}): tighten transitional "
-                "narration and add a micro-cliffhanger or rising threat cue before moving to the next location."
-            ),
-        })
-        directives.append({
-            "target_role": "acting_director",
-            "priority": "medium",
-            "scene_ref": scene_num,
-            "instruction": (
-                f"Viewer drop on static scene {scene_num} ({tpl}): inject a purposeful_prop_action or novel action "
-                "template (pattern interrupt) whenever tension plateaus for >25 seconds."
-            ),
-        })
+        directives.append(
+            {
+                "target_role": "narrator",
+                "priority": "medium",
+                "scene_ref": scene_num,
+                "instruction": (
+                    f"Mid-episode pacing drop (-{drop_pct:.1f}% at {drop_ts:.0f}s, scene {scene_num}): tighten transitional "
+                    "narration and add a micro-cliffhanger or rising threat cue before moving to the next location."
+                ),
+            }
+        )
+        directives.append(
+            {
+                "target_role": "acting_director",
+                "priority": "medium",
+                "scene_ref": scene_num,
+                "instruction": (
+                    f"Viewer drop on static scene {scene_num} ({tpl}): inject a purposeful_prop_action or novel action "
+                    "template (pattern interrupt) whenever tension plateaus for >25 seconds."
+                ),
+            }
+        )
     else:
-        directives.append({
-            "target_role": "acting_director",
-            "priority": "medium",
-            "scene_ref": scene_num,
-            "instruction": (
-                f"Drop (-{drop_pct:.1f}%) during action scene {scene_num} ({tpl}): inspect motion pacing and visual "
-                "clarity so the action reads unmistakably within 2 seconds."
-            ),
-        })
+        directives.append(
+            {
+                "target_role": "acting_director",
+                "priority": "medium",
+                "scene_ref": scene_num,
+                "instruction": (
+                    f"Drop (-{drop_pct:.1f}%) during action scene {scene_num} ({tpl}): inspect motion pacing and visual "
+                    "clarity so the action reads unmistakably within 2 seconds."
+                ),
+            }
+        )
     return directives
 
 
@@ -319,19 +334,21 @@ def analyze_retention_dropoffs(
             scene = _find_scene_at_time(timeline, ts_sec)
             if scene is None:
                 continue
-            raw_drops.append({
-                "elapsed_ratio": round(r_curr, 4),
-                "timestamp_seconds": ts_sec,
-                "drop_pct": round(delta * 100.0, 2),
-                "retention_before": round(w_prev, 4),
-                "retention_after": round(w_curr, 4),
-                "scene_number": int(scene.get("scene_number", 0)),
-                "start_time": float(scene.get("start_time", 0.0)),
-                "beat": str(scene.get("beat", "")),
-                "template": str(scene.get("template", "")),
-                "background": str(scene.get("background", "")),
-                "narration_excerpt": str(scene.get("narration", ""))[:140],
-            })
+            raw_drops.append(
+                {
+                    "elapsed_ratio": round(r_curr, 4),
+                    "timestamp_seconds": ts_sec,
+                    "drop_pct": round(delta * 100.0, 2),
+                    "retention_before": round(w_prev, 4),
+                    "retention_after": round(w_curr, 4),
+                    "scene_number": int(scene.get("scene_number", 0)),
+                    "start_time": float(scene.get("start_time", 0.0)),
+                    "beat": str(scene.get("beat", "")),
+                    "template": str(scene.get("template", "")),
+                    "background": str(scene.get("background", "")),
+                    "narration_excerpt": str(scene.get("narration", ""))[:140],
+                }
+            )
 
     # Rank sharpest cliffs first, deduplicating by scene_number
     seen_scenes: set[int] = set()

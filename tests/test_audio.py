@@ -228,5 +228,3 @@ def test_parse_voicestudio_endpoint_extracts_pin_and_forwards_header(tmp_path):
         req = mock_urlopen.call_args[0][0]
         assert req.full_url == "http://192.168.1.74:3901/v1/audio/speech"
         assert req.get_header("X-omnivoice-pin") == "123456"
-
-

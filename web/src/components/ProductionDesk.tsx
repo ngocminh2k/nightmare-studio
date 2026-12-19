@@ -80,12 +80,24 @@ export function ProductionDesk({ refreshToken = 0 }: { refreshToken?: number }) 
   }, []);
 
   useEffect(() => {
-    void refresh();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void refresh();
+    });
+    return () => {
+      active = false;
+    };
   }, [refresh, refreshToken]);
 
   useEffect(() => {
     if (!selectedId) return;
-    void loadDetails(selectedId);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadDetails(selectedId);
+    });
+    return () => {
+      active = false;
+    };
   }, [selectedId, loadDetails, refreshToken]);
 
   const selected = episodes.find((episode) => episode.id === selectedId);

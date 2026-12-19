@@ -596,9 +596,7 @@ def dispatch_agent_tool(repo: StudioRepository, name: str, args: dict[str, Any])
         }
     if name == "get_character_digest":
         status = args.get("status", "current")
-        entries = repo.get_character_digest(
-            args["project_id"], character_id=args.get("character_id"), status=status
-        )
+        entries = repo.get_character_digest(args["project_id"], character_id=args.get("character_id"), status=status)
         return {"project_id": args["project_id"], "status": status, "entries": entries}
     if name == "get_digest_entry_history":
         entries = repo.get_digest_entry_history(
@@ -623,9 +621,7 @@ def dispatch_agent_tool(repo: StudioRepository, name: str, args: dict[str, Any])
     if name == "claim_task":
         return repo.claim_task(args["task_id"], args["role"])
     if name == "submit_task":
-        return repo.submit_task(
-            args["task_id"], args["role"], args["result"], status=args.get("status", "completed")
-        )
+        return repo.submit_task(args["task_id"], args["role"], args["result"], status=args.get("status", "completed"))
     if name == "get_strategy":
         check_optional_role(args.get("role"), ("orchestrator",))
         return {"project_id": args["project_id"], "strategy": repo.get_strategy(args["project_id"])}
@@ -668,12 +664,14 @@ def dispatch_agent_tool(repo: StudioRepository, name: str, args: dict[str, Any])
         if root.is_dir():
             for p in sorted(root.glob("*.html")):
                 ph = mode_b.extract_template_placeholders(p.read_text(encoding="utf-8"))
-                templates.append({
-                    "template": p.name,
-                    "is_action": p.name.startswith("action_"),
-                    "asset_placeholders": ph["assets"],
-                    "variable_placeholders": ph["variables"],
-                })
+                templates.append(
+                    {
+                        "template": p.name,
+                        "is_action": p.name.startswith("action_"),
+                        "asset_placeholders": ph["assets"],
+                        "variable_placeholders": ph["variables"],
+                    }
+                )
         return {"templates": templates, "total": len(templates)}
     if name == "register_action_template":
         from . import mode_b

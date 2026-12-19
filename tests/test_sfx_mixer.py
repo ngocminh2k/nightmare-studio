@@ -289,12 +289,36 @@ def test_mix_normalizes_quiet_sfx_and_bgm_to_audible_levels(tmp_path: Path) -> N
         check=True,
     )
     subprocess.run(
-        ["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=220:duration=1.5,volume=0.015", "-ar", "48000", "-ac", "2", str(sfx_file)],
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=220:duration=1.5,volume=0.015",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            str(sfx_file),
+        ],
         capture_output=True,
         check=True,
     )
     subprocess.run(
-        ["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=110:duration=4.0,volume=0.02", "-ar", "48000", "-ac", "2", str(bgm_file)],
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=110:duration=4.0,volume=0.02",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            str(bgm_file),
+        ],
         capture_output=True,
         check=True,
     )
@@ -304,7 +328,9 @@ def test_mix_normalizes_quiet_sfx_and_bgm_to_audible_levels(tmp_path: Path) -> N
     mix_sfx_and_bgm_onto_track(
         vo,
         timeline=[{"scene_number": 1, "start_time": 0.0, "rendered_duration": 4.0}],
-        sfx_cues=[{"scene_number": 1, "sfx_id": catalog[0]["id"], "offset_s": 0.5, "volume": 0.25, "max_duration_s": 1.2}],
+        sfx_cues=[
+            {"scene_number": 1, "sfx_id": catalog[0]["id"], "offset_s": 0.5, "volume": 0.25, "max_duration_s": 1.2}
+        ],
         catalog=catalog,
         output_wav=out_wav,
         bgm_track=bgm_file,
@@ -321,4 +347,3 @@ def test_mix_normalizes_quiet_sfx_and_bgm_to_audible_levels(tmp_path: Path) -> N
         if "mean_volume:" in ln:
             mean_db = float(ln.split("mean_volume:")[1].replace("dB", "").strip())
     assert mean_db > -30.0, f"BGM+SFX mix still too quiet: {mean_db} dB"
-

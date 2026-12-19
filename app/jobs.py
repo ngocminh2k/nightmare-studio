@@ -439,7 +439,6 @@ class JobRunner:
         "publish",
     }
 
-
     def __init__(
         self,
         repository: StudioRepository,
@@ -968,13 +967,14 @@ class JobRunner:
         total_duration = 0.0
         acting_plan = self.repository.get_acting_direction(episode["id"]) or {}
         acting_by_scene = {
-            int(row.get("scene_number") or 0): row
-            for row in (acting_plan.get("scenes") or [])
-            if isinstance(row, dict)
+            int(row.get("scene_number") or 0): row for row in (acting_plan.get("scenes") or []) if isinstance(row, dict)
         }
-        is_cosyvoice = str(
-            getattr(getattr(self.audio_provider, "settings", None), "default_model", "")
-        ).strip().lower().startswith("cosyvoice")
+        is_cosyvoice = (
+            str(getattr(getattr(self.audio_provider, "settings", None), "default_model", ""))
+            .strip()
+            .lower()
+            .startswith("cosyvoice")
+        )
 
         for scene in scenes:
             narration = str(scene.get("narration") or "").strip()
@@ -1137,8 +1137,13 @@ class JobRunner:
                 f"AUTO_ADVANCE: {len(auto_advanced)} scene(s) already have a starting frame "
                 f"({sample}{suffix}); approval is not a gate (D-17/D-24)",
             )
-        return {"auto_advanced": auto_advanced, "adopted": adopted, "generated": generated,
-                "unavailable": unavailable, "paths": paths}
+        return {
+            "auto_advanced": auto_advanced,
+            "adopted": adopted,
+            "generated": generated,
+            "unavailable": unavailable,
+            "paths": paths,
+        }
 
     def _run_starting_frames(self, job: dict[str, Any]) -> dict[str, Any]:
         """Generate and persist the first frames a storyboard still lacks (runs before video)."""
@@ -1222,9 +1227,7 @@ class JobRunner:
             if resolved_assets:
                 spec_payload["assets"] = resolved_assets
 
-            template_ref = str(
-                spec_row.get("template") or spec_payload.get("template") or "comic_scene_v2.html"
-            )
+            template_ref = str(spec_row.get("template") or spec_payload.get("template") or "comic_scene_v2.html")
             template_html = resolve_template(template_ref)
 
             last_exc: Exception | None = None
@@ -1496,6 +1499,7 @@ class JobRunner:
 
         script_final = str(episode.get("script_final") or "").strip()
         scenes = episode.get("storyboard") or []
+
         # D-155: lưu tiến độ **từng lô** ⇒ 1 lô timeout không mất cả tập.
         # `existing_scenes` = scene đã có (lần resume) ⇒ chỉ làm lô **còn thiếu**.
         def _save_progress(partial: list[dict[str, Any]]) -> None:
@@ -1503,9 +1507,7 @@ class JobRunner:
 
         # Đã có storyboard **đầy đủ** (mọi scene đều có mô tả hình) ⇒ khỏi gọi
         # LLM lại. Còn thiếu ⇒ chạy tiếp, chỉ làm lô chưa xong.
-        complete = bool(scenes) and all(
-            str(scene.get("visual_description") or "").strip() for scene in scenes
-        )
+        complete = bool(scenes) and all(str(scene.get("visual_description") or "").strip() for scene in scenes)
         if not complete:
             scenes = pipeline.build_storyboard(
                 bridge,
@@ -1521,12 +1523,8 @@ class JobRunner:
         if self.repository.get_acting_direction(context["episode_id"]) is None:
             # Chia lô (D-154): 9Router tự dừng sau ~24 scene ⇒ scene không
             # được chỉ đạo thì thiếu `subject_type`/`rig_mode`.
-            acting = pipeline.direct_acting_batched(
-                bridge, prompts, title=context["title"], scenes=scenes
-            )
-            self.repository.save_acting_direction(
-                context["episode_id"], acting["scenes"], summary=acting["summary"]
-            )
+            acting = pipeline.direct_acting_batched(bridge, prompts, title=context["title"], scenes=scenes)
+            self.repository.save_acting_direction(context["episode_id"], acting["scenes"], summary=acting["summary"])
 
         self.repository.transition_episode(
             context["episode_id"],
@@ -1586,11 +1584,7 @@ class JobRunner:
                         expected_keys.add(scene_asset_key(ASSET_KIND_CHARACTER, f"{char_name} {vname}"))
 
         missing_planned_assets = bool(
-            approved_plan
-            and any(
-                str(entry.get("key") or "") not in existing_asset_keys
-                for entry in approved_plan
-            )
+            approved_plan and any(str(entry.get("key") or "") not in existing_asset_keys for entry in approved_plan)
         )
         missing_expected_assets = bool(expected_keys and any(k not in existing_asset_keys for k in expected_keys))
         if not art_assets or missing_planned_assets or missing_expected_assets:
@@ -1620,24 +1614,18 @@ class JobRunner:
                 f"+ {len(art_assets) - len(backgrounds)} ảnh nhân vật.",
             )
 
-        existing_specs = {
-            int(row["scene_number"]): row for row in self.repository.list_specs(context["episode_id"])
-        }
+        existing_specs = {int(row["scene_number"]): row for row in self.repository.list_specs(context["episode_id"])}
         # Khoá asset: **1 nguồn duy nhất** (D-152) — `asset_key_map` dùng cùng
         # công thức `scene_asset_key` với tên file trên đĩa.
         asset_paths = asset_key_map(art_assets)
         acting_by_scene = {
-            int(row.get("scene_number") or 0): row
-            for row in (acting_plan.get("scenes") or [])
-            if isinstance(row, dict)
+            int(row.get("scene_number") or 0): row for row in (acting_plan.get("scenes") or []) if isinstance(row, dict)
         }
 
         # Bước ⑥ dựng trực tiếp bằng code (D-153 + PO 2026-12-18): tuân thủ đầy đủ
         # chỉ đạo diễn xuất bước ④ và truyền `prev_background_key` để tránh giật zoom
         # khi hai cảnh liên tiếp dùng chung 1 ảnh nền.
-        missing_specs = [
-            scene for scene in scenes if int(scene["number"]) not in existing_specs
-        ]
+        missing_specs = [scene for scene in scenes if int(scene["number"]) not in existing_specs]
         prev_bg_key = ""
         for scene in scenes:
             scene_number = int(scene["number"])
@@ -1756,9 +1744,7 @@ class JobRunner:
             else dict(scene)
             for scene in scenes
         ]
-        self.repository.update_episode(
-            context["episode_id"], storyboard=updated_scenes, blocked_reason=""
-        )
+        self.repository.update_episode(context["episode_id"], storyboard=updated_scenes, blocked_reason="")
         manifest_path = context["output_dir"] / "video_manifest.json"
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_path.write_text(
@@ -1801,12 +1787,9 @@ class JobRunner:
         if not clip_paths:
             raise ValueError("Mode C assemble has no rendered clips to join")
 
-        source_durations = {
-            number: clip_duration_seconds(Path(path)) for number, path in clip_paths.items()
-        }
+        source_durations = {number: clip_duration_seconds(Path(path)) for number, path in clip_paths.items()}
         target_durations = {
-            int(scene["number"]): float(scene.get("target_duration_seconds") or 5.0)
-            for scene in scenes
+            int(scene["number"]): float(scene.get("target_duration_seconds") or 5.0) for scene in scenes
         }
         plan = pipeline.build_edl(
             context["bridge"],
@@ -1818,9 +1801,7 @@ class JobRunner:
         (context["output_dir"] / "edit_decision_list.json").write_text(
             json.dumps({"edl": plan}, indent=2, ensure_ascii=False), encoding="utf-8"
         )
-        final_video = pipeline.assemble_final(
-            plan=plan, clips=clip_paths, output_dir=context["output_dir"]
-        )
+        final_video = pipeline.assemble_final(plan=plan, clips=clip_paths, output_dir=context["output_dir"])
         # Auto-run lossless 1:1 Story Audio + SFX (+30% loudnorm) + BGM (-18 LUFS) mix when Story audio is present
         story_audio = context["output_dir"] / "full_voiceover_story.mp3"
         story_align = context["output_dir"] / "story_alignment.json"
@@ -1839,9 +1820,7 @@ class JobRunner:
                 if proc.returncode == 0 and story_master.is_file() and story_master.stat().st_size > 0:
                     final_video = story_master
 
-        self.repository.update_episode(
-            context["episode_id"], output_path=str(final_video), blocked_reason=""
-        )
+        self.repository.update_episode(context["episode_id"], output_path=str(final_video), blocked_reason="")
         self.repository.transition_episode(
             context["episode_id"],
             EpisodeStatus.AWAITING_FINAL_REVIEW,

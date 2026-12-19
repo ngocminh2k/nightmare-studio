@@ -46,19 +46,13 @@ class AuthoringGuide:
         """4 khối prompt nguyên văn, bọc trong ``` trong file markdown."""
         import re
 
-        return [
-            match.strip()
-            for match in re.findall(r"```\n(.*?)\n```", self.guide_text, re.DOTALL)
-            if match.strip()
-        ]
+        return [match.strip() for match in re.findall(r"```\n(.*?)\n```", self.guide_text, re.DOTALL) if match.strip()]
 
     def block(self, index: int) -> str:
         """Khối prompt thứ `index` (0-based)."""
         blocks = self.blocks
         if not 0 <= index < len(blocks):
-            raise IndexError(
-                f"Authoring guide has {len(blocks)} block(s); index {index} out of range."
-            )
+            raise IndexError(f"Authoring guide has {len(blocks)} block(s); index {index} out of range.")
         return blocks[index]
 
     # -- bản máy đọc -----------------------------------------------------

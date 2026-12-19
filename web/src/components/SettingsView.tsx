@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { messageOf, request, useResource } from "../lib/api";
 import { stamp } from "../lib/format";
@@ -14,17 +14,13 @@ export function SettingsView() {
   const settings = useResource<SettingsPayload>("settings", { pollMs: 30_000 });
   const data = settings.data;
 
-  const [form, setForm] = useState<EditableSettingsConfig | null>(null);
+  const [draftForm, setForm] = useState<EditableSettingsConfig | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState("");
   const [saveErr, setSaveErr] = useState("");
   const [togglingKill, setTogglingKill] = useState(false);
 
-  useEffect(() => {
-    if (data?.editable_config && !form) {
-      setForm(data.editable_config);
-    }
-  }, [data?.editable_config, form]);
+  const form = draftForm ?? data?.editable_config ?? null;
 
   const saveConfig = async () => {
     if (!form) return;

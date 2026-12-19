@@ -114,7 +114,10 @@ def is_secret_key(key: str) -> bool:
 def mask_secrets(value: Any) -> Any:
     """Recursively replace credential values with ``***`` (safe for repr/logs)."""
     if isinstance(value, Mapping):
-        return {key: (MASK if is_secret_key(str(key)) and item not in (None, "") else mask_secrets(item)) for key, item in value.items()}
+        return {
+            key: (MASK if is_secret_key(str(key)) and item not in (None, "") else mask_secrets(item))
+            for key, item in value.items()
+        }
     if isinstance(value, (list, tuple)):
         return [mask_secrets(item) for item in value]
     return value
@@ -575,7 +578,9 @@ class _Context:
                 f"Cách sửa: sửa cú pháp YAML của file này (thường là thụt lề hoặc dấu ':' thiếu)."
             ) from exc
         except OSError as exc:
-            raise ConfigError(f"{self.rel(path)}: không đọc được file ({exc}). Cách sửa: kiểm tra quyền đọc file.") from exc
+            raise ConfigError(
+                f"{self.rel(path)}: không đọc được file ({exc}). Cách sửa: kiểm tra quyền đọc file."
+            ) from exc
         if raw is None:
             raise ConfigError(
                 f"{self.rel(path)}: file rỗng. Cách sửa: thêm `version: 1` và nội dung cấu hình bắt buộc."
@@ -630,8 +635,7 @@ def _as_mapping(ctx: _Context, path: Path, key_path: str, raw: Any) -> Mapping[s
         raise ctx.error(
             path,
             key_path,
-            "phải là mapping (key: value) nhưng đang là "
-            f"{type(raw).__name__}",
+            f"phải là mapping (key: value) nhưng đang là {type(raw).__name__}",
             "sửa thành các dòng `ten_khoa: gia_tri`.",
         )
     return raw
@@ -663,7 +667,9 @@ def _require_number(ctx: _Context, path: Path, key_path: str, raw: Any, *, fix: 
     return float(raw)
 
 
-def _str_tuple(ctx: _Context, path: Path, key_path: str, raw: Any, *, fix: str, allow_scalar: bool = True) -> tuple[str, ...]:
+def _str_tuple(
+    ctx: _Context, path: Path, key_path: str, raw: Any, *, fix: str, allow_scalar: bool = True
+) -> tuple[str, ...]:
     if allow_scalar and isinstance(raw, str):
         raw = [raw]
     if not isinstance(raw, list) or any(not isinstance(item, str) or not item.strip() for item in raw):
@@ -727,9 +733,7 @@ def _normalize_condition(ctx: _Context, path: Path, key_path: str, raw: Any) -> 
         if not raw:
             raise ctx.error(path, key_path, "danh sách điều kiện rỗng", "thêm ít nhất một điều kiện con.")
         return {
-            "all_of": [
-                _normalize_condition(ctx, path, f"{key_path}[{index}]", item) for index, item in enumerate(raw)
-            ]
+            "all_of": [_normalize_condition(ctx, path, f"{key_path}[{index}]", item) for index, item in enumerate(raw)]
         }
     if not isinstance(raw, dict):
         raise ctx.error(
@@ -1092,7 +1096,10 @@ def _parse_providers(
         )
         if "base_url" in block and not isinstance(block["base_url"], str):
             raise ctx.error(
-                path, f"{key_path}.base_url", "phải là chuỗi", 'ví dụ `base_url: "${NIGHTMARE_FLOWKIT_URL:-http://127.0.0.1:8100}"`.'
+                path,
+                f"{key_path}.base_url",
+                "phải là chuỗi",
+                'ví dụ `base_url: "${NIGHTMARE_FLOWKIT_URL:-http://127.0.0.1:8100}"`.',
             )
         argv: tuple[str, ...] = ()
         if "argv" in block:
@@ -1115,7 +1122,7 @@ def _parse_providers(
                 path,
                 f"{key_path}.base_url",
                 "bị thiếu",
-                "thêm `base_url`, có thể dùng biến môi trường: \"${NIGHTMARE_FLOWKIT_URL:-http://127.0.0.1:8100}\".",
+                'thêm `base_url`, có thể dùng biến môi trường: "${NIGHTMARE_FLOWKIT_URL:-http://127.0.0.1:8100}".',
             )
 
         settings = dict(block)
@@ -1198,9 +1205,7 @@ def _parse_providers(
     return MappingProxyType(providers), MappingProxyType(routes), media_modes
 
 
-def _parse_media_modes(
-    ctx: _Context, path: Path, raw: Mapping[str, Any]
-) -> Mapping[str, Mapping[str, Any]]:
+def _parse_media_modes(ctx: _Context, path: Path, raw: Mapping[str, Any]) -> Mapping[str, Mapping[str, Any]]:
     """Parse the `media_modes` block: mode name → the media provider it serves.
 
     These are the seven legacy media implementations that used to live in a
@@ -1638,9 +1643,7 @@ def _parse_character_identity(ctx: _Context) -> CharacterIdentityConfig:
     name_replacement = doc.get("name_replacement", "the figure")
     if not isinstance(name_replacement, str) or not name_replacement.strip():
         raise ctx.error(path, "name_replacement", "phải là chuỗi khác rỗng", "dùng `name_replacement: the figure`.")
-    reference_clause = doc.get(
-        "reference_clause", ", matching reference image character identity"
-    )
+    reference_clause = doc.get("reference_clause", ", matching reference image character identity")
     if not isinstance(reference_clause, str):
         raise ctx.error(path, "reference_clause", "phải là chuỗi", "dùng `reference_clause: ', matching ...'`.")
     costume_clause = doc.get("costume_clause", "")

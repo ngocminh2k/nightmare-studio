@@ -90,7 +90,9 @@ def fetch_youtube_checkpoint_metrics(
 ) -> dict[str, Any]:
     """Pull live YouTube Data API v3 stats + YouTube Analytics API v2 retention summary."""
     hdr = {"Authorization": f"Bearer {access_token}"}
-    v_url = f"https://www.googleapis.com/youtube/v3/videos?part=statistics,snippet,status&id={urllib.parse.quote(video_id)}"
+    v_url = (
+        f"https://www.googleapis.com/youtube/v3/videos?part=statistics,snippet,status&id={urllib.parse.quote(video_id)}"
+    )
     v_data = _http_json(v_url, headers=hdr, opener=opener)
     items = v_data.get("items") or []
     if not items:
@@ -133,7 +135,9 @@ def fetch_youtube_checkpoint_metrics(
             metrics["avg_view_duration_s"] = float(row[2] or 0.0)
             metrics["avg_view_pct"] = float(row[3] or 0.0)
     except HTTPError as exc:
-        metrics["analytics_note"] = f"YouTube Analytics API HTTP {exc.code} (chờ 24-48h sau Public hoặc bật Analytics API)"
+        metrics["analytics_note"] = (
+            f"YouTube Analytics API HTTP {exc.code} (chờ 24-48h sau Public hoặc bật Analytics API)"
+        )
     except Exception as exc:
         metrics["analytics_note"] = f"Analytics unavailable: {exc}"
     return metrics
@@ -206,9 +210,7 @@ def run_watchdog_for_episode(
             project_id = str(ep["project_id"])
             existing_row = repo.get_strategy(project_id) or {}
             existing_dict = (
-                existing_row.get("strategy")
-                if isinstance(existing_row.get("strategy"), dict)
-                else existing_row
+                existing_row.get("strategy") if isinstance(existing_row.get("strategy"), dict) else existing_row
             )
             patched = build_strategy_patch_from_retention(
                 episode_id,
@@ -400,9 +402,7 @@ def fetch_live_benchmark_channels(
                             vsn = vit.get("snippet") or {}
                             vst = vit.get("statistics") or {}
                             thumbs = vsn.get("thumbnails") or {}
-                            thumb_url = (
-                                (thumbs.get("medium") or thumbs.get("default") or {}).get("url") or ""
-                            )
+                            thumb_url = (thumbs.get("medium") or thumbs.get("default") or {}).get("url") or ""
                             parsed_vids.append(
                                 {
                                     "video_id": vit.get("id", ""),

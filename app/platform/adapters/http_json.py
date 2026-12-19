@@ -17,7 +17,6 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-import re
 import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -152,8 +151,7 @@ class HttpJsonAdapter:
                 provider_id=self.provider_id,
             )
         raise ProviderBadOutput(
-            f"{self.provider_id}: response.encoding {encoding!r} không hợp lệ. "
-            "Cách sửa: dùng `base64` hoặc `url`."
+            f"{self.provider_id}: response.encoding {encoding!r} không hợp lệ. Cách sửa: dùng `base64` hoặc `url`."
         )
 
     def _fetch_async(self, context: Mapping[str, Any]) -> bytes:
@@ -221,8 +219,7 @@ class HttpJsonAdapter:
                     ) from exc
             if time.monotonic() >= deadline:
                 raise ProviderUnavailable(
-                    f"{self.provider_id}: job {job_id} chưa xong sau {timeout_s:.0f}s "
-                    f"(poll tại {url}).",
+                    f"{self.provider_id}: job {job_id} chưa xong sau {timeout_s:.0f}s (poll tại {url}).",
                     provider_id=self.provider_id,
                 )
             self._sleep(interval_s)

@@ -140,10 +140,7 @@ def plan_episode_sfx(
     }
     valid_scene_nums = {int(s.get("number") or s.get("scene_number") or 0) for s in scenes}
 
-    catalog_lines = [
-        f"- {item['id']} ({item['category']}): {item['name']}"
-        for item in _curated_prompt_catalog(items)
-    ]
+    catalog_lines = [f"- {item['id']} ({item['category']}): {item['name']}" for item in _curated_prompt_catalog(items)]
     scene_lines: list[str] = []
     for scene in scenes:
         num = int(scene.get("number") or scene.get("scene_number") or 0)
@@ -158,7 +155,7 @@ def plan_episode_sfx(
 
     fallback_rule = (
         "2. Prefer exact `sfx_id` values from the catalog below. ONLY when a crucial story sound "
-        "is genuinely missing from the catalog, set `sfx_id` to \"generate\" and supply a vivid, "
+        'is genuinely missing from the catalog, set `sfx_id` to "generate" and supply a vivid, '
         "concise ENGLISH `generate_prompt` (<= 250 chars) for VoiceStudio MOSS-SoundEffect-v2.0.\n"
         if allow_generated_fallback
         else "2. Use ONLY exact `sfx_id` values from the catalog below. Never invent IDs.\n"
@@ -451,9 +448,7 @@ def mix_sfx_and_bgm_onto_track(
     out_path = Path(output_wav).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    timeline_by_scene = {
-        int(item["scene_number"]): item for item in timeline if "scene_number" in item
-    }
+    timeline_by_scene = {int(item["scene_number"]): item for item in timeline if "scene_number" in item}
     catalog_by_id = {str(item["id"]).lower(): item for item in catalog}
 
     active_cues: list[tuple[Path, int, float, float]] = []

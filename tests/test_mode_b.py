@@ -86,7 +86,7 @@ def _valid_static_html(
     return (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n'
-        f"<head><meta charset=\"utf-8\"><style>{style_block}</style></head>\n"
+        f'<head><meta charset="utf-8"><style>{style_block}</style></head>\n'
         "<body>\n"
         f'<div id="root" data-composition-id="scene-042" data-width="1920" data-height="1080"{root_extra}>\n'
         f'  <div id="bg" class="clip layer-background" data-layer="background" data-start="0" data-duration="4.2"{bg_attr}></div>\n'
@@ -565,9 +565,7 @@ def test_probe_video_mp4_succeeds_for_valid_probe_json(tmp_path: Path) -> None:
         (json.dumps({"streams": [{"codec_type": "video"}], "format": {"duration": "N/A"}}), 0),
     ],
 )
-def test_probe_video_mp4_rejects_invalid_probe_outputs(
-    tmp_path: Path, stdout: str, returncode: int
-) -> None:
+def test_probe_video_mp4_rejects_invalid_probe_outputs(tmp_path: Path, stdout: str, returncode: int) -> None:
     mp4 = tmp_path / "clip.mp4"
     mp4.write_bytes(b"fake-mp4")
 
@@ -888,9 +886,7 @@ def test_motion_capability_edge_cases() -> None:
     assert report_num_cam.has_camera_move is True
 
 
-def test_probe_and_render_clip_error_edge_cases(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_probe_and_render_clip_error_edge_cases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     mp4 = tmp_path / "clip.mp4"
     mp4.write_bytes(b"mp4")
 
@@ -958,4 +954,3 @@ def test_probe_and_render_clip_error_edge_cases(
             hyperframes_bin="hyperframes",
         )
     assert not mp4.exists()
-

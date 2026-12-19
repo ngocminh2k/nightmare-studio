@@ -94,10 +94,9 @@ def resolve_art_direction(
         style_lock=resolved["style_lock"],
         character_spec=resolved["character_spec"],
         image_rules=resolved["image_rules"],
-        source="project" if any(
-            isinstance(override.get(key), str) and str(override[key]).strip()
-            for key in OVERRIDABLE_KEYS
-        ) else "software",
+        source="project"
+        if any(isinstance(override.get(key), str) and str(override[key]).strip() for key in OVERRIDABLE_KEYS)
+        else "software",
     )
 
 
@@ -108,11 +107,7 @@ def art_direction_from_strategy(strategy: Mapping[str, Any] | None) -> dict[str,
     raw = strategy.get(STRATEGY_KEY)
     if not isinstance(raw, Mapping):
         return {}
-    return {
-        key: str(raw[key])
-        for key in OVERRIDABLE_KEYS
-        if isinstance(raw.get(key), str) and str(raw[key]).strip()
-    }
+    return {key: str(raw[key]) for key in OVERRIDABLE_KEYS if isinstance(raw.get(key), str) and str(raw[key]).strip()}
 
 
 def merge_art_direction(

@@ -97,8 +97,7 @@ def require_role(actual: str, allowed: tuple[str, ...] | set[str]) -> None:
     if canonical in allowed_roles:
         return
     raise PermissionError(
-        f"Role {canonical!r} is not allowed to perform this action. "
-        f"Allowed roles: {', '.join(allowed_roles)}"
+        f"Role {canonical!r} is not allowed to perform this action. Allowed roles: {', '.join(allowed_roles)}"
     )
 
 
@@ -166,9 +165,7 @@ class AgentTaskMixin:
         """
         provider = getattr(super(), "_connection", None)
         if provider is None:
-            raise NotImplementedError(
-                "AgentTaskMixin requires a repository that provides _connection()"
-            )
+            raise NotImplementedError("AgentTaskMixin requires a repository that provides _connection()")
         with provider() as conn:
             yield conn
 
@@ -315,9 +312,7 @@ class AgentTaskMixin:
         task_id = str(uuid.uuid4())
         with self._connection() as conn:
             if parent_task_id:
-                parent = conn.execute(
-                    "SELECT role FROM agent_tasks WHERE id = ?", (parent_task_id,)
-                ).fetchone()
+                parent = conn.execute("SELECT role FROM agent_tasks WHERE id = ?", (parent_task_id,)).fetchone()
                 if parent is None:
                     raise ValueError(f"Parent task does not exist: {parent_task_id}")
                 if not _allowed_successor(str(parent["role"]), canonical_role):
@@ -379,9 +374,7 @@ class AgentTaskMixin:
                     f"their own role, not by {canonical_role!r}"
                 )
             if task["status"] != "pending":
-                raise ValueError(
-                    f"Task {task_id} is already {task['status']} and cannot be claimed again"
-                )
+                raise ValueError(f"Task {task_id} is already {task['status']} and cannot be claimed again")
             now = utc_now()
             conn.execute(
                 """UPDATE agent_tasks
@@ -406,9 +399,7 @@ class AgentTaskMixin:
         """
         canonical_role = validate_role(role)
         if status not in _SUBMIT_STATUSES:
-            raise ValueError(
-                f"Invalid submission status: {status!r}. Valid values: {', '.join(_SUBMIT_STATUSES)}"
-            )
+            raise ValueError(f"Invalid submission status: {status!r}. Valid values: {', '.join(_SUBMIT_STATUSES)}")
         if not isinstance(result, dict):
             raise ValueError("Task result must be a dict")
         with self._connection() as conn:
@@ -456,8 +447,7 @@ class AgentTaskMixin:
             raise ValueError("Decision type must not be empty")
         if evidence_strength not in _EVIDENCE_STRENGTHS:
             raise ValueError(
-                f"Invalid evidence strength: {evidence_strength!r}. "
-                f"Valid values: {', '.join(_EVIDENCE_STRENGTHS)}"
+                f"Invalid evidence strength: {evidence_strength!r}. Valid values: {', '.join(_EVIDENCE_STRENGTHS)}"
             )
         if not isinstance(evidence_json, dict):
             raise ValueError("Decision evidence must be a dict")
@@ -479,9 +469,7 @@ class AgentTaskMixin:
                     utc_now(),
                 ),
             )
-            row = conn.execute(
-                "SELECT * FROM agent_decisions WHERE id = ?", (decision_id,)
-            ).fetchone()
+            row = conn.execute("SELECT * FROM agent_decisions WHERE id = ?", (decision_id,)).fetchone()
         return self._decision_row(row)  # type: ignore[return-value]
 
     def list_decisions(
@@ -534,9 +522,7 @@ class AgentTaskMixin:
             raise ValueError("QC verdict must be a dict")
         decision = str(verdict.get("verdict", ""))
         if decision not in _VERDICTS:
-            raise ValueError(
-                f"Invalid QC verdict: {decision!r}. Valid values: {', '.join(_VERDICTS)}"
-            )
+            raise ValueError(f"Invalid QC verdict: {decision!r}. Valid values: {', '.join(_VERDICTS)}")
         scores = verdict.get("scores", {})
         if not isinstance(scores, dict):
             raise ValueError("QC verdict scores must be a dict")
@@ -603,9 +589,7 @@ class AgentTaskMixin:
                         report_id,
                     ),
                 )
-            row = conn.execute(
-                "SELECT * FROM quality_reports WHERE id = ?", (report_id,)
-            ).fetchone()
+            row = conn.execute("SELECT * FROM quality_reports WHERE id = ?", (report_id,)).fetchone()
         return self._quality_row(row)  # type: ignore[return-value]
 
     def get_qc_verdict(self, episode_id: str) -> dict[str, Any] | None:
@@ -631,9 +615,7 @@ class AgentTaskMixin:
     def get_strategy(self, project_id: str) -> dict[str, Any] | None:
         """Read the current strategy of a project. Available to every role."""
         with self._connection() as conn:
-            row = conn.execute(
-                "SELECT * FROM project_strategy WHERE project_id = ?", (project_id,)
-            ).fetchone()
+            row = conn.execute("SELECT * FROM project_strategy WHERE project_id = ?", (project_id,)).fetchone()
         return self._strategy_row(row)
 
     def get_art_direction(self, project_id: str) -> dict[str, str]:
@@ -746,9 +728,7 @@ class AgentTaskMixin:
                     now,
                 ),
             )
-            row = conn.execute(
-                "SELECT * FROM project_strategy WHERE id = ?", (strategy_id,)
-            ).fetchone()
+            row = conn.execute("SELECT * FROM project_strategy WHERE id = ?", (strategy_id,)).fetchone()
         return self._strategy_row(row)  # type: ignore[return-value]
 
     # ----------------------------------------------------------------- metrics
@@ -777,14 +757,10 @@ class AgentTaskMixin:
                    ) VALUES (?, ?, ?, ?, ?, ?)""",
                 (metric_id, episode_id, platform, video_id, _dumps(metrics), utc_now()),
             )
-            row = conn.execute(
-                "SELECT * FROM video_metrics WHERE id = ?", (metric_id,)
-            ).fetchone()
+            row = conn.execute("SELECT * FROM video_metrics WHERE id = ?", (metric_id,)).fetchone()
         return self._metrics_row(row)  # type: ignore[return-value]
 
-    def list_video_metrics(
-        self, *, episode_id: str | None = None, limit: int = 50
-    ) -> list[dict[str, Any]]:
+    def list_video_metrics(self, *, episode_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         """List stored video metrics newest first."""
         query = "SELECT * FROM video_metrics"
         params: list[Any] = []
@@ -825,9 +801,7 @@ class AgentTaskMixin:
         with self._connection() as conn:
             if conn.execute("SELECT id FROM episodes WHERE id = ?", (episode_id,)).fetchone() is None:
                 raise ValueError(f"Episode does not exist: {episode_id}")
-            existing = conn.execute(
-                "SELECT id FROM acting_directions WHERE episode_id = ?", (episode_id,)
-            ).fetchone()
+            existing = conn.execute("SELECT id FROM acting_directions WHERE episode_id = ?", (episode_id,)).fetchone()
             if existing is None:
                 record_id = str(uuid.uuid4())
                 conn.execute(
@@ -844,17 +818,13 @@ class AgentTaskMixin:
                        WHERE id = ?""",
                     (str(summary or ""), _dumps(validated), now, record_id),
                 )
-            row = conn.execute(
-                "SELECT * FROM acting_directions WHERE id = ?", (record_id,)
-            ).fetchone()
+            row = conn.execute("SELECT * FROM acting_directions WHERE id = ?", (record_id,)).fetchone()
         return self._acting_direction_row(row)  # type: ignore[return-value]
 
     def get_acting_direction(self, episode_id: str) -> dict[str, Any] | None:
         """Read stored per-scene acting & rig direction for an episode."""
         with self._connection() as conn:
-            row = conn.execute(
-                "SELECT * FROM acting_directions WHERE episode_id = ?", (episode_id,)
-            ).fetchone()
+            row = conn.execute("SELECT * FROM acting_directions WHERE episode_id = ?", (episode_id,)).fetchone()
         return self._acting_direction_row(row)
 
     # --------------------------------------------------------- channel_manager
@@ -896,9 +866,16 @@ class AgentTaskMixin:
                            violations_json, warnings_json, critique_notes, created_at, updated_at
                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
-                        record_id, episode_id, evaluation["verdict"], float(evaluation["score"]),
-                        _dumps(package), _dumps(evaluation["violations"]), _dumps(evaluation["warnings"]),
-                        evaluation["critique_notes"], now, now,
+                        record_id,
+                        episode_id,
+                        evaluation["verdict"],
+                        float(evaluation["score"]),
+                        _dumps(package),
+                        _dumps(evaluation["violations"]),
+                        _dumps(evaluation["warnings"]),
+                        evaluation["critique_notes"],
+                        now,
+                        now,
                     ),
                 )
             else:
@@ -909,21 +886,22 @@ class AgentTaskMixin:
                            violations_json = ?, warnings_json = ?, critique_notes = ?, updated_at = ?
                        WHERE id = ?""",
                     (
-                        evaluation["verdict"], float(evaluation["score"]),
-                        _dumps(package), _dumps(evaluation["violations"]), _dumps(evaluation["warnings"]),
-                        evaluation["critique_notes"], now, record_id,
+                        evaluation["verdict"],
+                        float(evaluation["score"]),
+                        _dumps(package),
+                        _dumps(evaluation["violations"]),
+                        _dumps(evaluation["warnings"]),
+                        evaluation["critique_notes"],
+                        now,
+                        record_id,
                     ),
                 )
-            row = conn.execute(
-                "SELECT * FROM channel_packaging_reviews WHERE id = ?", (record_id,)
-            ).fetchone()
+            row = conn.execute("SELECT * FROM channel_packaging_reviews WHERE id = ?", (record_id,)).fetchone()
         return self._packaging_review_row(row)  # type: ignore[return-value]
 
     def get_packaging_review(self, episode_id: str) -> dict[str, Any] | None:
         with self._connection() as conn:
-            row = conn.execute(
-                "SELECT * FROM channel_packaging_reviews WHERE episode_id = ?", (episode_id,)
-            ).fetchone()
+            row = conn.execute("SELECT * FROM channel_packaging_reviews WHERE episode_id = ?", (episode_id,)).fetchone()
         return self._packaging_review_row(row)
 
     @staticmethod
@@ -951,9 +929,7 @@ class AgentTaskMixin:
         diagnosis = diagnose_checkpoint(int(checkpoint_hours), metrics)
         now = utc_now()
         with self._connection() as conn:
-            ep_row = conn.execute(
-                "SELECT id, project_id FROM episodes WHERE id = ?", (episode_id,)
-            ).fetchone()
+            ep_row = conn.execute("SELECT id, project_id FROM episodes WHERE id = ?", (episode_id,)).fetchone()
             if ep_row is None:
                 raise ValueError(f"Episode does not exist: {episode_id}")
             project_id = str(ep_row["project_id"])
@@ -968,7 +944,15 @@ class AgentTaskMixin:
                     """INSERT INTO video_checkpoints(
                            id, episode_id, video_id, checkpoint_hours, metrics_json, diagnosis_json, captured_at
                        ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                    (record_id, episode_id, str(video_id), int(checkpoint_hours), _dumps(metrics), _dumps(diagnosis), now),
+                    (
+                        record_id,
+                        episode_id,
+                        str(video_id),
+                        int(checkpoint_hours),
+                        _dumps(metrics),
+                        _dumps(diagnosis),
+                        now,
+                    ),
                 )
             else:
                 record_id = str(existing["id"])
@@ -1040,9 +1024,7 @@ class AgentTaskMixin:
         item["evidence"] = _loads(item.pop("evidence_json", None), {})
         return item
 
-    def list_channel_learnings(
-        self, *, project_id: str | None = None, limit: int = 20
-    ) -> list[dict[str, Any]]:
+    def list_channel_learnings(self, *, project_id: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
         query = "SELECT * FROM channel_learnings"
         params: list[Any] = []
         if project_id:

@@ -365,10 +365,7 @@ def handle_save_episode_cast(repo: StudioRepository, args: dict[str, Any]) -> di
     if not isinstance(raw_cast, list) or not raw_cast:
         raise ValueError("cast must be a non-empty list")
 
-    roster = {
-        str(c.get("name") or "").strip().lower(): c
-        for c in repo.list_characters(str(episode["project_id"]))
-    }
+    roster = {str(c.get("name") or "").strip().lower(): c for c in repo.list_characters(str(episode["project_id"]))}
     normalized: list[dict[str, Any]] = []
     for item in raw_cast:
         if not isinstance(item, Mapping):
@@ -378,7 +375,11 @@ def handle_save_episode_cast(repo: StudioRepository, args: dict[str, Any]) -> di
             raise ValueError("Every cast entry requires a non-empty name")
         existing = roster.get(name.lower())
         aliases = [str(a).strip() for a in (item.get("aliases") or []) if str(a).strip()]
-        role = str(item.get("role") or ("protagonist" if existing and existing.get("is_protagonist") else "guest")).strip().lower()
+        role = (
+            str(item.get("role") or ("protagonist" if existing and existing.get("is_protagonist") else "guest"))
+            .strip()
+            .lower()
+        )
         # Preserve canonical roster profile to avoid cross-episode visual drift.
         profile = str(existing.get("profile") or "").strip() if existing else str(item.get("profile") or "").strip()
         normalized.append(
@@ -470,7 +471,9 @@ def handle_get_art_set_plan(repo: StudioRepository, args: dict[str, Any]) -> dic
                         "state": str(v.get("state") or ""),
                         "scene_numbers": list(v.get("scenes") or []),
                         "reused": bool(lib_entry or ep_entry),
-                        "existing_path": str(ep_entry["path"]) if ep_entry else (str(lib_entry.path) if lib_entry else ""),
+                        "existing_path": str(ep_entry["path"])
+                        if ep_entry
+                        else (str(lib_entry.path) if lib_entry else ""),
                     }
                 )
         else:
@@ -608,9 +611,7 @@ def handle_build_scene_specs_auto(repo: StudioRepository, args: dict[str, Any]) 
     cast = _effective_cast(repo, episode)
     acting = repo.get_acting_direction(episode_id) or {"scenes": []}
     acting_by_scene = {
-        int(row.get("scene_number") or 0): row
-        for row in (acting.get("scenes") or [])
-        if isinstance(row, Mapping)
+        int(row.get("scene_number") or 0): row for row in (acting.get("scenes") or []) if isinstance(row, Mapping)
     }
     backgrounds = cluster_backgrounds(scenes)
     variants = character_action_variants(acting, scenes, cast)

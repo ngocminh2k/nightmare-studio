@@ -258,7 +258,7 @@ def test_registry_resolves_a_declared_fallback_chain(config_copy):
 
 def test_every_legacy_media_mode_still_resolves():
     """D-70: flowkit is ONE option. No provider may disappear."""
-    registry = ProviderRegistry()
+    ProviderRegistry()
 
     for mode in MEDIA_MODE_CLASSES:
         assert mode in MEDIA_MODE_CLASSES

@@ -86,6 +86,8 @@ def _style_lock() -> str:
 def _character_spec() -> str:
     """The protagonist character specification from config."""
     return _character_spec_text()
+
+
 #: Emotional beat → (lighting description, palette description).
 #: The table itself lives in `config/prompt/beat_lighting.yaml` (D-96). This is a
 #: live view of the config, so ``_BEAT_LIGHTING["horror"]`` keeps working for
@@ -214,7 +216,6 @@ def _detect_beat(text: str, visual: str = "") -> str:
     return config.beat_keywords.default_beat
 
 
-
 def _is_environment_only(visual: str, shot: str, action: str = "") -> bool:
     """Return True when the shot is clearly an establishing/environment frame with no subject.
 
@@ -290,7 +291,6 @@ def _strip_character_names(text: str) -> str:
     return re.sub(r"\s{2,}", " ", stripped).strip()
 
 
-
 def build_asset_image_prompt(
     subject: str,
     *,
@@ -324,9 +324,7 @@ def build_asset_image_prompt(
     character_spec = _character_spec()
     if art_direction is not None:
         style_lock = str(getattr(art_direction, "style_lock", "") or "").strip() or style_lock
-        character_spec = (
-            str(getattr(art_direction, "character_spec", "") or "").strip() or character_spec
-        )
+        character_spec = str(getattr(art_direction, "character_spec", "") or "").strip() or character_spec
 
     subject_text = str(subject or "").strip()
     if not subject_text:
@@ -385,9 +383,7 @@ def author_scene_image_prompts(
     character_spec = _character_spec()
     if art_direction is not None:
         style_lock = str(getattr(art_direction, "style_lock", "") or "").strip() or style_lock
-        character_spec = (
-            str(getattr(art_direction, "character_spec", "") or "").strip() or character_spec
-        )
+        character_spec = str(getattr(art_direction, "character_spec", "") or "").strip() or character_spec
 
     system_prompt = (
         "You are an art director writing complete, self-contained ENGLISH image prompts "

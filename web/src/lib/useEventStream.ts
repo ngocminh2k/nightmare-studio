@@ -25,7 +25,9 @@ export type EventStream = {
  */
 export function useEventStream(options: { maxLogs?: number; episodeId?: string | null } = {}): EventStream {
   const { maxLogs = 300, episodeId = null } = options;
-  const [status, setStatus] = useState<StreamStatus>("connecting");
+  const [status, setStatus] = useState<StreamStatus>(() =>
+    typeof window !== "undefined" && typeof window.EventSource === "undefined" ? "unsupported" : "connecting",
+  );
   const [jobs, setJobs] = useState<Job[]>([]);
   const [logs, setLogs] = useState<JobEvent[]>([]);
   const [frames, setFrames] = useState(0);
@@ -34,12 +36,15 @@ export function useEventStream(options: { maxLogs?: number; episodeId?: string |
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.EventSource === "undefined") {
-      setStatus("unsupported");
       return;
     }
+    let closed = false;
     seen.current = new Set();
-    setLogs([]);
-    setStatus("connecting");
+    queueMicrotask(() => {
+      if (closed) return;
+      setLogs([]);
+      setStatus("connecting");
+    });
     const query = episodeId ? `?episode_id=${encodeURIComponent(episodeId)}` : "";
     const source = new EventSource(apiPath(`events${query}`));
 
@@ -88,6 +93,7 @@ export function useEventStream(options: { maxLogs?: number; episodeId?: string |
     source.addEventListener("error", onError);
 
     return () => {
+      closed = true;
       source.removeEventListener("hello", onHello as EventListener);
       source.removeEventListener("jobs", onJobs as EventListener);
       source.removeEventListener("log", onLog as EventListener);

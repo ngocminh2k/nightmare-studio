@@ -60,8 +60,20 @@ _CLIP_CLASS = "clip"
 
 _VOID_TAGS = frozenset(
     {
-        "area", "base", "br", "col", "embed", "hr", "img", "input",
-        "link", "meta", "param", "source", "track", "wbr",
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
     }
 )
 
@@ -545,8 +557,7 @@ def _check_root_composition(elements: list[_Element]) -> list[str]:
         composition_id = root.attrs.get("data-composition-id", "").strip()
         if not composition_id:
             violations.append(
-                f"Root composition element {label} has an empty 'data-composition-id' - set a non-empty "
-                "composition id."
+                f"Root composition element {label} has an empty 'data-composition-id' - set a non-empty composition id."
             )
 
     for dimension, example in (("data-width", "1920"), ("data-height", "1080")):
@@ -564,7 +575,7 @@ def _check_root_composition(elements: list[_Element]) -> list[str]:
         elif not _is_number(raw):
             violations.append(
                 f"Root composition element {label} has a non-numeric '{dimension}' (\"{raw}\") - use a "
-                f"pixel number, e.g. {dimension}=\"{example}\"."
+                f'pixel number, e.g. {dimension}="{example}".'
             )
     return violations
 
@@ -588,13 +599,10 @@ def _check_layers(elements: list[_Element], rules: list[_CssRule]) -> list[str]:
                 "knows when the layer appears."
             )
         elif not raw_start.strip():
-            violations.append(
-                f"Layer {label} has an empty 'data-start' - add data-start=\"0\" (seconds)."
-            )
+            violations.append(f"Layer {label} has an empty 'data-start' - add data-start=\"0\" (seconds).")
         elif not _is_number(raw_start):
             violations.append(
-                f"Layer {label} has a non-numeric 'data-start' (\"{raw_start}\") - use seconds, e.g. "
-                "data-start=\"0\"."
+                f'Layer {label} has a non-numeric \'data-start\' ("{raw_start}") - use seconds, e.g. data-start="0".'
             )
 
         raw_duration = element.attrs.get("data-duration")
@@ -604,13 +612,11 @@ def _check_layers(elements: list[_Element], rules: list[_CssRule]) -> list[str]:
                 "runtime knows how long the layer stays on screen."
             )
         elif not raw_duration.strip():
-            violations.append(
-                f"Layer {label} has an empty 'data-duration' - add data-duration=\"4.2\" (seconds)."
-            )
+            violations.append(f"Layer {label} has an empty 'data-duration' - add data-duration=\"4.2\" (seconds).")
         elif not _is_number(raw_duration):
             violations.append(
                 f"Layer {label} has a non-numeric 'data-duration' (\"{raw_duration}\") - use seconds, "
-                "e.g. data-duration=\"4.2\"."
+                'e.g. data-duration="4.2".'
             )
         elif float(raw_duration) <= 0:
             violations.append(
@@ -670,7 +676,7 @@ def _check_optional_capabilities(elements: list[_Element]) -> list[str]:
         if raw_media_start is not None and not _is_number(raw_media_start):
             violations.append(
                 f"Element {label} has a non-numeric 'data-media-start' (\"{raw_media_start}\") - use "
-                "seconds, e.g. data-media-start=\"0\"."
+                'seconds, e.g. data-media-start="0".'
             )
     return violations
 
@@ -704,7 +710,7 @@ def _check_variable_declarations(label: str, raw: str) -> list[str]:
         if not str(entry.get("type", "")).strip():
             violations.append(
                 f"Element {label} has a 'data-composition-variables' entry #{position} without a 'type' - "
-                "declare the variable type (e.g. \"color\", \"string\", \"number\")."
+                'declare the variable type (e.g. "color", "string", "number").'
             )
     return violations
 
@@ -743,8 +749,7 @@ def assert_valid_template(html: str) -> None:
         return
     details = "\n".join(f"  - {violation}" for violation in violations)
     raise TemplateContractError(
-        f"Mode B template violates the Mode B template contract "
-        f"({len(violations)} violation(s)):\n{details}",
+        f"Mode B template violates the Mode B template contract ({len(violations)} violation(s)):\n{details}",
         violations,
     )
 

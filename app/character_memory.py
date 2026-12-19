@@ -31,6 +31,7 @@ def utc_now() -> str:
     """
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
+
 _DIGEST_STATUSES = ("current", "superseded")
 _DIGEST_FIELDS = ("event", "cause", "outcome", "where")
 
@@ -210,9 +211,7 @@ class CharacterMemoryMixin:
             return character
 
         if "name" in allowed:
-            self._assert_name_available(
-                character["project_id"], allowed["name"], exclude_character_id=character_id
-            )
+            self._assert_name_available(character["project_id"], allowed["name"], exclude_character_id=character_id)
         if "is_protagonist" in allowed or "is_primary_antagonist" in allowed:
             self._assert_unique_roles(
                 character["project_id"],
@@ -251,9 +250,7 @@ class CharacterMemoryMixin:
 
     # --- canon ------------------------------------------------------------
 
-    def save_canon_entries(
-        self, episode_id: str, entries: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    def save_canon_entries(self, episode_id: str, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Append canon entries for an episode. Append-only: nothing is updated."""
         episode = self.get_episode(episode_id)
         if not episode:
@@ -293,9 +290,7 @@ class CharacterMemoryMixin:
 
     # --- digest -----------------------------------------------------------
 
-    def save_character_digest(
-        self, episode_id: str, entries: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    def save_character_digest(self, episode_id: str, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Write the current-state digest of characters for a published episode.
 
         Enforces D-84/I-17 (four fields), I-15 (published episode only) and
@@ -384,26 +379,18 @@ class CharacterMemoryMixin:
         if is_protagonist:
             self._assert_single_role(project_id, "is_protagonist", "protagonist", exclude_character_id)
         if is_primary_antagonist:
-            self._assert_single_role(
-                project_id, "is_primary_antagonist", "primary antagonist", exclude_character_id
-            )
+            self._assert_single_role(project_id, "is_primary_antagonist", "primary antagonist", exclude_character_id)
 
-    def _assert_single_role(
-        self, project_id: str, column: str, label: str, exclude_character_id: str | None
-    ) -> None:
+    def _assert_single_role(self, project_id: str, column: str, label: str, exclude_character_id: str | None) -> None:
         with self._connection() as conn:
             rows = conn.execute(
                 f"SELECT id FROM characters WHERE project_id = ? AND {column} = 1", (project_id,)
             ).fetchall()
         existing = [row["id"] for row in rows if row["id"] != exclude_character_id]
         if existing:
-            raise ValueError(
-                f"This project already has a {label}; a project has at most one {label} (I-16)"
-            )
+            raise ValueError(f"This project already has a {label}; a project has at most one {label} (I-16)")
 
-    def _assert_name_available(
-        self, project_id: str, name: str, *, exclude_character_id: str | None = None
-    ) -> None:
+    def _assert_name_available(self, project_id: str, name: str, *, exclude_character_id: str | None = None) -> None:
         with self._connection() as conn:
             rows = conn.execute(
                 "SELECT id FROM characters WHERE project_id = ? AND name = ?", (project_id, name)
@@ -417,9 +404,7 @@ class CharacterMemoryMixin:
         if not character:
             raise ValueError(f"Character {character_id} does not exist")
         if character["project_id"] != project_id:
-            raise ValueError(
-                f"Character {character_id} does not belong to project {project_id}"
-            )
+            raise ValueError(f"Character {character_id} does not belong to project {project_id}")
 
     def _insert_canon_entry(
         self, episode_id: str, project_id: str, entry: dict[str, Any], event: str
@@ -453,9 +438,7 @@ class CharacterMemoryMixin:
             row = conn.execute("SELECT * FROM canon_entries WHERE id = ?", (canon_id,)).fetchone()
         return self._canon_row(row) if row else None
 
-    def _insert_digest_entry(
-        self, episode_id: str, project_id: str, entry: dict[str, Any]
-    ) -> dict[str, Any]:
+    def _insert_digest_entry(self, episode_id: str, project_id: str, entry: dict[str, Any]) -> dict[str, Any]:
         values = {field: str(entry.get(field) or "").strip() for field in _DIGEST_FIELDS}
         for field, text in values.items():
             if not text:
@@ -469,13 +452,9 @@ class CharacterMemoryMixin:
         source_episode_ids = [str(item) for item in (entry.get("source_episode_ids") or [])]
         source_scene_numbers = [int(number) for number in (entry.get("source_scene_numbers") or [])]
         if not source_scene_numbers:
-            raise ValueError(
-                "Digest entry requires non-empty source_scene_numbers to trace back to canon (I-14)"
-            )
+            raise ValueError("Digest entry requires non-empty source_scene_numbers to trace back to canon (I-14)")
         if not source_episode_ids:
-            raise ValueError(
-                "Digest entry requires non-empty source_episode_ids to trace back to canon (I-14)"
-            )
+            raise ValueError("Digest entry requires non-empty source_episode_ids to trace back to canon (I-14)")
         self._assert_canon_backed(character_id, episode_id, source_episode_ids, source_scene_numbers)
 
         now, digest_id = utc_now(), str(uuid.uuid4())
@@ -531,13 +510,9 @@ class CharacterMemoryMixin:
         """I-14/D-86: the digest entry must be backed by a real canon entry."""
         known_episodes = set(source_episode_ids)
         if episode_id not in known_episodes:
-            raise ValueError(
-                "source_episode_ids must include the episode the digest entry belongs to"
-            )
+            raise ValueError("source_episode_ids must include the episode the digest entry belongs to")
         for source_episode_id in known_episodes:
-            backed = self.list_canon_entries(
-                episode_id=source_episode_id, character_id=character_id
-            )
+            backed = self.list_canon_entries(episode_id=source_episode_id, character_id=character_id)
             if not backed:
                 raise ValueError(
                     f"Digest entry has no canon entry for character {character_id} "
@@ -578,7 +553,5 @@ class CharacterMemoryMixin:
 
     def get_digest_entry(self, digest_id: str) -> dict[str, Any] | None:
         with self._connection() as conn:
-            row = conn.execute(
-                "SELECT * FROM character_digest_entries WHERE id = ?", (digest_id,)
-            ).fetchone()
+            row = conn.execute("SELECT * FROM character_digest_entries WHERE id = ?", (digest_id,)).fetchone()
         return self._digest_row(row) if row else None

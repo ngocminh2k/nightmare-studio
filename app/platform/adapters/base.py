@@ -121,9 +121,7 @@ def build_auth_headers(auth: Any) -> dict[str, str]:
         name = str(auth.get("name", ""))
         value = str(auth.get("value", ""))
         return {name: value} if name else {}
-    raise ProviderError(
-        f"auth.type {auth_type!r} không hợp lệ. Cách sửa: dùng `bearer` hoặc `header`."
-    )
+    raise ProviderError(f"auth.type {auth_type!r} không hợp lệ. Cách sửa: dùng `bearer` hoặc `header`.")
 
 
 def classify_http_error(exc: HTTPError, *, provider_id: str = "", endpoint: str = "") -> ProviderError:
@@ -167,9 +165,7 @@ def http_post_json(
     except HTTPError as exc:
         raise classify_http_error(exc, provider_id=provider_id, endpoint=url) from exc
     except (URLError, TimeoutError, OSError) as exc:
-        raise ProviderUnavailable(
-            f"Không kết nối được {url}: {exc}", provider_id=provider_id
-        ) from exc
+        raise ProviderUnavailable(f"Không kết nối được {url}: {exc}", provider_id=provider_id) from exc
 
 
 def http_get(
@@ -187,9 +183,7 @@ def http_get(
     except HTTPError as exc:
         raise classify_http_error(exc, provider_id=provider_id, endpoint=url) from exc
     except (URLError, TimeoutError, OSError) as exc:
-        raise ProviderUnavailable(
-            f"Không kết nối được {url}: {exc}", provider_id=provider_id
-        ) from exc
+        raise ProviderUnavailable(f"Không kết nối được {url}: {exc}", provider_id=provider_id) from exc
 
 
 def adapter_kwargs(
@@ -247,9 +241,7 @@ def adapter_kwargs(
                 "base_url": str(spec.get("base_url", "")),
                 "text_path": str(spec.get("text_path", "/v1beta/interactions")),
                 "image_path": str(spec.get("image_path", "/v1beta/interactions")),
-                "fallback_text_path": str(
-                    spec.get("fallback_text_path", "/v1beta/models/{model}:generateContent")
-                ),
+                "fallback_text_path": str(spec.get("fallback_text_path", "/v1beta/models/{model}:generateContent")),
                 "auth": spec.get("auth", "none"),
                 "text_model": str(spec.get("text_model", "")),
                 "image_model": str(spec.get("image_model", "")),
