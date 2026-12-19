@@ -295,8 +295,18 @@ def _produce_single_episode(
             return sn, str(out_mp4)
         spec = dict(specs[sn])
         spec["assets"] = {k: asset_paths.get(v, v) for k, v in (spec.get("assets") or {}).items()}
-        render_clip(spec, template_html=template_html, output_path=out_mp4, assets_root=assets_root)
-        return sn, str(out_mp4)
+        last_err: Exception | None = None
+        for attempt in range(3):
+            try:
+                render_clip(spec, template_html=template_html, output_path=out_mp4, assets_root=assets_root)
+                return sn, str(out_mp4)
+            except Exception as exc:
+                last_err = exc
+                out_mp4.unlink(missing_ok=True)
+                if attempt < 2:
+                    time.sleep(5.0 * (attempt + 1))
+        assert last_err is not None
+        raise last_err
 
     clips_map: dict[int, str] = {}
     done = 0
