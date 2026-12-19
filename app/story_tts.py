@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -436,9 +437,37 @@ def render_story_chunk(
     for candidate in raw_attempts:
         if candidate not in attempts:
             attempts.append(candidate)
+    def _post_with_retry(req_url: str, *, payload: dict[str, Any]) -> httpx.Response:
+        backoffs = (5.0, 10.0, 20.0, 30.0)
+        last_exc: Exception | None = None
+        for retry in range(len(backoffs) + 1):
+            try:
+                return httpx.post(req_url, headers=req_headers, json=payload, timeout=timeout)
+            except httpx.TransportError as exc:
+                last_exc = exc
+                if retry >= len(backoffs):
+                    raise
+                time.sleep(backoffs[retry])
+        assert last_exc is not None
+        raise last_exc
+
+    def _get_with_retry(req_url: str) -> httpx.Response:
+        backoffs = (5.0, 10.0, 20.0, 30.0)
+        last_exc: Exception | None = None
+        for retry in range(len(backoffs) + 1):
+            try:
+                return httpx.get(req_url, headers=req_headers, timeout=120.0)
+            except httpx.TransportError as exc:
+                last_exc = exc
+                if retry >= len(backoffs):
+                    raise
+                time.sleep(backoffs[retry])
+        assert last_exc is not None
+        raise last_exc
+
     resp = None
     for idx, payload in enumerate(attempts):
-        resp = httpx.post(url, headers=req_headers, json=payload, timeout=timeout)
+        resp = _post_with_retry(url, payload=payload)
         if resp.status_code == 200:
             break
         if resp.status_code < 500 or idx == len(attempts) - 1:
@@ -451,7 +480,7 @@ def render_story_chunk(
         raise RuntimeError(f"VoiceStudio /audiobook/preview missing output field: {data}")
 
     audio_url = f"{base_url.rstrip('/')}/audio/{rel_output}"
-    audio_resp = httpx.get(audio_url, headers=req_headers, timeout=120.0)
+    audio_resp = _get_with_retry(audio_url)
     if audio_resp.status_code != 200 or len(audio_resp.content) < 1000:
         raise RuntimeError(f"VoiceStudio GET {audio_url} HTTP {audio_resp.status_code} ({len(audio_resp.content)} B)")
 
@@ -469,18 +498,24 @@ def transcribe_chunk_words(
 ) -> list[dict[str, Any]]:
     """Fetch word-level timestamps for a rendered chunk WAV from VoiceStudio."""
     req_headers = dict(headers or {})
-    with wav_path.open("rb") as fh:
-        resp = httpx.post(
-            f"{base_url.rstrip('/')}/v1/audio/transcriptions",
-            headers=req_headers,
-            data={"response_format": "verbose_json", "timestamp_granularities[]": "word"},
-            files={"file": (wav_path.name, fh, "audio/wav")},
-            timeout=timeout,
-        )
-    if resp.status_code != 200:
-        return []
-    payload = resp.json()
-    return [dict(w) for w in (payload.get("words") or []) if isinstance(w, Mapping)]
+    for retry in range(3):
+        try:
+            with wav_path.open("rb") as fh:
+                resp = httpx.post(
+                    f"{base_url.rstrip('/')}/v1/audio/transcriptions",
+                    headers=req_headers,
+                    data={"response_format": "verbose_json", "timestamp_granularities[]": "word"},
+                    files={"file": (wav_path.name, fh, "audio/wav")},
+                    timeout=timeout,
+                )
+            if resp.status_code != 200:
+                return []
+            payload = resp.json()
+            return [dict(w) for w in (payload.get("words") or []) if isinstance(w, Mapping)]
+        except httpx.TransportError:
+            if retry < 2:
+                time.sleep(5.0 * (retry + 1))
+    return []
 
 
 def _weighted_fallback_spans(
