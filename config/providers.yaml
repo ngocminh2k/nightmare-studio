@@ -87,7 +87,7 @@ providers:
     auth:
       type: header
       name: x-goog-api-key
-      value: "${GEMINI_API_KEY}"
+      value: "${GEMINI_API_KEY:-}"
     text_path: "${NIGHTMARE_GEMINI_TEXT_PATH:-/v1beta/interactions}"
     image_path: "${NIGHTMARE_GEMINI_IMAGE_PATH:-/v1beta/interactions}"
     fallback_text_path: "${NIGHTMARE_GEMINI_FALLBACK_TEXT_PATH:-/v1beta/models/{model}:generateContent}"
