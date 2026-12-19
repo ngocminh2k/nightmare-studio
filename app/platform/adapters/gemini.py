@@ -511,6 +511,64 @@ class GeminiAdapter:
         )
 
 
+def clean_chroma_green_rgba(raw_bytes: bytes) -> bytes:
+    """Remove all chroma-green (#00FF00) background + enclosed pockets, de-spill edges, and zero transparent RGB."""
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    img = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
+    arr = np.array(img, dtype=np.uint8)
+    rgb_u8 = arr[:, :, :3]
+    rgb = rgb_u8.astype(np.float32)
+    alpha = arr[:, :, 3].copy()
+
+    hsv = cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2HSV)
+    hue, sat, val = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    max_rb = np.maximum(rgb[:, :, 0], rgb[:, :, 2])
+    green_excess = rgb[:, :, 1] - max_rb
+
+    # Global chroma-green key (removes BOTH outer backdrop AND enclosed green pockets between limbs/hair/smoke)
+    # Tight Hue [42..85] + high Sat >= 100 + green_excess >= 42 preserves muted olive/forest clothing completely.
+    strong_green = (hue >= 42) & (hue <= 85) & (sat >= 100) & (val >= 55) & (green_excess >= 42.0)
+    # Soft chroma-green fringe (semi-green anti-aliased edge or dark smoke over green screen)
+    fringe_green = (hue >= 40) & (hue <= 88) & (sat >= 85) & (val >= 35) & (green_excess >= 24.0)
+
+    # Combine existing transparency with global chroma-green removal
+    bg_mask = (alpha < 20) | strong_green
+
+    # Also drop fringe pixels directly touching the keyed-out chroma background
+    k3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    bg_dilated = cv2.dilate(bg_mask.astype(np.uint8), k3, iterations=2) > 0
+    bg_mask = bg_mask | (fringe_green & bg_dilated)
+
+    new_alpha = np.where(bg_mask, 0, alpha).astype(np.uint8)
+
+    # Strong green-spill suppression on a 4px halo around transparent regions
+    halo_mask = (new_alpha > 0) & (cv2.dilate(bg_mask.astype(np.uint8), k3, iterations=3) > 0)
+    if np.any(halo_mask):
+        r_ch = arr[:, :, 0]
+        g_ch = arr[:, :, 1]
+        b_ch = arr[:, :, 2]
+        cap = np.maximum(r_ch, b_ch)
+        arr[:, :, 1] = np.where(halo_mask & (g_ch > cap), cap, g_ch)
+
+    # Soft 1px anti-aliased edge feather without re-introducing alpha into keyed regions
+    blurred = cv2.GaussianBlur(new_alpha, (3, 3), 0.55)
+    new_alpha = np.where(bg_mask, 0, blurred).astype(np.uint8)
+
+    # CRITICAL: zero RGB on all fully transparent pixels so file previews never show green!
+    zero_mask = new_alpha == 0
+    arr[zero_mask, 0] = 0
+    arr[zero_mask, 1] = 0
+    arr[zero_mask, 2] = 0
+    arr[:, :, 3] = new_alpha
+
+    buf = io.BytesIO()
+    Image.fromarray(arr, mode="RGBA").save(buf, format="PNG")
+    return buf.getvalue()
+
+
 def _extract_transparent_rgba(raw_bytes: bytes) -> bytes:
     """Convert a solid/chroma-backdrop RGB image from Vertex AI into a crisp RGBA transparent PNG."""
     import cv2
@@ -519,13 +577,10 @@ def _extract_transparent_rgba(raw_bytes: bytes) -> bytes:
 
     img = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
     arr = np.array(img, dtype=np.uint8)
-    # If image already has meaningful transparency, return as-is.
-    if float((arr[:, :, 3] < 20).mean()) > 0.05:
-        return raw_bytes
+    already_transparent = float((arr[:, :, 3] < 20).mean()) > 0.05
 
     rgb = arr[:, :, :3].astype(np.float32)
     h, w = rgb.shape[:2]
-    # Sample dominant corner backdrop color from 4 corners
     corners = np.concatenate(
         [
             rgb[:8, :8].reshape(-1, 3),
@@ -538,15 +593,15 @@ def _extract_transparent_rgba(raw_bytes: bytes) -> bytes:
     bg_color = np.median(corners, axis=0)
     is_green_screen = bool(bg_color[1] > 140 and bg_color[1] - max(bg_color[0], bg_color[2]) > 50)
 
-    dist = np.linalg.norm(rgb - bg_color, axis=2)
     if is_green_screen:
-        green_excess = rgb[:, :, 1] - np.maximum(rgb[:, :, 0], rgb[:, :, 2])
-        bg_candidate = ((dist < 115.0) | (green_excess > 45.0)).astype(np.uint8)
-    else:
-        bg_candidate = (dist < 42.0).astype(np.uint8)
+        return clean_chroma_green_rgba(raw_bytes)
+    if already_transparent:
+        return raw_bytes
 
-    # Flood-fill ONLY background connected to the outer borders so interior subject colors stay intact
-    num_labels, labels = cv2.connectedComponents(bg_candidate, connectivity=4)
+    # Non-green uniform solid backdrop fallback (border flood-fill)
+    dist = np.linalg.norm(rgb - bg_color, axis=2)
+    bg_candidate = (dist < 42.0).astype(np.uint8)
+    _, labels = cv2.connectedComponents(bg_candidate, connectivity=4)
     border_labels = set(np.unique(labels[0, :]).tolist())
     border_labels.update(np.unique(labels[h - 1, :]).tolist())
     border_labels.update(np.unique(labels[:, 0]).tolist())
@@ -555,20 +610,10 @@ def _extract_transparent_rgba(raw_bytes: bytes) -> bytes:
 
     bg_mask = np.isin(labels, list(border_labels))
     alpha = np.where(bg_mask, 0, 255).astype(np.uint8)
-
-    # Soften 1px silhouette edge and suppress chroma-green spill on edge pixels
-    edge_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-    fg_eroded = cv2.erode(alpha, edge_kernel, iterations=1)
-    edge_band = (alpha > 0) & (fg_eroded == 0)
-    if is_green_screen and np.any(edge_band):
-        r_ch = arr[:, :, 0]
-        g_ch = arr[:, :, 1]
-        b_ch = arr[:, :, 2]
-        max_rb = np.maximum(r_ch, b_ch)
-        arr[:, :, 1] = np.where(edge_band & (g_ch > max_rb), max_rb, g_ch)
-
     alpha = cv2.GaussianBlur(alpha, (3, 3), 0.6)
     alpha = np.where(bg_mask, 0, alpha).astype(np.uint8)
+    zero_mask = alpha == 0
+    arr[zero_mask, :3] = 0
     arr[:, :, 3] = alpha
 
     buf = io.BytesIO()
@@ -576,4 +621,4 @@ def _extract_transparent_rgba(raw_bytes: bytes) -> bytes:
     return buf.getvalue()
 
 
-__all__ = ["GeminiAdapter"]
+__all__ = ["GeminiAdapter", "clean_chroma_green_rgba"]

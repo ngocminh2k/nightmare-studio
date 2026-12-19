@@ -13,11 +13,15 @@ from app.platform.adapters.gemini import GeminiAdapter
 
 
 def _make_chroma_png_bytes() -> bytes:
-    """Create a 64x64 RGB PNG with pure #00FF00 backdrop and a dark crimson square in center."""
+    """Create a 64x64 RGB PNG with pure #00FF00 backdrop, crimson frame, and enclosed green hole."""
     img = Image.new("RGB", (64, 64), (0, 255, 0))
-    for y in range(16, 48):
-        for x in range(16, 48):
+    for y in range(12, 52):
+        for x in range(12, 52):
             img.putpixel((x, y), (140, 20, 30))
+    # Enclosed green pocket inside subject (e.g. between arm and torso)
+    for y in range(26, 38):
+        for x in range(26, 38):
+            img.putpixel((x, y), (0, 255, 0))
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
@@ -68,10 +72,12 @@ def test_vertex_generate_image_transparent_converts_chroma_to_rgba():
 
     out_img = Image.open(io.BytesIO(out_bytes))
     assert out_img.mode == "RGBA"
-    # Corner backdrop pixel is fully transparent
-    assert out_img.getpixel((2, 2))[3] == 0
-    # Center subject pixel remains fully opaque
-    assert out_img.getpixel((32, 32))[3] == 255
+    # Outer backdrop pixel is fully transparent with zeroed RGB (no hidden green!)
+    assert out_img.getpixel((2, 2)) == (0, 0, 0, 0)
+    # Enclosed green hole inside subject is ALSO removed cleanly
+    assert out_img.getpixel((32, 32)) == (0, 0, 0, 0)
+    # Subject ring pixel remains fully opaque
+    assert out_img.getpixel((18, 18))[3] == 255
 
 
 def test_vertex_generate_image_opaque_preserves_rgb_bytes():
