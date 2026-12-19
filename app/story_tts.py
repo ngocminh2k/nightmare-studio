@@ -371,6 +371,12 @@ def pack_story_chunks(
     return chunks
 
 
+def _simplify_chunk_markup(text: str) -> str:
+    """Fallback cleanup when a chunk hits a VoiceStudio span error: remove inline span splits."""
+    simplified = re.sub(r"\[/?(?:slow|fast|emphasis|spell)\]", "", text, flags=re.IGNORECASE)
+    return re.sub(r"[ \t]{2,}", " ", simplified).strip()
+
+
 def render_story_chunk(
     chunk: StoryChunk,
     *,
@@ -382,7 +388,7 @@ def render_story_chunk(
     language: str = "English",
     line_gap_ms: int = 160,
     paragraph_gap_ms: int = 480,
-    trim_edges: bool = True,
+    trim_edges: bool = False,
     emo_text: str | None = None,
     timeout: float = 300.0,
 ) -> dict[str, Any]:
@@ -393,23 +399,36 @@ def render_story_chunk(
 
     req_headers = dict(headers or {})
     merged_map = {"Narrator": voice_id, **dict(voice_map or {})}
-    payload: dict[str, Any] = {
-        "text": chunk.text,
-        "chapter_index": 0,
-        "default_voice": voice_id,
-        "voice_map": merged_map,
-        "language": language,
-        "line_gap_ms": line_gap_ms,
-        "paragraph_gap_ms": paragraph_gap_ms,
-        "trim_edges": trim_edges,
-    }
-    if emo_text:
-        payload["emo_text"] = emo_text
+
+    def _build_payload(text_body: str, *, use_trim: bool, use_emo: str | None) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "text": text_body,
+            "chapter_index": 0,
+            "default_voice": voice_id,
+            "voice_map": merged_map,
+            "language": language,
+            "line_gap_ms": line_gap_ms,
+            "paragraph_gap_ms": paragraph_gap_ms,
+            "trim_edges": use_trim,
+        }
+        if use_emo:
+            body["emo_text"] = use_emo
+        return body
 
     url = f"{base_url.rstrip('/')}/audiobook/preview"
-    resp = httpx.post(url, headers=req_headers, json=payload, timeout=timeout)
-    if resp.status_code != 200:
-        raise RuntimeError(f"VoiceStudio /audiobook/preview HTTP {resp.status_code}: {resp.text[:250]}")
+    attempts = [
+        _build_payload(chunk.text, use_trim=trim_edges, use_emo=emo_text),
+        _build_payload(chunk.text, use_trim=False, use_emo=None),
+        _build_payload(_simplify_chunk_markup(chunk.text), use_trim=False, use_emo=None),
+    ]
+    resp = None
+    for idx, payload in enumerate(attempts):
+        resp = httpx.post(url, headers=req_headers, json=payload, timeout=timeout)
+        if resp.status_code == 200:
+            break
+        if resp.status_code < 500 or idx == len(attempts) - 1:
+            raise RuntimeError(f"VoiceStudio /audiobook/preview HTTP {resp.status_code}: {resp.text[:250]}")
+    assert resp is not None
 
     data = resp.json()
     rel_output = str(data.get("output") or "").replace("\\", "/").lstrip("/")

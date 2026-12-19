@@ -172,6 +172,45 @@ def test_render_story_chunk_posts_preview_and_downloads_audio(tmp_path: Path):
     assert mock_get.call_args[0][0] == "http://192.168.1.74:3901/audio/longform_cache/abc123.wav"
 
 
+def test_render_story_chunk_retries_simplified_markup_on_http_500(tmp_path: Path):
+    chunk = StoryChunk(
+        index=8,
+        scene_numbers=[44],
+        text="# Chunk 8\n\n[voice:Narrator] [emotion:dread] “The principal is [emphasis]ten million[/emphasis].”",
+        scenes=[{"scene_number": 44, "narration": "The principal is ten million.", "markup": ""}],
+    )
+    out_wav = tmp_path / "chunk-008.wav"
+
+    err_resp = MagicMock()
+    err_resp.status_code = 500
+    err_resp.text = "internal error"
+
+    ok_resp = MagicMock()
+    ok_resp.status_code = 200
+    ok_resp.json.return_value = {"output": "longform_cache/ok8.wav", "duration_s": 3.5}
+
+    audio_resp = MagicMock()
+    audio_resp.status_code = 200
+    audio_resp.content = b"RIFF" + b"\x00" * 5000
+
+    with (
+        patch("app.story_tts.httpx.post", side_effect=[err_resp, err_resp, ok_resp]) as mock_post,
+        patch("app.story_tts.httpx.get", return_value=audio_resp),
+    ):
+        result = render_story_chunk(
+            chunk,
+            base_url="http://192.168.1.74:3901",
+            voice_id="09958b6d",
+            output_path=out_wav,
+        )
+
+    assert result["duration_s"] == pytest.approx(3.5)
+    assert mock_post.call_count == 3
+    last_text = mock_post.call_args_list[-1].kwargs["json"]["text"]
+    assert "[emphasis]" not in last_text
+    assert "[emotion:dread]" in last_text
+
+
 def test_align_chunk_scenes_from_words_maps_monotonic_boundaries():
     scenes = [
         {"scene_number": 1, "narration": "The door opened slowly."},

@@ -218,7 +218,7 @@ def main() -> int:
             voice_id=voice_id,
             output_path=wav_path,
             headers=headers,
-            emo_text="Speak in a low, haunting, cinematic late-night horror storyteller voice with natural dramatic pacing.",
+            trim_edges=False,
         )
         chunk_wavs.append(wav_path)
         dur = float(res["duration_s"])
