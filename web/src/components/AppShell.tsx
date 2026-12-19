@@ -10,6 +10,7 @@ import { StateBadge } from "./ui/State";
 
 export const routes = [
   { href: "/", label: "Control", hint: "Tạo tập mới · tổng quan" },
+  { href: "/studio", label: "Agent Runtime", hint: "Mode B · Orchestrator ACP" },
   { href: "/monitor", label: "Monitor", hint: "Tiến trình realtime" },
   { href: "/review", label: "Review", hint: "Hậu kiểm + góp ý" },
   { href: "/bible", label: "Bible", hint: "Lore · nhân vật · art direction" },

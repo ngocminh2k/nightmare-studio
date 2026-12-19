@@ -16,6 +16,12 @@ from pathlib import Path
 from typing import Any
 
 from .agent_roles import require_role
+from .mcp_agent_runtime_tools import (
+    AGENT_RUNTIME_TOOL_NAMES,
+    AGENT_RUNTIME_TOOLS,
+    dispatch_agent_runtime_tool,
+)
+from .mcp_mode_b_tools import MODE_B_V2_TOOL_NAMES, MODE_B_V2_TOOLS, dispatch_mode_b_tool
 from .repository import StudioRepository, utc_now
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -385,6 +391,8 @@ AGENT_TOOLS: list[dict[str, Any]] = [
             "required": ["decision_type", "rationale"],
         },
     },
+    *MODE_B_V2_TOOLS,
+    *AGENT_RUNTIME_TOOLS,
 ]
 
 AGENT_TOOL_NAMES: frozenset[str] = frozenset(tool["name"] for tool in AGENT_TOOLS)
@@ -574,10 +582,13 @@ def dispatch_agent_tool(repo: StudioRepository, name: str, args: dict[str, Any])
             "episode": episode,
             "project": repo.get_project(episode["project_id"]),
             "characters": repo.list_characters(episode["project_id"]),
+            "episode_cast": repo.get_episode_cast(episode_id),
+            "assets": repo.list_assets(episode_id),
             "starting_frames": repo.list_starting_frames(episode_id),
             "specs": repo.list_specs(episode_id),
             "acting_direction": repo.get_acting_direction(episode_id),
             "packaging_review": repo.get_packaging_review(episode_id),
+            "package": repo.get_episode_package(episode_id),
             "video_checkpoints": repo.list_video_checkpoints(episode_id),
             "canon_entries": repo.list_canon_entries(episode_id=episode_id),
             "qc_verdict": repo.get_qc_verdict(episode_id),
@@ -700,4 +711,8 @@ def dispatch_agent_tool(repo: StudioRepository, name: str, args: dict[str, Any])
             episode_id=args.get("episode_id"),
             project_id=args.get("project_id"),
         )
+    if name in MODE_B_V2_TOOL_NAMES:
+        return dispatch_mode_b_tool(repo, name, args)
+    if name in AGENT_RUNTIME_TOOL_NAMES:
+        return dispatch_agent_runtime_tool(repo, name, args)
     raise ValueError(f"Unknown tool: {name}")

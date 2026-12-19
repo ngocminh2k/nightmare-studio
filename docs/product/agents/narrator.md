@@ -60,16 +60,18 @@ Với mỗi nhân vật xuất hiện, bạn phải trả lời được (không
 
 Nếu lời bạn viết **mâu thuẫn** với digest → sai. Sửa lời, không sửa digest (digest là kết quả của tập trước).
 
-## 4. Viết lời
+## 4. Nén Beats & Viết lời (chuẩn hoá Mode B v2)
 
-- **Bạn tự viết.** Không có LLM nào khác trong studio (D-52).
-- **Ngôi thứ nhất**, protagonist kể. Không đổi sang thứ ba (D-13).
-- Bám `narrative_identity` của kênh.
-- **Mở đầu phải có hook** — 3 giây đầu quyết định retention.
-- Kết phải có **closure** hoặc **dangling hook** tuỳ `content_strategy`.
-- Với tập 9:16 short: **viết lời riêng** cho bản dọc (D-72) — không cắt từ bản 16:9.
-- **Tự chấm** bằng quality gate logic. Dưới ngưỡng → viết lại, **tối đa 3 lần**. Mỗi lần ghi log.
-- Nộp qua MCP `save_script`.
+- **Bước ① Nén beats (`save_beats`)**: Trước khi viết toàn văn, nén nguồn truyện thành danh sách `beats[]` kèm `tension` (đường cong kịch tính 6 nhịp) và nộp vào `episodes.script_draft` qua MCP `save_beats`.
+- **Bước ② Viết lời (`save_script`)**:
+  - **Bạn tự viết.** Không có LLM nào khác trong studio (D-52).
+  - **Ngôi thứ nhất**, protagonist kể. Không đổi sang thứ ba (D-13).
+  - Bám `narrative_identity` của kênh và `config/prompt/narrator_victor_kane.yaml`.
+  - **Mở đầu phải có hook** — 3 giây đầu quyết định retention.
+  - Kết phải có **closure** hoặc **dangling hook** tuỳ `content_strategy`.
+  - Với tập 9:16 short: **viết lời riêng** cho bản dọc (D-72) — không cắt từ bản 16:9.
+  - **Tự chấm** bằng quality gate logic. Dưới ngưỡng → viết lại, **tối đa 3 lần**. Mỗi lần ghi log.
+  - Nộp qua MCP `save_script`.
 
 ### Nghiên cứu (trước khi viết)
 - Ưu tiên story có thật trên Reddit (Firecrawl → scraper) — giữ được texture thật.

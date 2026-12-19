@@ -11,6 +11,7 @@ from typing import Any, Iterator
 from .agent_roles import AgentTaskMixin
 from .character_memory import CharacterMemoryMixin
 from .domain import EpisodeStatus, approved_status, can_transition, rejected_status, review_gate_status
+from .mode_b_store import ModeBStoreMixin
 
 
 def utc_now() -> str:
@@ -20,7 +21,7 @@ def utc_now() -> str:
 PRODUCTION_MODES: tuple[str, ...] = ("flow", "code", "gemini")
 
 
-class StudioRepository(AgentTaskMixin, CharacterMemoryMixin):
+class StudioRepository(AgentTaskMixin, CharacterMemoryMixin, ModeBStoreMixin):
     """SQLite persistence with explicit workflow and review records."""
 
     def __init__(self, database_path: str | Path):
@@ -149,6 +150,7 @@ class StudioRepository(AgentTaskMixin, CharacterMemoryMixin):
             self.migrate_character_tables(conn)
             self.migrate_agent_tables(conn)
             self.migrate_platform_tables(conn)
+            self.migrate_mode_b_tables(conn)
 
     @staticmethod
     def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:

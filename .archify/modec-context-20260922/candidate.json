@@ -11,21 +11,19 @@
   "repository": {
    "url": "https://github.com/ngocminh2k/nightmare-studio.git",
    "provider": "github",
-   "revision": "ea032ab5edff5868f2bf808a2bcabf7f62023994"
+   "revision": "91ec867038d613c398adb426b8cd0189b474f9a3"
   },
   "views": [
    {
     "id": "steps",
-    "label": "8 bước — nạp gì",
+    "label": "6 bước — nạp gì",
     "focus": [
      "s1",
      "s2",
      "s3",
      "s4",
      "s5",
-     "s6",
-     "s7",
-     "s8"
+     "s6"
     ],
     "note": "Mỗi bước: LLM nạp system + prompt + schema bao nhiêu ký tự, và NẠP GÌ."
    },
@@ -33,41 +31,26 @@
     "id": "context",
     "label": "Nguồn sự thật",
     "focus": [
+     "s2",
+     "s4",
+     "s5",
      "c_guide",
      "c_rules",
-     "c_yaml",
-     "c_bible",
-     "c_acting",
-     "s2",
-     "s5"
+     "c_acting"
     ],
-    "note": "5 nguồn config — chỉ 1 nguồn (guide) được nạp đúng chỗ."
-   },
-   {
-    "id": "models",
-    "label": "Model nào phục vụ bước nào",
-    "focus": [
-     "m_router",
-     "m_gemini",
-     "m_image",
-     "s1",
-     "s2",
-     "s3",
-     "s4",
-     "s6"
-    ],
-    "note": "5 model khác nhau cho 1 chuỗi — rò giọng."
+    "note": "5 nguồn config — chỉ 1 nguồn (guide gốc) được nạp đúng chỗ."
    },
    {
     "id": "bugs",
     "label": "4 lỗi kiến trúc",
     "focus": [
+     "s3",
+     "s4",
+     "s5",
      "b1",
      "b2",
      "b3",
-     "b4",
-     "s5",
-     "s6"
+     "b4"
     ],
     "note": "Ảnh sai style, guide chỉ 1 bước, spec sai khoá, rò model."
    }
@@ -84,7 +67,7 @@
      "visible": true
     },
     "cloud": {
-     "label": "Model LLM",
+     "label": "Model LLM phục vụ",
      "visible": true
     },
     "security": {
@@ -109,7 +92,7 @@
  "lanes": [
   {
    "id": "studio",
-   "label": "Studio — 8 bước Mode C"
+   "label": "Studio — 6 bước Mode C"
   },
   {
    "id": "config",
@@ -127,13 +110,13 @@
  "phases": [
   {
    "id": "ph_llm",
-   "label": "LLM viết + trang trí",
+   "label": "LLM viết + trang trí + chỉ đạo",
    "fromCol": 0,
    "toCol": 3
   },
   {
-   "id": "ph_img",
-   "label": "Ảnh + spec + dựng",
+   "id": "ph_out",
+   "label": "Ảnh + spec + dựng video",
    "fromCol": 4,
    "toCol": 5
   }
@@ -148,8 +131,8 @@
    "variant": "emphasis"
   },
   {
-   "id": "grp_art",
-   "label": "Ảnh + spec + dựng video",
+   "id": "grp_out",
+   "label": "Ảnh + spec + dựng",
    "lane": "studio",
    "fromCol": 4,
    "toCol": 5,
@@ -160,15 +143,15 @@
    "label": "Config — nguồn sự thật",
    "lane": "config",
    "fromCol": 0,
-   "toCol": 4,
+   "toCol": 3,
    "variant": "default"
   },
   {
    "id": "grp_bug",
    "label": "Lỗi",
    "lane": "bug",
-   "fromCol": 2,
-   "toCol": 5,
+   "fromCol": 0,
+   "toCol": 3,
    "variant": "security"
   }
  ],
@@ -178,9 +161,7 @@
   "s3",
   "s4",
   "s5",
-  "s6",
-  "s7",
-  "s8"
+  "s6"
  ],
  "nodes": [
   {
@@ -188,10 +169,10 @@
    "lane": "studio",
    "col": 0,
    "type": "backend",
-   "width": 138,
+   "width": 150,
    "label": "1 · Nén nguồn",
    "sublabel": "extract_beats",
-   "explanation": "Nén source_text thành beats. NẠP VÀO LLM: toàn bộ truyện gốc (11.752 ký tự) + system generic 255 ký tự + JSON schema BEATS. KHÔNG nạp guide gốc, KHÔNG nạp brand_bible.",
+   "explanation": "Nén source_text thành beats. NẠP VÀO LLM: toàn bộ truyện gốc (11.752 ký tự) + system generic 255 ký tự + JSON schema BEATS. KHÔNG nạp guide gốc, KHÔNG nạp brand_bible. Model: 9Router.",
    "sources": [
     {
      "path": "app/mode_c_pipeline.py",
@@ -206,10 +187,10 @@
    "lane": "studio",
    "col": 1,
    "type": "backend",
-   "width": 138,
+   "width": 150,
    "label": "2 · Viết chương",
    "sublabel": "write_script",
-   "explanation": "Viết lời. NẠP VÀO LLM: system 34.650 ký tự = khối 2 (CORE MANDATE) + khối 3 (character file) + khối 1 (luật rút gọn) + brand_bible 2.237 ký tự. Độ dài yêu cầu 8.000-10.000 KÝ TỰ (đo được 6.385).",
+   "explanation": "Viết lời. NẠP VÀO LLM: system 34.650 ký tự = khối 2 (CORE MANDATE) + khối 3 (character file) + khối 1 (luật rút gọn) + brand_bible 2.237 ký tự. BƯỚC DUY NHẤT nạp guide gốc. Độ dài yêu cầu 8.000-10.000 KÝ TỰ (đo được 6.385). Model: 9Router.",
    "sources": [
     {
      "path": "app/mode_c_pipeline.py",
@@ -229,10 +210,10 @@
    "lane": "studio",
    "col": 2,
    "type": "backend",
-   "width": 138,
+   "width": 150,
    "label": "3 · Chia scene",
    "sublabel": "build_storyboard",
-   "explanation": "Số scene do CODE chia (102 scene). LLM chỉ trang trí visual_description + shot_type. NẠP VÀO LLM: danh sách 96 scene đã chia (7.060 ký tự) + system generic 338 ký tự. KHÔNG nạp guide gốc.",
+   "explanation": "Số scene do CODE chia (102 scene, 16 từ/scene). LLM chỉ trang trí visual_description + shot_type. NẠP VÀO LLM: danh sách 96 scene đã chia (7.060 ký tự) + system generic 338 ký tự. KHÔNG nạp guide gốc. Model: Gemini (vì 9Router 503 ⇒ lùi).",
    "sources": [
     {
      "path": "app/mode_c_pipeline.py",
@@ -247,10 +228,10 @@
    "lane": "studio",
    "col": 3,
    "type": "backend",
-   "width": 138,
+   "width": 150,
    "label": "4 · Chỉ đạo",
    "sublabel": "direct_acting",
-   "explanation": "Rig + diễn xuất. NẠP VÀO LLM: 96 scene lời kể (7.290 ký tự) + system generic 395 ký tự + enum hợp lệ chèn trong prompt. KHÔNG nạp character file.",
+   "explanation": "Rig + diễn xuất. NẠP VÀO LLM: 96 scene lời kể (7.290 ký tự) + system generic 395 ký tự + enum hợp lệ chèn trong prompt. KHÔNG nạp character file. MẪU DUY NHẤT LÀM ĐÚNG: enum lấy từ config, không hardcode. Model: Gemini.",
    "sources": [
     {
      "path": "app/mode_c_pipeline.py",
@@ -265,29 +246,17 @@
    "lane": "studio",
    "col": 4,
    "type": "backend",
-   "width": 138,
-   "label": "5 · Sinh ảnh",
-   "sublabel": "make_art_set",
-   "explanation": "Sinh nền + nhân vật. LỖI: prompt nền chỉ là 'hầm'/'đường' (2-5 ký tự) — KHÔNG có STYLE LOCK, KHÔNG có lighting, KHÔNG có negative prompt. Nhân vật dùng profile (198-305 ký tự) nhưng cũng không style lock. KHÔNG validate trước khi gửi.",
+   "width": 150,
+   "label": "5+6 · Ảnh & spec",
+   "sublabel": "make_art_set → make_scene_specs",
+   "explanation": "Sinh 25 ảnh rồi dựng spec từng scene. LỖI ẢNH: prompt nền chỉ là 'hầm'/'đường' (2-5 ký tự) — KHÔNG STYLE LOCK, KHÔNG lighting, KHÔNG negative prompt; nhân vật dùng profile (198-305 ký tự) nhưng cũng không style lock; KHÔNG validate trước khi gửi. LỖI SPEC: LLM trả assets.background = MÔ TẢ HÌNH thay vì khoá asset ⇒ thiếu layer character ⇒ contract fail.",
    "sources": [
     {
      "path": "app/mode_c_pipeline.py",
      "line": 658,
      "end_line": 730,
      "label": "make_art_set"
-    }
-   ]
-  },
-  {
-   "id": "s6",
-   "lane": "studio",
-   "col": 4,
-   "type": "backend",
-   "width": 138,
-   "label": "6 · Scene spec",
-   "sublabel": "make_scene_specs",
-   "explanation": "Spec cho từng scene. NẠP VÀO LLM: 1 scene/lần (511 ký tự) + system generic 277 ký tự + tên asset. 96 lần gọi. LLM trả 'background' = MÔ TẢ HÌNH thay vì khoá asset ⇒ fail contract.",
-   "sources": [
+    },
     {
      "path": "app/mode_c_pipeline.py",
      "line": 786,
@@ -297,33 +266,21 @@
    ]
   },
   {
-   "id": "s7",
+   "id": "s6",
    "lane": "studio",
    "col": 5,
    "type": "backend",
-   "width": 138,
-   "label": "7 · Render clip",
-   "sublabel": "render_clips",
-   "explanation": "HyperFrames, KHÔNG gọi LLM. Dùng scene_specs + assets. Không có prompt ảnh nào ở bước này.",
+   "width": 150,
+   "label": "7+8 · Dựng video",
+   "sublabel": "render_clips → assemble",
+   "explanation": "HyperFrames render clip (KHÔNG gọi LLM) rồi EDL + FFmpeg ghép master. Bước ⑧ gọi LLM 1 lần để chọn EDL: nạp bảng scene (nguồn→mục tiêu) + system generic; LLM không quyết định được thời lượng thật.",
    "sources": [
     {
      "path": "app/mode_c_pipeline.py",
      "line": 844,
      "end_line": 900,
      "label": "render_clips"
-    }
-   ]
-  },
-  {
-   "id": "s8",
-   "lane": "studio",
-   "col": 5,
-   "type": "backend",
-   "width": 138,
-   "label": "8 · Ghép master",
-   "sublabel": "build_edl + assemble",
-   "explanation": "EDL do LLM chọn + FFmpeg ghép. NẠP VÀO LLM: bảng scene (nguồn→mục tiêu) + system generic. LLM không quyết định được thời lượng thật.",
-   "sources": [
+    },
     {
      "path": "app/mode_c_pipeline.py",
      "line": 909,
@@ -340,7 +297,7 @@
    "width": 150,
    "label": "Hướng dẫn gốc",
    "sublabel": "victor_kane_authoring_guide.md",
-   "explanation": "4 khối prompt gốc của kênh (PO cung cấp 2026-12-17). NGUỒN SỰ THẬT về giọng Victor Kane. CHỈ bước ② nạp — các bước khác không thấy.",
+   "explanation": "4 khối prompt gốc của kênh (PO cung cấp 2026-12-17). NGUỒN SỰ THẬT về giọng Victor Kane. CHỈ bước ② nạp — bước ③④⑤⑥ không thấy ⇒ mỗi bước có thể trôi khỏi nhân vật.",
    "sources": [
     {
      "path": "config/prompt/victor_kane_authoring_guide.md",
@@ -375,42 +332,25 @@
    "width": 150,
    "label": "YAML máy đọc",
    "sublabel": "narrator_victor_kane.yaml",
-   "explanation": "Bản máy đọc của guide: 5 phần, 5 kỹ thuật, AI-Proofing, độ dài. Chỉ bước ② đọc (qua authoring_guide.py) — bước ③④⑤⑥ không đọc.",
+   "explanation": "Bản máy đọc của guide: 5 phần, 5 kỹ thuật, AI-Proofing, độ dài. Chỉ bước ② đọc (qua authoring_guide.py).",
    "sources": [
     {
      "path": "config/prompt/narrator_victor_kane.yaml",
      "line": 34,
-     "end_line": 160,
-     "label": "persona / flow / toolkit"
-    }
-   ]
-  },
-  {
-   "id": "c_bible",
-   "lane": "config",
-   "col": 3,
-   "type": "database",
-   "width": 150,
-   "label": "Channel canon",
-   "sublabel": "project.brand_bible",
-   "explanation": "2.237 ký tự lore của project. Chỉ bước ② nạp. Bước ⑤ nạp nhưng chỉ để LLM viết prompt — không dùng cho style.",
-   "sources": [
-    {
-     "path": "app/repository.py",
-     "line": 210,
-     "label": "brand_bible của project"
+     "end_line": 60,
+     "label": "persona / flow"
     }
    ]
   },
   {
    "id": "c_acting",
    "lane": "config",
-   "col": 4,
+   "col": 3,
    "type": "database",
    "width": 150,
    "label": "Luật diễn xuất",
    "sublabel": "acting_direction.yaml",
-   "explanation": "4 subject_type + 4 rig_mode + allowed_joints. Bước ④ đọc để validate + chèn enum vào prompt. Đây là mẫu DUY NHẤT trong Mode C làm đúng: enum lấy từ config, không hardcode.",
+   "explanation": "4 subject_type + 4 rig_mode + allowed_joints. Bước ④ đọc để validate + chèn enum vào prompt — mẫu DUY NHẤT trong Mode C làm đúng.",
    "sources": [
     {
      "path": "config/prompt/acting_direction.yaml",
@@ -428,7 +368,7 @@
    "width": 150,
    "label": "9Router",
    "sublabel": "minh / laguna-xs-2.1",
-   "explanation": "Chat-completion, KHÔNG có responseSchema ⇒ JSON ép bằng prompt. Phục vụ ①②⑥. Khi upstream chết ⇒ 9Router trả 503 ⇒ lùi Gemini (mất 10 phút/lần).",
+   "explanation": "Chat-completion, KHÔNG có responseSchema ⇒ JSON ép bằng prompt. Phục vụ ①②⑥. Khi upstream chết ⇒ 9Router trả 503 ⇒ lùi Gemini (đo được 10 phút/lần).",
    "sources": [
     {
      "path": "app/platform/adapters/router_text.py",
@@ -446,7 +386,7 @@
    "width": 150,
    "label": "Gemini text",
    "sublabel": "gemini-3.8-flash",
-   "explanation": "Interactions API, CÓ responseSchema ⇒ JSON chắc chắn. Phục vụ ③④ (và là đường lùi của ①②⑥). Trả 8.000-10.000 ký tự theo schema ⇒ nhanh và chuẩn hơn 9Router.",
+   "explanation": "Interactions API, CÓ responseSchema ⇒ JSON chắc chắn. Phục vụ ③④ (và là đường lùi của ①②⑥). Nhanh và chuẩn hơn 9Router.",
    "sources": [
     {
      "path": "app/platform/adapters/gemini.py",
@@ -477,12 +417,12 @@
   {
    "id": "b1",
    "lane": "bug",
-   "col": 2,
+   "col": 0,
    "type": "security",
    "width": 150,
    "label": "Ảnh sai style",
    "sublabel": "prompt 2-5 ký tự",
-   "explanation": "BƯỚC ⑤ gửi prompt 'hầm' ⇒ Gemini ra ảnh chụp đường hầm hiện đại. Luật image_prompt.yaml ĐÃ CẢNH BÁO 4 lỗi (validate_image_prompt) nhưng Mode C không gọi validate. Sửa: dùng build_nanobanana_image_prompt + negative + validate trước khi gửi.",
+   "explanation": "BƯỚC ⑤ gửi prompt 'hầm' ⇒ Gemini ra ảnh chụp đường hầm hiện đại (xe cộ, đèn LED, biển báo giao thông). Luật image_prompt.yaml ĐÃ CẢNH BÁO 4 lỗi (validate_image_prompt) nhưng Mode C không gọi validate. Sửa: dùng build_nanobanana_image_prompt + negative + validate trước khi gửi.",
    "sources": [
     {
      "path": "app/validation.py",
@@ -501,12 +441,12 @@
   {
    "id": "b2",
    "lane": "bug",
-   "col": 3,
+   "col": 1,
    "type": "security",
    "width": 150,
    "label": "Guide chỉ 1 bước",
    "sublabel": "② có, ③④⑤⑥ không",
-   "explanation": "Guide gốc định nghĩa giọng nhân vật — nhưng chỉ bước ② (viết lời) nạp. Bước ③ trang trí hình, ④ chỉ đạo diễn xuất, ⑤ sinh ảnh, ⑥ spec — đều không thấy guide ⇒ mỗi bước có thể trôi khỏi nhân vật.",
+   "explanation": "Guide gốc định nghĩa giọng nhân vật — nhưng chỉ bước ② (viết lời) nạp. Bước ③ trang trí hình, ④ chỉ đạo, ⑤ sinh ảnh, ⑥ spec — đều không thấy guide.",
    "sources": [
     {
      "path": "app/mode_c_pipeline.py",
@@ -519,7 +459,7 @@
   {
    "id": "b3",
    "lane": "bug",
-   "col": 4,
+   "col": 2,
    "type": "security",
    "width": 150,
    "label": "Spec sai khoá",
@@ -537,12 +477,12 @@
   {
    "id": "b4",
    "lane": "bug",
-   "col": 5,
+   "col": 3,
    "type": "security",
    "width": 150,
    "label": "Mô hình rò theo bước",
    "sublabel": "5 model khác nhau",
-   "explanation": "Cùng 1 chuỗi nhưng mỗi bước rơi vào model khác nhau (9Router → Gemini → 9Router → Gemini...). Không có tính nhất quán: bước ② viết bằng minh, bước ③ trang trí bằng gemini ⇒ giọng mô tả hình lệch với giọng lời.",
+   "explanation": "Cùng 1 chuỗi nhưng mỗi bước rơi vào model khác nhau (9Router → Gemini → 9Router → Gemini...). Bước ② viết bằng minh, bước ③ trang trí bằng gemini ⇒ giọng mô tả hình lệch giọng lời.",
    "sources": [
     {
      "path": "app/platform/adapters/router_text.py",
@@ -585,32 +525,8 @@
    "variant": "default"
   },
   {
-   "id": "e6",
-   "from": "s6",
-   "to": "s7",
-   "variant": "default"
-  },
-  {
-   "id": "e7",
-   "from": "s7",
-   "to": "s8",
-   "variant": "default"
-  },
-  {
    "id": "ec1",
    "from": "c_guide",
-   "to": "s2",
-   "variant": "emphasis"
-  },
-  {
-   "id": "ec2",
-   "from": "c_yaml",
-   "to": "s2",
-   "variant": "emphasis"
-  },
-  {
-   "id": "ec3",
-   "from": "c_bible",
    "to": "s2",
    "variant": "emphasis"
   },
@@ -619,78 +535,6 @@
    "from": "c_acting",
    "to": "s4",
    "variant": "emphasis"
-  },
-  {
-   "id": "ec5",
-   "from": "c_rules",
-   "to": "s5",
-   "variant": "security"
-  },
-  {
-   "id": "em1",
-   "from": "m_router",
-   "to": "s1",
-   "variant": "default"
-  },
-  {
-   "id": "em2",
-   "from": "m_router",
-   "to": "s2",
-   "variant": "default"
-  },
-  {
-   "id": "em3",
-   "from": "m_gemini",
-   "to": "s3",
-   "variant": "default"
-  },
-  {
-   "id": "em4",
-   "from": "m_gemini",
-   "to": "s4",
-   "variant": "default"
-  },
-  {
-   "id": "em5",
-   "from": "m_image",
-   "to": "s5",
-   "variant": "default"
-  },
-  {
-   "id": "em6",
-   "from": "m_router",
-   "to": "s6",
-   "variant": "default"
-  },
-  {
-   "id": "em7",
-   "from": "m_router",
-   "to": "s8",
-   "variant": "default"
-  },
-  {
-   "id": "eb1",
-   "from": "b1",
-   "to": "s5",
-   "variant": "security"
-  },
-  {
-   "id": "eb2",
-   "from": "b2",
-   "to": "s4",
-   "variant": "security"
-  },
-  {
-   "id": "eb3",
-   "from": "b3",
-   "to": "s6",
-   "variant": "security"
-  },
-  {
-   "id": "eb4",
-   "from": "b4",
-   "to": "s3",
-   "variant": "security"
   }
  ],
  "cards": [

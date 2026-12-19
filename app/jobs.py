@@ -659,6 +659,8 @@ class JobRunner:
         episode = self._episode(job)
         if self._is_mode_c(episode):
             return self._mode_c_guard(self._run_mode_c_assemble, job)
+        if str(episode.get("production_mode") or "flow").strip().lower() == "code":
+            return self._run_mode_b_assemble(job)
         if episode["status"] not in {
             EpisodeStatus.ASSETS_READY.value,
             EpisodeStatus.VIDEO_READY.value,
@@ -1161,18 +1163,22 @@ class JobRunner:
         }
 
     def _run_mode_b_video(self, episode: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
-        """Render Mode B clips via HyperFrames (D-30, D-32, D-41, AC-D-01/D-06).
+        """Render Mode B clips via HyperFrames (D-30, D-32, D-41, AC-D-01/D-06, Mode C parity).
 
-        Never calls `self.media_provider` or generates images via Flow. Missing scene
-        specs raise a resumable `ModeBSpecUnavailable` without switching modes.
+        Never calls `self.media_provider` or generates images via Flow. Resolves both
+        `assets` (Art Set RGBA/backgrounds) and `starting_frames`, retries transient
+        Chromium/HyperFrames errors up to 3x, and raises a resumable
+        `ModeBSpecUnavailable` if specs are missing.
         """
         from .mode_b import render_clip as default_mode_b_render
         from .mode_b import resolve_template
+        from .mode_c import asset_key_map
 
         episode_id = str(episode["id"])
         scenes = episode.get("storyboard") or []
         specs_by_scene = {int(row["scene_number"]): row for row in self.repository.list_specs(episode_id)}
         frames_by_scene = self.repository.starting_frame_paths(episode_id)
+        asset_paths = asset_key_map(self.repository.list_assets(episode_id))
 
         missing: dict[int, str] = {}
         for scene in scenes:
@@ -1202,17 +1208,39 @@ class JobRunner:
                 clips.append({"scene_number": num, "path": str(video_path), "reused": True})
                 continue
 
+            # Resolve Art Set asset keys (from upsert_project_asset) to real file paths
+            raw_assets = dict(spec_payload.get("assets") or {})
+            resolved_assets: dict[str, Any] = {}
+            for slot, ref in raw_assets.items():
+                if isinstance(ref, str) and ref in asset_paths:
+                    resolved_assets[slot] = asset_paths[ref]
+                else:
+                    resolved_assets[slot] = ref
             frame_path = frames_by_scene.get(num)
             if frame_path:
-                assets_map = dict(spec_payload.get("assets") or {})
-                assets_map.setdefault("background", frame_path)
-                spec_payload["assets"] = assets_map
+                resolved_assets.setdefault("background", frame_path)
+            if resolved_assets:
+                spec_payload["assets"] = resolved_assets
 
             template_ref = str(
-                spec_row.get("template") or spec_payload.get("template") or "comic_parallax_v1.html"
+                spec_row.get("template") or spec_payload.get("template") or "comic_scene_v2.html"
             )
             template_html = resolve_template(template_ref)
-            result = renderer(spec_payload, template_html, video_path, assets_root=assets_root)
+
+            last_exc: Exception | None = None
+            result = None
+            for attempt in range(3):
+                try:
+                    result = renderer(spec_payload, template_html, video_path, assets_root=assets_root)
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt < 2:
+                        time.sleep(1.5 * (attempt + 1))
+            if result is None:
+                assert last_exc is not None
+                raise last_exc
+
             for warning in getattr(result, "warnings", ()):
                 warning_count += 1
                 self.repository.add_activity(episode_id, "mode_b_motion", f"Scene {num}: {warning}")
@@ -1255,6 +1283,91 @@ class JobRunner:
             "provider": "hyperframes",
             "production_mode": "code",
             "motion_warnings": warning_count,
+        }
+
+    def _run_mode_b_assemble(self, job: dict[str, Any]) -> dict[str, Any]:
+        """Mode B (Agent Runtime) final assembly — 0 external LLM calls, 100% Mode C audio/SFX/BGM parity.
+
+        Uses agent-authored ``edit_decision_list.json`` (via MCP ``save_edl``) when present,
+        or generates a deterministic 1:1 EDL across all rendered clips. When Story TTS audio
+        (``full_voiceover_story.mp3`` + ``story_alignment.json``) exists, automatically runs
+        lossless 1:1 audio-driven video sync + SFX (+30% loudnorm) + horror BGM (-18 LUFS).
+        """
+        from . import mode_c_pipeline as pipeline
+
+        episode = self._episode(job)
+        episode_id = str(episode["id"])
+        output_dir = self.repository.database_path.parent / "outputs" / episode_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        scenes = episode.get("storyboard") or []
+        clip_paths = {
+            int(scene["number"]): str(scene.get("video_path") or "")
+            for scene in scenes
+            if str(scene.get("video_path") or "").strip() and Path(str(scene.get("video_path"))).is_file()
+        }
+        if not clip_paths:
+            raise ValueError("Mode B assemble has no rendered clips to join")
+
+        edl_path = output_dir / "edit_decision_list.json"
+        plan: list[dict[str, Any]] = []
+        if edl_path.is_file():
+            try:
+                saved_edl = json.loads(edl_path.read_text(encoding="utf-8"))
+                raw_edl = saved_edl.get("edl") if isinstance(saved_edl, dict) else saved_edl
+                if isinstance(raw_edl, list) and raw_edl:
+                    plan = [dict(item) for item in raw_edl if isinstance(item, dict)]
+            except (OSError, ValueError):
+                plan = []
+
+        if not plan:
+            for scene in scenes:
+                num = int(scene["number"])
+                if num not in clip_paths:
+                    continue
+                src_dur = clip_duration_seconds(Path(clip_paths[num]))
+                tgt_dur = float(scene.get("audio_duration_seconds") or scene.get("target_duration_seconds") or src_dur)
+                plan.append(
+                    {
+                        "scene_number": num,
+                        "start_seconds": 0.0,
+                        "end_seconds": round(min(src_dur, max(0.5, tgt_dur)), 3),
+                        "playback_rate": 1.0,
+                        "transition": "cut",
+                    }
+                )
+            edl_path.write_text(json.dumps({"edl": plan}, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        final_video = pipeline.assemble_final(plan=plan, clips=clip_paths, output_dir=output_dir)
+
+        story_audio = output_dir / "full_voiceover_story.mp3"
+        story_align = output_dir / "story_alignment.json"
+        if story_audio.is_file() and story_align.is_file():
+            repo_root = Path(__file__).resolve().parents[1]
+            sync_script = repo_root / "scripts" / "build-master-voiceover-sync.py"
+            if sync_script.is_file():
+                proc = subprocess.run(
+                    [sys.executable, str(sync_script), "--episode-id", episode_id, "--story-mode"],
+                    cwd=str(repo_root),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                story_master = output_dir / "final_master_with_voiceover_story.mp4"
+                if proc.returncode == 0 and story_master.is_file() and story_master.stat().st_size > 0:
+                    final_video = story_master
+
+        self.repository.update_episode(episode_id, output_path=str(final_video), blocked_reason="")
+        if episode.get("status") != EpisodeStatus.AWAITING_FINAL_REVIEW.value:
+            self.repository.transition_episode(
+                episode_id,
+                EpisodeStatus.AWAITING_FINAL_REVIEW,
+                note="Mode B (Agent Runtime) master assembled and ready for final review",
+            )
+        return {
+            "final_video": str(final_video),
+            "edit_script": str(edl_path),
+            "clip_count": len(plan),
+            "production_mode": "code",
         }
 
     # ── Mode C — code + LLM gọi Gemini API trực tiếp (D-129…D-142) ──────────

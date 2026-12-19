@@ -17,6 +17,8 @@
 | 4 | [`DOMAIN_MODEL.md`](DOMAIN_MODEL.md) | Dev | Entity, field, quan hệ, state machine, ràng buộc toàn vẹn, migration plan |
 | 5 | [`PRODUCTION_WORKFLOW.md`](PRODUCTION_WORKFLOW.md) | Dev | 13 bước pipeline, xử lý lỗi, chốt chặn vận hành |
 | 6 | [`TWO_MODE_ARCHITECTURE.md`](TWO_MODE_ARCHITECTURE.md) | Dev | Mode A vs Mode B, interface chung, template Mode B, nguồn ảnh Mode B |
+| 6-B | [`MODE_B_ACP_ARCHITECTURE.md`](MODE_B_ACP_ARCHITECTURE.md) | PO + dev | **MỚI (2026-12-19) — Mode B v2 + ACP Workspace:** **1 Orchestrator duy nhất** tự gọi 7 subagent trong `agy` (`.agents/agents/*.md` + `invoke_subagent`), cấu hình quyền 1 lần (`Allow: mcp(nightmare-studio/*)`), ACP Host (`app/acp/`), MCP `:8200` Streamable HTTP, Split-View `/studio` tối giản, **chuẩn hoá workflow Mode C vào Mode B (12 bước + 7 MCP tool mới)** |
+| 6-C | [`MODE_C_ARCHITECTURE.md`](MODE_C_ARCHITECTURE.md) | PO + dev | **ĐÃ HIỆN THỰC:** Mode C tự trị — code + LLM gọi Gemini API / 9Router trực tiếp, 8 bước + `llm_call_traces` |
 | 6a | [`PLATFORM_ARCHITECTURE.md`](PLATFORM_ARCHITECTURE.md) | PO + dev | **ĐÃ CHỐT — D-96…D-107:** bỏ gate từ khoá trong code (rules-as-data) · provider registry cắm được · song song theo tài nguyên (nhiều tập cùng lúc) · stack Python (Rust = cột mốc) · **UI đủ 8 route** + SSE |
 | 6b | [`TTS_PROVIDER_SPEC.md`](TTS_PROVIDER_SPEC.md) | Dev | **ĐÃ CHỐT — D-103, D-104:** TTS cắm **bất kỳ endpoint** qua `config/tts.yaml` · 3 adapter kind · DSP tách rời provider · **không bao giờ** fallback pink noise/silence |
 | 7 | [`ANALYTICS_LEARNING_LOOP.md`](ANALYTICS_LEARNING_LOOP.md) | PO + dev | Metrics, đối thủ, ngưỡng bằng chứng, điều Agent được/không được đổi |

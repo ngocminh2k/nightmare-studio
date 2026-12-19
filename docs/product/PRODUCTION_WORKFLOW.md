@@ -1,7 +1,7 @@
 # Nightmare Studio — Production Workflow Specification
 
-**Status:** Draft for Product Owner review · 2026-12-13
-**Traceability:** `PRODUCT_REQUIREMENTS.md` (R-xx), `PRODUCT_DECISIONS.md` (D-xx)
+**Status:** Draft for Product Owner review · Updated 2026-12-19 (Mode B v2 chuẩn hoá từ Mode C + 8 vai trò + ACP Workspace)
+**Traceability:** `PRODUCT_REQUIREMENTS.md` (R-xx), `PRODUCT_DECISIONS.md` (D-xx), [`MODE_B_ACP_ARCHITECTURE.md`](MODE_B_ACP_ARCHITECTURE.md), [`MODE_C_ARCHITECTURE.md`](MODE_C_ARCHITECTURE.md)
 
 ---
 
@@ -20,45 +20,52 @@
                     ┌──────────────────────────────────────┐
    [Tạo tập mới] ──▶│  Orchestrator: chọn chủ đề           │
    (D-26)           │  · metrics kênh mình (chỉ Orchestrator)│
-                    │  · phân tích kênh đối thủ            │
+                    │  · phân tích kênh đối thủ + learnings │
                     │  → ghi agent_decisions                │
                     │  → tạo agent_tasks cho vai trò sau    │
                     └───────────────┬──────────────────────┘
                                     ▼
-    ┌───────────────────────────────────────────────────────────┐
-    │  research   : lấy/viết source (Reddit, Firecrawl, ý tưởng)│
-    │  scripted   : NARRATOR viết lời (đọc DIGEST nhân vật)    │
-    │  storyboard : DIRECTOR chia scene 3–5s theo narration TTS │
-    │  frames     : ARTIST sinh + nộp starting frame (MCP)      │
-    │  video      : render clip cho từng scene (2 modes)         │
-    │  audio      : TTS narration + chọn voice theo character    │
-    │  mix        : music + SFX + ducking → master               │
-    │  assemble   : HyperFrames/FFmpeg → master + format bắt buộc│
-    │  quality    : QC chấm sáng tạo (rubric) + studio chấm cơ học│
-    │  package    : PUBLISHER thumbnail + title + desc + subtitle │
-    │  schedule   : PUBLISHER xếp lịch publish                  │
-    │  publish    : upload YouTube                                │
-    │  canon      : NARRATOR ghi canon + DIGEST nhân vật          │
-    │  metrics    : thu thập metrics (sau N ngày)                │
-    │  learn      : ORCHESTRATOR điều chỉnh chiến lược (chu kỳ riêng)│
-    └───────────────────────────────────────────────────────────┘
+    ┌──────────────────────────────────────────────────────────────────┐
+    │  ① research     : lấy/viết source (Reddit, Firecrawl, ý tưởng)   │
+    │  ② beats        : NARRATOR nén nguồn → beats + tension curve     │
+    │  ③ scripted     : NARRATOR viết lời (đọc DIGEST nhân vật)        │
+    │  ④ storyboard   : DIRECTOR chia scene 3–5s (+ subject & env)     │
+    │  ⑤ episode_cast : DIRECTOR trích cast cố định/khách/entity+alias │
+    │  ⑥ acting       : ACTING DIRECTOR gắn rig_mode + action assets   │
+    │  ⑦ art_set      : Code plan (cụm nền + variants + library reuse) │
+    │                   → ARTIST sinh PNG RGBA (Nano Banana 3) & nộp   │
+    │  ⑧ templates    : ARTIST tự code action_*.html mới (nếu thiếu)   │
+    │  ⑨ scene_specs  : Code build_scene_specs_auto (D-153, 0 khoá ma) │
+    │                   → ARTIST/ACTING override scene đặc biệt        │
+    │  ⑩ video        : Studio render clip (Mode A Flow / Mode B HF)   │
+    │  ⑪ audio+mix+   : Studio TTS mrkane + warm DSP + resegment       │
+    │     assemble      + BGM/SFX ducking + EDL → master 16:9 + 9:16   │
+    │  ⑫ quality      : Studio blind gate + QC chấm vision (rubric)    │
+    │  ⑬ packaging    : CHANNEL MANAGER phản biện Thumb A/B + Title/SEO│
+    │  ⑭ schedule+pub : PUBLISHER .srt + đóng gói + lên lịch + upload  │
+    │  ⑮ canon+digest : NARRATOR ghi canon + DIGEST nhân vật (4 trường)│
+    │  ⑯ watchdog     : CHANNEL MANAGER 12h/24h/48h checkpoint + swap  │
+    │  ⑰ metrics+learn: ORCHESTRATOR học chiến lược (chu kỳ riêng)     │
+    └──────────────────────────────────────────────────────────────────┘
 ```
 
-Mỗi bước trên là một **Job** với checkpoint. Job lưu `status`, `progress`, `error`, `attempt`.
+Mỗi bước trên là một **Job** hoặc **Agent Task** có checkpoint. Job lưu `status`, `progress`, `error`, `attempt`.
 
-**Vòng 7 (D-87…D-92) — ai làm bước nào:**
+**Vòng 8+ (D-87…D-92, D-124, D-125, Mode B v2 chuẩn hoá từ Mode C) — ai làm bước nào:**
 
 | Bước | Vai trò | Ghi chú |
 |---|---|---|
-| research · scripted · canon | **Narrator** | Đọc **digest** (không đọc toàn bộ canon) |
-| storyboard | **Director** | |
-| frames | **Artist** | Mode B; Mode A do studio tự gọi Flow |
-| video · audio · mix · assemble | **studio** (cơ học) | Không cần agent online |
-| quality | **QC** (sáng tạo) + studio (cơ học) | QC là người quyết cuối |
-| package · schedule | **Publisher** | |
 | research (chọn chủ đề) · learn | **Orchestrator** | Chỉ vai trò này đọc metrics / đổi chiến lược |
+| research (nguồn) · beats · scripted · canon+digest | **Narrator** | Đọc **digest** (`current`), nộp beats → `script_draft` rồi lời → `script_final` |
+| storyboard · episode_cast | **Director** | Bắt buộc `subject` + `environment` (D-152); trích dàn cast + `role="entity"` + `aliases` |
+| acting (`acting_directions`) | **Acting Director** | Đọc `list_mode_b_templates`, chốt `rig_mode`, `camera_motion`, `tension_level`, `required_action_asset`, `novel_action_template` (D-124, D-128) |
+| art_set · novel action templates · spec overrides | **Artist** (+ Code deterministic) | Mode B: Code chạy `get_art_set_plan` + `build_scene_specs_auto` (D-153); Artist sinh PNG RGBA (Nano Banana 3), nộp `assets`, code `action_*.html` · Mode A: Studio tự gọi Flow |
+| video · audio · mix · assemble | **Studio** (cơ học) | HyperFrames / Flow + VoiceStudio `mrkane` warm DSP + EDL + master 16:9 & 9:16 |
+| quality | **QC** (vision sáng tạo) + Studio (cơ học) | QC là người quyết cuối; trượt → định tuyến đúng vai trò có lỗi |
+| packaging review · watchdog 12h/24h/48h | **Channel Manager** | Phản biện Thumb A/B (`Left-Text -> Right-Subject`), Title/SEO (D-125); theo dõi CTR/retention sau đăng |
+| package metadata · schedule · publish | **Publisher** | Sinh `.srt`, đóng gói, lên lịch (chỉ sau khi QC & Channel Manager pass) |
 
-**QC trượt → về lại vai trò có lỗi** (Narrator / Director / Artist), **không** về Orchestrator (D-90).
+**QC trượt → `Orchestrator` tự gọi lại đúng subagent có lỗi** (`narrator` / `director` / `acting-director` / `artist`) rồi cho `qc` chấm lại — PO không phải nhắn tay từng vai trò (D-90, D-124, cập nhật 2026-12-19). Chi tiết kiến trúc 1-Orchestrator + native `agy` subagents + ACP Workspace: [`MODE_B_ACP_ARCHITECTURE.md`](MODE_B_ACP_ARCHITECTURE.md).
 
 ## 3. Chi tiết từng bước
 
@@ -90,41 +97,38 @@ Quy tắc bắt buộc (D-09, D-11):
 
 **Không có bước review.** Narrator tự đánh giá chất lượng lời (hook, ending, pacing) qua quality gate logic và **tự viết lại** nếu dưới ngưỡng, tối đa N lần → ghi log mỗi lần.
 
-### 3.3 `storyboard` — chia scene (vai trò **DIRECTOR**)
+### 3.3 `storyboard` & `episode_cast` — chia scene & trích dàn nhân vật (vai trò **DIRECTOR**)
 
-**Đầu ra:** N scene. Số lượng **không fixed** (D-12), quyết định bởi độ dài narration.
+**Đầu ra:** N scene (`episodes.storyboard_json`) + danh sách cast thật sự lên hình (`characters` / episode cast). Số lượng scene **không fixed** (D-12), quyết định bởi độ dài narration.
 
-Quy tắc chia (hiện có ở `app/jobs.py` + `scripts/resegment-narration.py`):
-- Cắt tại ranh giới câu/mệnh đề.
-- Target duration 3–5s.
-- Duration thực = `len(narration_words) / words_per_second(TTS thực tế)`.
-- Nếu đoạn dài hơn 5s → tách tiếp. Nếu quá ngắn → gộp.
-- Gán `shot_type` (hybrid POV theo D-10), `transition`, `beat`, `mood`.
+Quy tắc chia (chuẩn hoá chung Mode B v2 & Mode C — D-152, D-154):
+- Cắt tại ranh giới câu/mệnh đề; nếu tập dài, chia theo lô ~20 scene để tránh hụt mô tả hình.
+- Target duration 3–5s; duration thực đo theo TTS sau bước audio.
+- Gán `shot_type` (hybrid POV theo D-10), `transition`, `story_beat`, `mood`, `visual_description`.
+- **Bắt buộc gán `subject` và `environment` cho từng scene (D-152)** để bước gom cụm nền và ánh xạ nhân vật không bị trống nhân vật.
+- **Trích `episode_cast` (`save_episode_cast`)**: tái dùng đúng tên & `profile` nhân vật cố định từ Project roster (vd Victor Kane), tạo hồ sơ ngoại hình tiếng Anh cho nhân vật khách và **thực thể kinh dị (`role="entity"`)**, kèm đầy đủ **`aliases`** (Anh/Việt) khớp các nhãn `subject` trong storyboard.
 
-**Ước lượng trước:** Director tính sẵn số scene + tổng thời lượng → ghi vào `agent_decisions` để user thấy được "tập này dự kiến ~225 scene, 15 phút". Số scene **không fixed** (D-12) — ước lượng này là con số cụ thể của tập đó, không phải hằng số của hệ thống.
+**Ước lượng trước:** Director tính sẵn số scene + tổng thời lượng → ghi vào `agent_decisions`.
 
-### 3.4 `frames` — starting frame do **AGENT** sinh và nộp (R-SF-02, D-57)
+### 3.3b `acting` — chỉ đạo diễn xuất & gắn rig (vai trò **ACTING DIRECTOR**, D-124/D-128)
 
-Đây là bước **mới, thay thế** cách upload ảnh thủ công. Sau D-57, bước này **giống nhau ở cả hai mode**:
-studio **không** sinh ảnh, chỉ nhận & lưu.
+**Đầu vào:** storyboard + episode cast + `list_mode_b_templates`. **Đầu ra:** `acting_directions` (qua `save_acting_direction`).
+- Gán 1 trong 4 `rig_mode` (`none`, `subtle_human`, `purposeful_prop_action`, `uncanny_horror_rig`) theo đúng policy ở `config/prompt/acting_direction.yaml`.
+- Gán `camera_motion`, `tension_level`, `active_joints`, `motions`, `motivation`, `required_action_asset` (khi nhân vật cầm/tác động đạo cụ) và `novel_action_template` (`action_<slug>.html` nếu thư viện chưa có).
 
-Mỗi scene:
-1. **Agent** dựng image prompt từ `build_nanobanana_image_prompt(scene)` + character spec + environment/prop spec + art direction tokens (D-11).
-2. **Agent** tự sinh ảnh bằng Nano Banana 3 trong Antigravity (D-51, D-39).
-3. **Agent** nộp qua MCP `upsert_starting_frame(scene_number, bytes, prompt, model)` (D-56).
-4. Studio kiểm tra (kích thước, khớp scene, trùng hash) rồi ghi `starting_frames`
-   (`path`, `prompt`, `provider='antigravity'`, `model='nano-banana-3'`, `submitted_by='agent'`, `submitted_at`).
-5. **Không chờ approve.** Status = `generated`.
+### 3.4 `art_set` / `frames` — nguyên liệu Mode B & starting frame (R-SF-02, D-57, D-62, D-79)
 
-> **Cấm (D-53):** studio không bao giờ gọi `agy -p` / Antigravity CLI. **Cấm (D-52):** studio không có provider ảnh nào.
+Sau D-62 và chuẩn hoá Mode C → Mode B v2, bước sinh ảnh tách rõ theo mode:
+- **Mode A (`flow`):** Studio tự gọi Google Flow (`POST /api/flow/generate-image`, model `BELUGA`) kèm character reference.
+- **Mode B (`code` — chuẩn hoá Art Set nguyên liệu):**
+  1. **Studio chạy `get_art_set_plan`** (tái dùng `cluster_backgrounds` + `character_states_from_acting` + kiểm tra `asset_library`): gom bối cảnh thành N cụm nền, gom biến thể hành động của từng nhân vật theo `required_action_asset`, đánh dấu ảnh **đã có sẵn để tái dùng** (0 tốn quota).
+  2. **Artist** rà soát kế hoạch, tinh chỉnh prompt theo art direction, **tự sinh ảnh mới bằng Nano Banana 3 trong Antigravity** (nhân vật/biến thể/thực thể = **PNG RGBA nền trong suốt thật**; nền = 16:9 kín 4 cạnh).
+  3. **Artist** nộp ảnh bằng bytes (base64) qua **`upsert_project_asset`** (ghi bảng `assets` + `characters.image_asset_id` + cập nhật thư viện Project; giữ `upsert_starting_frame` cho scene đặc thù cần khung hình riêng).
+  4. **Novel Action Templates (D-128):** nếu `acting_directions` đặt hàng `action_<slug>.html` mới → Artist viết template HyperFrames đủ 4 điều kiện D-95, nộp qua `register_action_template`, render 1 clip smoke test và **soi bằng vision** trước khi render toàn tập.
 
-**Character consistency:** nếu scene có protagonist trong khung → agent truyền character reference (`_character_media_id` — đã có: `app/media.py:_character_media_id`). Nếu có character khác → reference image tương ứng.
+> **Cấm (D-53):** Studio Core không bao giờ shell out `agy -p`. Khi dùng ACP UI (`/studio`), Antigravity Agent là chủ thể tương tác với người dùng và giao tiếp vào Studio qua MCP `:8200`. **Cấm (D-52):** Mode B không có provider ảnh tự động riêng ngoài Agent.
 
-**Tái tạo (R-SF-04):** Agent có thể regenerate 1 frame khi quality gate chỉ ra scene kém → `regeneration_count++`, giữ file cũ trong `metadata_json` để rollback.
-
-**Contact sheet (R-SF-05):** sau khi nộp hết → xuất contact sheet HTML để user hậu kiểm.
-
-### 3.5 `video` — render clip
+### 3.5 `scene_specs` & `video` — dựng spec & render clip
 
 **Mode A (`flow`):**
 - `GoogleFlowKitMediaProvider.generate_video(starting_frame_path, motion_prompt, out)`.
@@ -133,13 +137,11 @@ Mỗi scene:
 - Concurrency = 1 (R-OPS-02). Account rotation khi bị traffic block (R-MODA-02).
 - Lỗi quota/hết credit → **dừng tập** (D-32), không retry vô hạn.
 
-**Mode B (`code`):**
-- Starting frame đến từ **cùng nguồn ảnh như Mode A** — agent sinh & nộp qua MCP (D-57). Không dùng Flow credit.
-- Agent sinh `spec.json` cho scene: panel layout, chuyển động theo lớp, camera move, timing, hiệu ứng (haze, grain, cel-shading params).
-- Fill `template.html` → render bằng HyperFrames CLI → mp4.
-- Chuyển động: camera (pan/zoom/dolly) + lớp parallax/element riêng (R-MODB-06).
-- Style tokens đọc từ cùng nguồn với Mode A (R-MODB-04).
-- **Không** dùng cách làm ảnh procedural của claude-animation-skills (R-MODB-09, D-40) — chỉ mượn pipeline.
+**Mode B (`code` — Hybrid Deterministic + Agent Override):**
+- **Bước `scene_specs`:** Studio chạy **`build_scene_specs_auto`** (tái dùng `build_scene_assets` + `build_scene_spec_direct`, D-153): ánh xạ 100% khoá asset có thật (0 khoá ma), ưu tiên biến thể hành động, dịch đầy đủ `acting_directions` sang biến CSS/data cho `comic_scene_v2.html` (chống giật nền liên tiếp). Sau đó **Artist / Acting Director** chỉ dùng `upsert_spec` để **override các scene đặc biệt** (`action_*.html`, cú hù climax).
+- **Bước `render_clips`:** Fill template đã qua `assert_valid_template` (4 điều kiện D-95) → render bằng HyperFrames CLI → `clips/scene-NNN.mp4` (cap ≤10s, `ffprobe` verified).
+- **Bắt buộc nối tiếp sang `audio` → `mix` → `assemble`** (khắc phục lỗ hổng Mode B cũ nhảy tắt sang `awaiting_final_review`).
+- **Không** dùng cách làm ảnh procedural của claude-animation-skills (R-MODB-09, D-40).
 
 **Đầu ra mỗi scene:** `video_clips` row + file `clips/scene-NNN.mp4`.
 

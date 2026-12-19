@@ -1,49 +1,33 @@
 # Nightmare Studio — Agent ↔ Studio Contract
 
-**Status:** Draft for Product Owner review · 2026-12-14
-**Traceability:** D-51…D-58, D-80…D-95, I-13…I-18 · R-AGT-xx, R-SF-xx, R-MODB-xx, R-DOM-xx
+**Status:** Updated 2026-12-19 — 8 vai trò + Mode B v2 chuẩn hoá từ Mode C + ACP Workspace ([`MODE_B_ACP_ARCHITECTURE.md`](MODE_B_ACP_ARCHITECTURE.md))
+**Traceability:** D-51…D-58, D-80…D-95, D-124…D-128, D-152…D-155, I-13…I-18 · R-AGT-xx, R-SF-xx, R-MODB-xx, R-DOM-xx
 
 > Đây là tài liệu **quan trọng nhất** của đặc tả sau vòng 3. Trước đó, studio là chủ thể và agent là người gọi tool. Sau vòng 3, **agent là chủ thể** và studio là cơ chế thực thi.
 
 ---
 
-## 0. Vòng 7 — 6 vai trò (D-87…D-92)
+## 0. Chuỗi 8 vai trò — 1 Orchestrator Tự Điều Phối Subagent Trong `agy` (D-87…D-92, D-124, D-125, cập nhật PO 2026-12-19)
 
-Trước vòng 7, "agent" là **một** thực thể làm hết. Nay tách thành **6 vai trò**, mỗi vai trò **một phiên agent riêng** với context riêng (D-89). Giao tiếp **chỉ** qua MCP — **không** agent gọi agent (D-91).
+Mỗi vai trò vẫn chạy trong **1 context window sạch và độc lập** (giữ nguyên mục tiêu D-87/D-89), nhưng **PO chỉ tương tác với DUY NHẤT `Orchestrator`**. **`Orchestrator` tự gọi 7 vai trò chuyên môn bằng native subagent của `agy`** (`.agents/agents/*.md` + `invoke_subagent`) — không bắt người dùng mở 8 phiên hay duyệt lặp lại nhiều lần (cập nhật D-91 cho Mode B v2). Mọi vai trò đều nộp sản phẩm vào Studio qua **MCP `:8200`** (có `require_role()` kiểm soát cứng) và ghi vết vào `agent_tasks` để Dashboard theo dõi & resume khi cần.
 
-```
-                        ┌──────────────────┐
-                        │   Orchestrator   │  ← chủ đề, điều phối, metrics, chiến lược
-                        └────────┬─────────┘
-                    agent_tasks  │  agent_tasks
-        ┌────────────────┬───────┴────────┬────────────────┐
-        ▼                ▼                ▼                ▼
-  ┌──────────┐   ┌────────────┐   ┌──────────┐    ┌──────────┐
-  │ Narrator │   │  Director  │   │  Artist  │    │   QC     │
-  │ viết lời│   │ storyboard │   │ sinh ảnh │    │ chấm     │
-  └────┬─────┘   └─────┬──────┘   └────┬─────┘    └────┬─────┘
-       │                │               │               │
-       └────────────────┴───────┬───────┘               │
-                                ▼                       │
-                        ┌──────────────┐                │
-                        │   (render)   │  studio thực thi
-                        └──────┬───────┘                │
-                               ▼                        │
-                        ┌──────────────┐                │
-                        │  Publisher   │ ← thumbnail/title/desc/lịch
-                        └──────────────┘                │
-                                                        │
-                       QC trượt ──► về vai trò có lỗi ───┘
+```text
+Orchestrator → Narrator → Director → Acting Director → Artist → (Studio render/audio/assemble) → QC → Channel Manager → Publisher
+                                                                                                  │         │
+                                              QC trượt ──► về vai trò có lỗi ─────────────────────┘         │
+                                              Thumbnail trượt ──► về Artist ────────────────────────────────┘
 ```
 
 | # | Vai trò | Prompt | Làm gì | Cấm |
 |---|---|---|---|---|
-| 1 | **Orchestrator** | `AGENT_RUNBOOK.md` | Chọn chủ đề, điều phối, đọc metrics, đổi chiến lược | Không làm thay vai trò khác |
-| 2 | **Narrator** | `agents/narrator.md` | Nghiên cứu, viết lời, **ghi canon + digest** | Không chia scene, không sinh ảnh |
-| 3 | **Director** | `agents/director.md` | Chia scene, `shot_type`/`beat`/`mood`, dựng prompt | Không viết lời, không sinh ảnh |
-| 4 | **Artist** | `agents/artist.md` | Sinh ảnh (Mode B), template Mode B | Không viết lời, không quyết QC |
-| 5 | **QC** | `agents/qc.md` | Chấm sáng tạo theo rubric, đánh dấu scene trượt | Không tự sửa, không đổi chiến lược |
-| 6 | **Publisher** | `agents/publisher.md` | Thumbnail/title/desc/tags, đóng gói, lên lịch | Không quyết pass/fail |
+| 1 | **Orchestrator** | `AGENT_RUNBOOK.md` | Chọn chủ đề, điều phối, đọc metrics & `channel_learnings`, đổi chiến lược | Không làm thay vai trò khác |
+| 2 | **Narrator** | `agents/narrator.md` | Nghiên cứu, nén **beats**, viết lời (đọc digest), **ghi canon + digest** | Không chia scene, không sinh ảnh |
+| 3 | **Director** | `agents/director.md` | Chia scene 3–5s (bắt buộc `subject` + `environment`, D-152), trích **episode cast** (`role="entity"` + `aliases`), gán `shot_type`/`beat`/`mood` | Không viết lời, không gắn rig, không sinh ảnh |
+| 4 | **Acting Director** | `agents/acting_director.md` | Đọc `list_mode_b_templates`, gán `rig_mode`, `camera_motion`, `tension_level`, `active_joints`, đặt hàng `required_action_asset` & `novel_action_template` (D-124, D-128) | Không viết lời, không vẽ ảnh, không quyết QC |
+| 5 | **Artist** | `agents/artist.md` | Đọc `get_art_set_plan` (tận dụng ảnh tái dùng), sinh ảnh RGBA Nano Banana 3 (nhân vật, biến thể hành động, thực thể, cụm nền), code `action_*.html`, override `scene_specs` đặc biệt | Không viết lời, không chia scene, không quyết QC |
+| 6 | **QC** | `agents/qc.md` | Chấm sáng tạo bằng vision theo rubric 5 trục + Evidence Rule, định tuyến scene trượt | Không tự sửa, không đổi chiến lược |
+| 7 | **Channel Manager** | `agents/channel_manager.md` | Phản biện Thumbnail A/B (`Left-Text -> Right-Subject`), Title/SEO đối chiếu đối thủ (D-125); theo dõi checkpoint 12h/24h/48h & ghi `channel_learnings` | Không viết lời, không tự quyết QC nội dung |
+| 8 | **Publisher** | `agents/publisher.md` | Sinh `.srt`, đóng gói metadata, lên lịch & xuất bản (sau khi QC + Channel Manager pass) | Không quyết pass/fail |
 
 **Ba ranh giới bất di bất dịch (D-88):**
 1. Chỉ **Orchestrator** đọc metrics và đổi chiến lược.
@@ -86,7 +70,7 @@ Trước vòng 7, "agent" là **một** thực thể làm hết. Nay tách thàn
 ```
 
 **Studio không bao giờ gọi agent.** Agent không bao giờ đọc DB trực tiếp, không đọc log rác.
-**Agent không bao giờ gọi agent** (D-91) — vai trò này giao việc cho vai trò kia qua `agent_tasks`.
+**Chỉ `Orchestrator` điều phối 7 subagent chuyên môn qua `invoke_subagent` trong `agy`** (cập nhật D-91, 2026-12-19) — các vai trò chuyên môn (Narrator, Director, Acting Director, Artist, QC, Channel Manager, Publisher) **không** gọi ngang nhau mà luôn báo cáo lại `Orchestrator` và ghi vết qua `agent_tasks`.
 
 ## 2. Chia đôi trách nhiệm (D-54, cột vai trò bổ sung D-88)
 
@@ -113,11 +97,11 @@ Trước vòng 7, "agent" là **một** thực thể làm hết. Nay tách thàn
 
 | # | Cấm | Nguồn |
 |---|---|---|
-| 1 | Studio gọi `agy -p` / Antigravity CLI | D-53 |
-| 2 | Studio có provider LLM viết lời (9Router trong `rewrite`/`storyboard`) | D-52, I-15 |
-| 3 | Studio có provider sinh ảnh sinh ảnh chính | D-52, D-58 |
+| 1 | **Studio Execution Engine** (`jobs.py`, `mode_b.py`, `mode_c_pipeline.py`) gọi `agy -p` / `agy acp` để thay LLM backend | D-53 & Google ToS §6 |
+| 2 | Mode B có provider LLM viết lời (9Router trong `rewrite`/`storyboard`) *(Mode C là nhánh riêng dùng `GEMINI_API_KEY` / `router_text`)* | D-52, I-15 |
+| 3 | Mode B có provider sinh ảnh tự động thay Artist | D-52, D-58, D-62 |
 | 4 | Agent đụng DB trực tiếp hoặc đọc log rác | D-55 |
-| 5 | Studio gọi agent | D-55 |
+| 5 | Studio Core tự gọi agent (tầng **ACP UI Host** ở `/studio` chỉ là giao diện để *người dùng* tương tác trực tiếp với `agy acp` giống T3 Code, cách ly hoàn toàn với Studio Core — xem [`MODE_B_ACP_ARCHITECTURE.md`](MODE_B_ACP_ARCHITECTURE.md) §1.2) | D-55 |
 
 ## 4. MCP tool surface — studio → agent
 
