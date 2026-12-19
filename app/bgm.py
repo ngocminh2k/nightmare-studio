@@ -43,6 +43,8 @@ def build_bgm_ducking_filtergraph(
     release_ms: float = 350.0,
     fade_out_start: float | None = None,
     fade_out_duration: float = 4.0,
+    lowpass_hz: int = 3600,
+    normalize_bgm: bool = False,
 ) -> str:
     """Build an FFmpeg filtergraph that loops BGM and ducks it smoothly under voiceover.
 
@@ -57,10 +59,11 @@ def build_bgm_ducking_filtergraph(
         if fade_out_start is not None and fade_out_start > 0
         else ""
     )
+    norm_clause = "loudnorm=I=-18:TP=-1.5:LRA=11," if normalize_bgm else ""
     return (
         "[0:a]aformat=sample_rates=48000:channel_layouts=stereo,asplit=2[vo_main][vo_sc];"
         f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,"
-        f"highpass=f=45,lowpass=f=3600,volume={bgm_volume:.3f}{fade_clause}[bgm_shaped];"
+        f"{norm_clause}highpass=f=45,lowpass=f={int(lowpass_hz)},volume={bgm_volume:.3f}{fade_clause}[bgm_shaped];"
         f"[bgm_shaped][vo_sc]sidechaincompress=threshold={duck_threshold}:ratio={duck_ratio}"
         f":attack={attack_ms}:release={release_ms}:makeup=1[bgm_ducked];"
         "[vo_main][bgm_ducked]amix=inputs=2:duration=first:normalize=0,"

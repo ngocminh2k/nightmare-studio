@@ -273,3 +273,52 @@ def test_generate_and_materialize_voicestudio_sfx_caches_on_disk(
     assert len(calls) == 1
     assert resolved_again[0]["sfx_id"] == resolved_cues[0]["sfx_id"]
 
+
+def test_mix_normalizes_quiet_sfx_and_bgm_to_audible_levels(tmp_path: Path) -> None:
+    """Quiet -34 dB BGM and -36 dB SFX must be loudnorm-boosted into clear audible range (> -30 dB)."""
+    vo = tmp_path / "vo_silent.wav"
+    sfx_dir = tmp_path / "sfx"
+    sfx_dir.mkdir()
+    sfx_file = sfx_dir / "QuietClick.wav"
+    bgm_file = tmp_path / "quiet_bgm.wav"
+
+    # Silent VO bed so we measure pure mixed BGM + SFX loudness directly
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=4.0", str(vo)],
+        capture_output=True,
+        check=True,
+    )
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=220:duration=1.5,volume=0.015", "-ar", "48000", "-ac", "2", str(sfx_file)],
+        capture_output=True,
+        check=True,
+    )
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=110:duration=4.0,volume=0.02", "-ar", "48000", "-ac", "2", str(bgm_file)],
+        capture_output=True,
+        check=True,
+    )
+
+    catalog = discover_sfx_catalog(sfx_dir)
+    out_wav = tmp_path / "audible_mix.wav"
+    mix_sfx_and_bgm_onto_track(
+        vo,
+        timeline=[{"scene_number": 1, "start_time": 0.0, "rendered_duration": 4.0}],
+        sfx_cues=[{"scene_number": 1, "sfx_id": catalog[0]["id"], "offset_s": 0.5, "volume": 0.25, "max_duration_s": 1.2}],
+        catalog=catalog,
+        output_wav=out_wav,
+        bgm_track=bgm_file,
+        bgm_volume=0.36,
+    )
+    res = subprocess.run(
+        ["ffmpeg", "-i", str(out_wav), "-af", "volumedetect", "-f", "null", "-"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    mean_db = -99.0
+    for ln in res.stderr.splitlines():
+        if "mean_volume:" in ln:
+            mean_db = float(ln.split("mean_volume:")[1].replace("dB", "").strip())
+    assert mean_db > -30.0, f"BGM+SFX mix still too quiet: {mean_db} dB"
+

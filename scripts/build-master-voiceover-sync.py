@@ -48,7 +48,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sfx-plan", default="", help="Optional path to sfx_plan.json (auto-detected if present)")
     parser.add_argument("--bgm", default="", help="Optional horror BGM track path (auto-detected when SFX/BGM enabled)")
     parser.add_argument("--no-bgm", action="store_true", help="Disable horror BGM auto-ducking bed")
-    parser.add_argument("--bgm-volume", type=float, default=0.14, help="BGM volume before sidechain ducking")
+    parser.add_argument("--bgm-volume", type=float, default=0.36, help="BGM volume (after -18 LUFS normalization)")
+    parser.add_argument(
+        "--fast-remix",
+        action="store_true",
+        help="Reuse existing conformed final_no_voiceover_story.mp4 (-c:v copy) and skip clip re-slicing for 15s audio remix.",
+    )
     parser.add_argument(
         "--audio-driven",
         action="store_true",
@@ -252,15 +257,20 @@ def main() -> int:
         master_track_dur = get_duration(master_track)
         print(f"-> Untouched Story audio track ready: {master_track_dur:.3f}s ({master_track.stat().st_size:,} bytes)")
 
-        print("\n[Step 2/4] Conforming video clip durations to natural Story voiceover (no audio speedup)...")
-        video_source_for_mux = _fit_video_to_audio_timeline(
-            final_no_vo=final_no_vo,
-            edl=edl,
-            timeline=timeline,
-            temp_dir=temp_dir,
-            out_video=out_dir / "final_no_voiceover_story.mp4",
-        )
-        print(f"-> Conformed video ready: {get_duration(video_source_for_mux):.3f}s ({video_source_for_mux.stat().st_size:,} bytes)")
+        conformed_vid = out_dir / "final_no_voiceover_story.mp4"
+        if args.fast_remix and conformed_vid.is_file() and conformed_vid.stat().st_size > 1_000_000:
+            print(f"\n[Step 2/4] Fast-remix: reusing existing conformed video {conformed_vid.name} (-c:v copy)...")
+            video_source_for_mux = conformed_vid
+        else:
+            print("\n[Step 2/4] Conforming video clip durations to natural Story voiceover (no audio speedup)...")
+            video_source_for_mux = _fit_video_to_audio_timeline(
+                final_no_vo=final_no_vo,
+                edl=edl,
+                timeline=timeline,
+                temp_dir=temp_dir,
+                out_video=conformed_vid,
+            )
+            print(f"-> Conformed video ready: {get_duration(video_source_for_mux):.3f}s ({video_source_for_mux.stat().st_size:,} bytes)")
     else:
         # Legacy video-driven mode (fits audio into fixed EDL video durations)
         curr_time = 0.0
@@ -345,7 +355,7 @@ def main() -> int:
     if not args.no_bgm:
         if args.bgm:
             bgm_track = Path(args.bgm)
-        elif sfx_cues:
+        else:
             bgm_track = resolve_default_bgm()
 
     if sfx_cues or bgm_track is not None:
@@ -398,46 +408,45 @@ def main() -> int:
     print(f"-> Master video with VoiceStudio Voiceover written: {master_vo}")
     print(f"   Size: {master_vo.stat().st_size:,} bytes | Duration: {master_vo_dur:.2f}s")
 
-    # Step 4: Restore all individual scene clips in clips/
-    print("\n[Step 4/4] Restoring all 155 individual scene clips with synchronized voiceover...")
-    for idx, item in enumerate(timeline, start=1):
-        num = item["scene_number"]
-        dest_clip = clips_dir / f"scene-{num:03d}.mp4"
-        start_t = item["start_time"]
-        dur = item["rendered_duration"]
-        seg_audio = temp_dir / f"seg-{num:03d}.wav"
+    # Step 4: Restore all individual scene clips in clips/ (skip when --fast-remix)
+    if not args.fast_remix:
+        print("\n[Step 4/4] Restoring all individual scene clips with synchronized voiceover...")
+        for idx, item in enumerate(timeline, start=1):
+            num = item["scene_number"]
+            dest_clip = clips_dir / f"scene-{num:03d}.mp4"
+            start_t = item["start_time"]
+            dur = item["rendered_duration"]
 
-        # Slice video + synchronized audio directly from master_track so clips carry SFX + BGM too
-        slice_cmd = [
-            FFMPEG, "-y",
-            "-ss", f"{start_t:.4f}",
-            "-t", f"{dur:.4f}",
-            "-i", str(video_source_for_mux),
-            "-ss", f"{start_t:.4f}",
-            "-t", f"{dur:.4f}",
-            "-i", str(master_track),
-            "-map", "0:v:0",
-            "-map", "1:a:0",
-            "-c:v", "copy",
-            "-c:a", "aac",
-            "-b:a", "192k",
-            "-ar", "48000",
-            "-shortest",
-            "-movflags", "+faststart",
-            str(dest_clip)
-        ]
-        res = subprocess.run(slice_cmd, capture_output=True, text=True)
-        if res.returncode != 0:
-            raise RuntimeError(f"Failed to slice scene clip {num}: {res.stderr[-500:]}")
+            # Slice video + synchronized audio directly from master_track so clips carry SFX + BGM too
+            slice_cmd = [
+                FFMPEG, "-y",
+                "-ss", f"{start_t:.4f}",
+                "-t", f"{dur:.4f}",
+                "-i", str(video_source_for_mux),
+                "-ss", f"{start_t:.4f}",
+                "-t", f"{dur:.4f}",
+                "-i", str(master_track),
+                "-map", "0:v:0",
+                "-map", "1:a:0",
+                "-c:v", "copy",
+                "-c:a", "aac",
+                "-b:a", "192k",
+                "-ar", "48000",
+                "-shortest",
+                "-movflags", "+faststart",
+                str(dest_clip)
+            ]
+            res = subprocess.run(slice_cmd, capture_output=True, text=True)
+            if res.returncode != 0:
+                raise RuntimeError(f"Failed to slice scene clip {num}: {res.stderr[-500:]}")
 
-        # Update storyboard in memory
-        scene = scene_by_num.get(num)
-        if scene:
-            scene["video_path"] = str(dest_clip)
-            scene["audio_duration_seconds"] = round(item["audio_duration"], 2)
+            scene = scene_by_num.get(num)
+            if scene:
+                scene["video_path"] = str(dest_clip)
+                scene["audio_duration_seconds"] = round(item["audio_duration"], 2)
 
-        if idx % 25 == 0 or idx == len(timeline):
-            print(f"  Restored {idx}/{len(timeline)} scene clips...")
+            if idx % 25 == 0 or idx == len(timeline):
+                print(f"  Restored {idx}/{len(timeline)} scene clips...")
 
     # Update DB storyboard
     repo.update_episode(episode_id, storyboard=scenes, output_path=str(master_vo))

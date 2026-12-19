@@ -439,10 +439,11 @@ def mix_sfx_and_bgm_onto_track(
     catalog: Sequence[Mapping[str, str]],
     output_wav: Path,
     bgm_track: Path | None = None,
-    bgm_volume: float = 0.14,
+    bgm_volume: float = 0.36,
+    sfx_boost: float = 2.2,
     ffmpeg_path: str = "ffmpeg",
 ) -> Path:
-    """Mix scene-aligned SFX cues and optional auto-ducked horror BGM onto ``voiceover_wav``."""
+    """Mix scene-aligned normalized SFX cues and audible auto-ducked horror BGM onto ``voiceover_wav``."""
     if bgm_track is not None and not (0.0 < bgm_volume <= 1.0):
         raise ValueError(f"bgm_volume must be in (0.0, 1.0], got {bgm_volume!r}.")
 
@@ -467,8 +468,9 @@ def mix_sfx_and_bgm_onto_track(
             continue
         start_s = float(slot["start_time"]) + max(0.0, float(cue.get("offset_s") or 0.0))
         slot_dur = float(slot.get("rendered_duration") or 5.0)
-        dur_s = max(0.8, min(float(cue.get("max_duration_s") or 3.5), slot_dur))
-        vol = max(0.08, min(0.60, float(cue.get("volume") or 0.30)))
+        dur_s = max(1.0, min(float(cue.get("max_duration_s") or 3.5), slot_dur))
+        raw_vol = float(cue.get("volume") or 0.30)
+        vol = max(0.42, min(0.92, raw_vol * float(sfx_boost)))
         active_cues.append((sfx_path, int(round(start_s * 1000)), dur_s, vol))
 
     with tempfile.TemporaryDirectory() as tmp_str:
@@ -476,6 +478,7 @@ def mix_sfx_and_bgm_onto_track(
         current_track = vo_path
 
         # Stage 1: Mix scheduled SFX cues in chunks of 16 (keeps Windows cmdline short & FFmpeg 5-8 compatible)
+        # Strip leading silence + loudnorm each SFX to -16 LUFS so quiet -38 dB library SFX are crisp & unmistakable!
         if active_cues:
             chunk_size = 16
             for chunk_idx in range(0, len(active_cues), chunk_size):
@@ -490,8 +493,10 @@ def mix_sfx_and_bgm_onto_track(
                     label = f"[sfx{idx}]"
                     filter_lines.append(
                         f"[{idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+                        f"silenceremove=start_periods=1:start_threshold=-45dB:start_duration=0.04,"
                         f"atrim=0:{dur_s:.3f},asetpts=PTS-STARTPTS,"
-                        f"afade=t=in:st=0:d=0.06,afade=t=out:st={fade_out_start:.3f}:d=0.25,"
+                        f"loudnorm=I=-16:TP=-1.5:LRA=11,"
+                        f"afade=t=in:st=0:d=0.05,afade=t=out:st={fade_out_start:.3f}:d=0.25,"
                         f"volume={vol:.3f},adelay={delay_ms}|{delay_ms}{label}"
                     )
                     mix_labels.append(label)
@@ -517,7 +522,7 @@ def mix_sfx_and_bgm_onto_track(
                     raise RuntimeError(f"FFmpeg SFX mix failed: {res.stderr[-800:]}")
                 current_track = sfx_mixed
 
-        # Stage 2: Mix looped dark horror ambient BGM with sidechain voiceover ducking
+        # Stage 2: Mix looped dark horror ambient BGM (loudnorm -18 LUFS + gentle sidechain ducking)
         if bgm_track is not None and Path(bgm_track).is_file():
             total_dur = max(
                 (float(item.get("start_time", 0.0)) + float(item.get("rendered_duration", 0.0)) for item in timeline),
@@ -526,7 +531,13 @@ def mix_sfx_and_bgm_onto_track(
             fade_out_start = max(0.0, total_dur - 4.0) if total_dur > 8.0 else None
             bgm_fg = build_bgm_ducking_filtergraph(
                 bgm_volume=bgm_volume,
+                duck_threshold=0.05,
+                duck_ratio=2.4,
+                attack_ms=35.0,
+                release_ms=450.0,
                 fade_out_start=fade_out_start,
+                lowpass_hz=9000,
+                normalize_bgm=True,
             )
             bgm_cmd = [
                 ffmpeg_path,
