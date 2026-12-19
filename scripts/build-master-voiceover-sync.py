@@ -48,7 +48,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sfx-plan", default="", help="Optional path to sfx_plan.json (auto-detected if present)")
     parser.add_argument("--bgm", default="", help="Optional horror BGM track path (auto-detected when SFX/BGM enabled)")
     parser.add_argument("--no-bgm", action="store_true", help="Disable horror BGM auto-ducking bed")
-    parser.add_argument("--bgm-volume", type=float, default=0.36, help="BGM volume (after -18 LUFS normalization)")
+    parser.add_argument("--bgm-volume", type=float, default=0.48, help="BGM volume (after -18 LUFS normalization)")
     parser.add_argument(
         "--fast-remix",
         action="store_true",

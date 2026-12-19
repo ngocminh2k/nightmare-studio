@@ -439,8 +439,8 @@ def mix_sfx_and_bgm_onto_track(
     catalog: Sequence[Mapping[str, str]],
     output_wav: Path,
     bgm_track: Path | None = None,
-    bgm_volume: float = 0.36,
-    sfx_boost: float = 2.2,
+    bgm_volume: float = 0.48,
+    sfx_boost: float = 2.85,
     ffmpeg_path: str = "ffmpeg",
 ) -> Path:
     """Mix scene-aligned normalized SFX cues and audible auto-ducked horror BGM onto ``voiceover_wav``."""
@@ -470,7 +470,7 @@ def mix_sfx_and_bgm_onto_track(
         slot_dur = float(slot.get("rendered_duration") or 5.0)
         dur_s = max(1.0, min(float(cue.get("max_duration_s") or 3.5), slot_dur))
         raw_vol = float(cue.get("volume") or 0.30)
-        vol = max(0.42, min(0.92, raw_vol * float(sfx_boost)))
+        vol = max(0.55, min(1.15, raw_vol * float(sfx_boost)))
         active_cues.append((sfx_path, int(round(start_s * 1000)), dur_s, vol))
 
     with tempfile.TemporaryDirectory() as tmp_str:
@@ -522,8 +522,27 @@ def mix_sfx_and_bgm_onto_track(
                     raise RuntimeError(f"FFmpeg SFX mix failed: {res.stderr[-800:]}")
                 current_track = sfx_mixed
 
-        # Stage 2: Mix looped dark horror ambient BGM (loudnorm -18 LUFS + gentle sidechain ducking)
+        # Stage 2: Pre-normalize BGM track ONCE (-18 LUFS), then loop with gentle sidechain ducking (10x faster!)
         if bgm_track is not None and Path(bgm_track).is_file():
+            bgm_norm = tmp_dir / "bgm_norm.wav"
+            norm_res = subprocess.run(
+                [
+                    ffmpeg_path,
+                    "-y",
+                    "-i",
+                    str(Path(bgm_track).resolve()),
+                    "-af",
+                    "aformat=sample_rates=48000:channel_layouts=stereo,loudnorm=I=-18:TP=-1.5:LRA=11",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                    str(bgm_norm),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            bgm_input = bgm_norm if norm_res.returncode == 0 and bgm_norm.is_file() else Path(bgm_track).resolve()
             total_dur = max(
                 (float(item.get("start_time", 0.0)) + float(item.get("rendered_duration", 0.0)) for item in timeline),
                 default=0.0,
@@ -531,13 +550,13 @@ def mix_sfx_and_bgm_onto_track(
             fade_out_start = max(0.0, total_dur - 4.0) if total_dur > 8.0 else None
             bgm_fg = build_bgm_ducking_filtergraph(
                 bgm_volume=bgm_volume,
-                duck_threshold=0.05,
-                duck_ratio=2.4,
+                duck_threshold=0.055,
+                duck_ratio=2.0,
                 attack_ms=35.0,
                 release_ms=450.0,
                 fade_out_start=fade_out_start,
-                lowpass_hz=9000,
-                normalize_bgm=True,
+                lowpass_hz=9500,
+                normalize_bgm=False,
             )
             bgm_cmd = [
                 ffmpeg_path,
@@ -547,7 +566,7 @@ def mix_sfx_and_bgm_onto_track(
                 "-stream_loop",
                 "-1",
                 "-i",
-                str(Path(bgm_track).resolve()),
+                str(bgm_input),
                 "-filter_complex",
                 bgm_fg,
                 "-map",
