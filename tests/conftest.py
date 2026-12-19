@@ -1,4 +1,12 @@
+import os
+
 import pytest
+
+# Importing app.main executes `app = create_app()` at module load before autouse
+# fixtures run; provide safe test defaults when running in CI without a `.env` file.
+os.environ.setdefault("NIGHTMARE_LLM_MODE", "mock")
+os.environ.setdefault("NIGHTMARE_AUDIO_MODE", "deterministic")
+os.environ.setdefault("NIGHTMARE_ALLOW_SYNTHETIC_MEDIA", "1")
 
 
 @pytest.fixture(autouse=True)
