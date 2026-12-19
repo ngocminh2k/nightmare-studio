@@ -30,6 +30,7 @@ import base64
 import binascii
 import io
 import json
+import time
 from typing import Any, Mapping
 
 from ..contracts import ProviderBadOutput, ProviderError
@@ -352,13 +353,30 @@ class GeminiAdapter:
                 },
             },
         }
-        raw = http_post_json(
-            url,
-            payload,
-            headers=self.build_headers(),
-            timeout_s=self.timeout_s,
-            provider_id=self.provider_id,
-        )
+        backoff_schedule = (15.0, 30.0, 45.0, 60.0, 90.0)
+        raw: bytes | None = None
+        for attempt in range(len(backoff_schedule) + 1):
+            try:
+                raw = http_post_json(
+                    url,
+                    payload,
+                    headers=self.build_headers(),
+                    timeout_s=self.timeout_s,
+                    provider_id=self.provider_id,
+                )
+                break
+            except ProviderError as exc:
+                msg = str(exc).lower()
+                is_transient = (
+                    "429" in msg
+                    or "resource_exhausted" in msg
+                    or "503" in msg
+                    or "unavailable" in msg
+                )
+                if not is_transient or attempt >= len(backoff_schedule):
+                    raise
+                time.sleep(backoff_schedule[attempt])
+        assert raw is not None
         document = self._decode(raw)
         img_bytes = self._candidate_image_bytes_of(document)
         if want_transparent:

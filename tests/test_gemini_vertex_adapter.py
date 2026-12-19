@@ -110,3 +110,49 @@ def test_vertex_generate_image_opaque_preserves_rgb_bytes():
         )
 
     assert out_bytes == raw_png
+
+
+def test_vertex_generate_image_retries_on_429_resource_exhausted():
+    from app.platform.contracts import ProviderQuotaExceeded
+
+    adapter = GeminiAdapter(
+        "gemini",
+        base_url="https://aiplatform.googleapis.com",
+        image_path="/v1beta1/projects/test-proj/locations/global/publishers/google/models/{model}:generateContent",
+        image_model="gemini-nano-banana-3",
+    )
+    raw_png = _make_chroma_png_bytes()
+    ok_body = json.dumps(
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "inlineData": {
+                                    "mimeType": "image/png",
+                                    "data": base64.b64encode(raw_png).decode("ascii"),
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    ).encode("utf-8")
+
+    err_429 = ProviderQuotaExceeded("HTTP 429 RESOURCE_EXHAUSTED", provider_id="gemini")
+    with (
+        patch("app.platform.adapters.gemini.http_post_json", side_effect=[err_429, ok_body]) as mock_post,
+        patch("app.platform.adapters.gemini.time.sleep") as mock_sleep,
+    ):
+        out_bytes, _, _ = adapter.generate_image(
+            "Dark hallway",
+            aspect_ratio="16:9",
+            image_size="2K",
+            background="opaque",
+        )
+
+    assert out_bytes == raw_png
+    assert mock_post.call_count == 2
+    mock_sleep.assert_called()
