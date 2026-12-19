@@ -99,7 +99,7 @@ def test_pack_story_chunks_splits_single_oversized_scene_at_sentence_boundary():
 
 def test_annotate_scenes_story_markup_batches_and_preserves_order():
     bridge = MagicMock()
-    bridge.text_json.return_value = {
+    bridge.generate_json.return_value = {
         "scenes": [
             {
                 "scene_number": 1,
@@ -131,7 +131,7 @@ def test_annotate_scenes_story_markup_batches_and_preserves_order():
     assert annotated[0]["scene_number"] == 1
     assert "[pause 0.5s]" in annotated[0]["markup"]
     assert "[slow]Something breathed behind me.[/slow]" in annotated[1]["markup"]
-    bridge.text_json.assert_called_once()
+    bridge.generate_json.assert_called_once()
 
 
 def test_render_story_chunk_posts_preview_and_downloads_audio(tmp_path: Path):

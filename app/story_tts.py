@@ -207,15 +207,44 @@ def annotate_scenes_story_markup(
             default_voice=default_voice,
             scenes_json=json.dumps(payload_rows, ensure_ascii=False, indent=2),
         )
+        schema = {
+            "type": "object",
+            "properties": {
+                "scenes": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "scene_number": {"type": "integer"},
+                            "emotion": {"type": "string"},
+                            "markup": {"type": "string"},
+                        },
+                        "required": ["scene_number", "emotion", "markup"],
+                    },
+                }
+            },
+            "required": ["scenes"],
+        }
         llm_by_scene: dict[int, Mapping[str, Any]] = {}
         try:
-            raw = bridge.text_json(system=system_prompt, user=user_prompt)
+            raw = bridge.generate_json(
+                "story_voice_markup",
+                user_prompt,
+                system_instruction=system_prompt,
+                schema=schema,
+            )
             for item in (raw.get("scenes") or []) if isinstance(raw, Mapping) else []:
                 if isinstance(item, Mapping):
                     sn = int(item.get("scene_number") or 0)
                     if sn > 0:
                         llm_by_scene[sn] = item
-        except Exception:
+            print(
+                f"  Story markup LLM batch {start + 1}-{start + len(batch)}/{len(scene_list)}: "
+                f"{len(llm_by_scene)}/{len(batch)} annotated",
+                flush=True,
+            )
+        except Exception as exc:
+            print(f"  [WARN] Story markup LLM batch {start + 1}-{start + len(batch)} failed: {exc}", flush=True)
             llm_by_scene = {}
 
         for row in payload_rows:
