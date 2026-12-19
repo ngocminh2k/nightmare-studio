@@ -153,11 +153,12 @@ def build_video_metadata(
 
 
 def _load_bold_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    # Obeys channel_manager.yaml: clean modern sans-serif (never generic Impact font)
     candidates = [
-        Path(r"C:\Windows\Fonts\impact.ttf"),
-        Path(r"C:\Windows\Fonts\ariblk.ttf"),
-        Path(r"C:\Windows\Fonts\georgiab.ttf"),
+        Path(r"C:\Windows\Fonts\segoeuib.ttf"),
+        Path(r"C:\Windows\Fonts\bahnschrift.ttf"),
         Path(r"C:\Windows\Fonts\arialbd.ttf"),
+        Path(r"C:\Windows\Fonts\calibrib.ttf"),
     ]
     for fp in candidates:
         if fp.is_file():
@@ -172,14 +173,16 @@ def compose_thumbnail_with_hook(
     *,
     accent_line_index: int = 1,
 ) -> Path:
-    """Create a high-CTR 1280x720 JPEG (<2 MB) with bold top-right horror hook text."""
+    """Create a high-CTR 1280x720 JPEG (<2 MB) with Left-Text -> Right-Subject layout."""
     base = Image.open(src_image).convert("RGBA").resize((1280, 720), Image.Resampling.LANCZOS)
 
-    # Subtle dark top-right vignette behind typography so letters pop at 120px mobile width
+    # Smooth left-side dark gradient vignette so left-aligned sans-serif pops while right subject stays crisp
     vignette = Image.new("RGBA", (1280, 720), (0, 0, 0, 0))
     vdraw = ImageDraw.Draw(vignette)
-    vdraw.ellipse((470, -110, 1340, 340), fill=(4, 7, 14, 155))
-    vignette = vignette.filter(ImageFilter.GaussianBlur(radius=42))
+    for x in range(0, 720):
+        ratio = max(0.0, 1.0 - (x / 720.0))
+        alpha = int(205 * (ratio ** 1.35))
+        vdraw.line([(x, 0), (x, 720)], fill=(4, 6, 10, alpha))
     composed = Image.alpha_composite(base, vignette)
 
     if hook_lines:
@@ -188,27 +191,53 @@ def compose_thumbnail_with_hook(
         tdraw = ImageDraw.Draw(txt_layer)
         sdraw = ImageDraw.Draw(shadow_layer)
 
-        font_sizes = [88 if idx == 0 else 104 for idx in range(len(hook_lines))]
-        y_cursor = 38
-        right_margin = 1232
+        left_margin = 58
+        max_text_width = 585
+        fonts: list[ImageFont.FreeTypeFont | ImageFont.ImageFont] = []
+        heights: list[int] = []
 
         for idx, line in enumerate(hook_lines):
-            font = _load_bold_font(font_sizes[idx])
-            bbox = tdraw.textbbox((0, 0), line, font=font, stroke_width=6)
-            tw = bbox[2] - bbox[0]
-            th = bbox[3] - bbox[1]
-            x = max(520, right_margin - tw)
+            target_size = 94 if idx == accent_line_index else 82
+            font = _load_bold_font(target_size)
+            while target_size > 46:
+                bbox = tdraw.textbbox((0, 0), line, font=font, stroke_width=3)
+                if (bbox[2] - bbox[0]) <= max_text_width:
+                    break
+                target_size -= 6
+                font = _load_bold_font(target_size)
+            bbox = tdraw.textbbox((0, 0), line, font=font, stroke_width=3)
+            fonts.append(font)
+            heights.append(bbox[3] - bbox[1])
 
-            # Soft outer glow / deep black drop shadow
-            sdraw.text((x + 6, y_cursor + 7), line, font=font, fill=(0, 0, 0, 235), stroke_width=10, stroke_fill=(0, 0, 0, 235))
+        line_gap = 22
+        total_h = sum(heights) + line_gap * max(0, len(heights) - 1)
+        y_cursor = max(72, (720 - total_h) // 2 - 20)
+
+        for idx, (line, font, th) in enumerate(zip(hook_lines, fonts, heights, strict=True)):
+            # Deep soft cinematic drop shadow
+            sdraw.text(
+                (left_margin + 5, y_cursor + 7),
+                line,
+                font=font,
+                fill=(0, 0, 0, 240),
+                stroke_width=8,
+                stroke_fill=(0, 0, 0, 240),
+            )
             if idx == accent_line_index:
-                fill_rgb = (255, 62, 46, 255)  # high-contrast horror crimson-orange
+                fill_rgb = (232, 46, 38, 255)  # eerie blood-crimson accent
             else:
-                fill_rgb = (246, 241, 228, 255)  # crisp bone-white
-            tdraw.text((x, y_cursor), line, font=font, fill=fill_rgb, stroke_width=6, stroke_fill=(8, 10, 14, 255))
-            y_cursor += th + 16
+                fill_rgb = (244, 240, 232, 255)  # stark off-white
+            tdraw.text(
+                (left_margin, y_cursor),
+                line,
+                font=font,
+                fill=fill_rgb,
+                stroke_width=3,
+                stroke_fill=(8, 10, 14, 255),
+            )
+            y_cursor += th + line_gap
 
-        shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=6))
+        shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=8))
         composed = Image.alpha_composite(composed, shadow_layer)
         composed = Image.alpha_composite(composed, txt_layer)
 
