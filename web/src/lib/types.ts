@@ -93,6 +93,7 @@ export type EpisodeBrief = {
   open_jobs: number;
   latest_job: Pick<Job, "id" | "kind" | "status" | "progress" | "created_at" | "finished_at"> | null;
   blocked_reason: string;
+  production_mode?: string;
   thumbnail_url?: string | null;
   master_video_url?: string | null;
   duration_seconds?: number | null;
@@ -312,9 +313,22 @@ export type LlmCallTrace = {
 
 export type LlmCallTraces = LlmCallTrace[];
 
+export type YouTubePackageMeta = {
+  title_a?: string;
+  title_b?: string;
+  description?: string;
+  tags?: string[];
+  schedule_utc?: string;
+  schedule_vn?: string;
+  thumb_a_hook_lines?: string[];
+  thumb_b_hook_lines?: string[];
+  seo_evidence_generated_at?: string;
+};
+
 export type ScheduleItem = {
   id: string;
   title: string;
+  original_title?: string;
   status: string;
   updated_at: string;
   youtube_video_id?: string | null;
@@ -323,6 +337,20 @@ export type ScheduleItem = {
   privacy?: string | null;
   publish_at?: string | null;
   thumbnail_url?: string | null;
+  backup_thumbnail_url?: string | null;
+  master_video_url?: string | null;
+  subtitles_url?: string | null;
+  duration_seconds?: number | null;
+  size_mb?: number | null;
+  youtube_package?: YouTubePackageMeta | null;
+  active_task?: {
+    state?: string;
+    started_at?: string;
+    finished_at?: string;
+    error?: string;
+    youtube_video_id?: string;
+    studio_url?: string;
+  } | null;
 };
 
 export type SchedulePayload = {
@@ -334,6 +362,13 @@ export type SchedulePayload = {
     timezone?: string;
     production_cron_local?: string;
   };
+  seo_evidence?: {
+    available: boolean;
+    generated_at?: string | null;
+    videos_analyzed: number;
+    top_tags_count: number;
+  };
+  ready?: Unavailable & { items?: ScheduleItem[] };
   due: Unavailable & { items?: ScheduleItem[] };
   published: {
     state: Unavailable["state"];

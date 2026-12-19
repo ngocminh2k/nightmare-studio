@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -911,6 +912,53 @@ class JobRunner:
         master_audio = output_dir / "full_voiceover.mp3"
         voice = getattr(getattr(self.audio_provider, "settings", None), "default_voice", "mrkane")
 
+        # Native VoiceStudio Story TTS + LLM markup + Whisper word alignment
+        tts_mode = os.environ.get("NIGHTMARE_TTS_MODE", "").strip().lower()
+        provider_name = str(getattr(self.audio_provider, "name", "")).strip().lower()
+        if tts_mode == "story" and provider_name == "voice_studio":
+            repo_root = Path(__file__).resolve().parents[1]
+            story_script = repo_root / "scripts" / "regenerate-mrkane-story.py"
+            if story_script.is_file():
+                proc = subprocess.run(
+                    [sys.executable, str(story_script), "--episode-id", episode["id"]],
+                    cwd=str(repo_root),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    raise RuntimeError(
+                        f"VoiceStudio Story TTS failed (rc={proc.returncode}): {(proc.stderr or proc.stdout)[-400:]}"
+                    )
+                story_audio = output_dir / "full_voiceover_story.mp3"
+                align_file = output_dir / "story_alignment.json"
+                total_duration = clip_duration_seconds(story_audio) if story_audio.is_file() else 0.0
+                if align_file.is_file():
+                    al = json.loads(align_file.read_text(encoding="utf-8"))
+                    by_num = {
+                        int(s["scene_number"]): s
+                        for s in (al.get("scenes") or [])
+                        if isinstance(s, dict) and s.get("scene_number")
+                    }
+                    for scene in scenes:
+                        info = by_num.get(int(scene["number"]))
+                        if info:
+                            dur = max(0.5, float(info.get("end_time", 0.0)) - float(info.get("start_time", 0.0)))
+                            scene["audio_duration_seconds"] = round(dur, 2)
+                self.repository.update_episode(episode["id"], storyboard=scenes, output_path=f"outputs/{episode['id']}")
+                self.repository.transition_episode(
+                    episode["id"],
+                    EpisodeStatus.AUDIO_READY,
+                    note="VoiceStudio Story TTS + Whisper alignment generated",
+                )
+                return {
+                    "master_audio_path": str(story_audio),
+                    "alignment_path": str(align_file),
+                    "clip_count": len(scenes),
+                    "total_duration_seconds": round(total_duration, 2),
+                    "provider": "voice_studio_story",
+                }
+
         if script and not (master_audio.is_file() and master_audio.stat().st_size > 1000):
             self.audio_provider.generate_speech(script, master_audio, voice=voice)
 
@@ -1660,6 +1708,24 @@ class JobRunner:
         final_video = pipeline.assemble_final(
             plan=plan, clips=clip_paths, output_dir=context["output_dir"]
         )
+        # Auto-run lossless 1:1 Story Audio + SFX (+30% loudnorm) + BGM (-18 LUFS) mix when Story audio is present
+        story_audio = context["output_dir"] / "full_voiceover_story.mp3"
+        story_align = context["output_dir"] / "story_alignment.json"
+        if story_audio.is_file() and story_align.is_file():
+            repo_root = Path(__file__).resolve().parents[1]
+            sync_script = repo_root / "scripts" / "build-master-voiceover-sync.py"
+            if sync_script.is_file():
+                proc = subprocess.run(
+                    [sys.executable, str(sync_script), "--episode-id", context["episode_id"], "--story-mode"],
+                    cwd=str(repo_root),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                story_master = context["output_dir"] / "final_master_with_voiceover_story.mp4"
+                if proc.returncode == 0 and story_master.is_file() and story_master.stat().st_size > 0:
+                    final_video = story_master
+
         self.repository.update_episode(
             context["episode_id"], output_path=str(final_video), blocked_reason=""
         )
@@ -1842,6 +1908,31 @@ class JobRunner:
                 f"Publishing blocked: {len(missing_clips)} scene(s) have no completed video clip "
                 f"(scenes: {missing}). Render all video clips before publishing."
             )
+
+        if os.environ.get("NIGHTMARE_YOUTUBE_AUTO_PUBLISH", "").strip().lower() in {"1", "true", "yes"}:
+            from .youtube_publisher import prepare_episode_youtube_package, publish_episode_to_youtube
+
+            out_dir = self.repository.database_path.parent / "outputs" / episode["id"]
+            if not (out_dir / "youtube_package.json").is_file() or not (out_dir / "thumbnail_a.jpg").is_file():
+                prepare_episode_youtube_package(
+                    episode,
+                    out_dir,
+                    repository=self.repository,
+                    evidence_path=self.repository.database_path.parent / "youtube_seo_evidence.json",
+                )
+            receipt = publish_episode_to_youtube(
+                episode_id=episode["id"],
+                output_dir=out_dir,
+                repository=self.repository,
+                privacy="private",
+                schedule_vn_hour=17,
+            )
+            self.repository.transition_episode(
+                episode["id"],
+                EpisodeStatus.PUBLISHED,
+                note=f"Scheduled on YouTube ({receipt.get('youtube_video_id')}) for {receipt.get('publish_at')}",
+            )
+            return {"publication": "scheduled", "provider": "youtube", **receipt}
 
         self.repository.transition_episode(
             episode["id"], EpisodeStatus.PUBLISHED, note="Marked published; connect a YouTube provider to upload"

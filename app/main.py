@@ -1047,12 +1047,35 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
                 "duration_seconds": None,
                 "size_mb": None,
             }
-        master = out_dir / "final_master_with_voiceover.mp4"
-        thumb = next(
-            (p for name in ("thumbnail_v2_dread.jpg", "thumbnail_youtube.jpg") if (p := out_dir / name).is_file()),
+        master = next(
+            (
+                p
+                for name in (
+                    "final_master_with_voiceover_story.mp4",
+                    "final_master_with_voiceover.mp4",
+                    "final_no_voiceover.mp4",
+                )
+                if (p := out_dir / name).is_file() and p.stat().st_size > 0
+            ),
             None,
         )
-        backup_thumb = out_dir / "thumbnail_v2_backup_cctv.jpg"
+        thumb = next(
+            (
+                p
+                for name in ("thumbnail_a.jpg", "thumbnail_v2_dread.jpg", "thumbnail_youtube.jpg")
+                if (p := out_dir / name).is_file()
+            ),
+            None,
+        )
+        backup_thumb = next(
+            (
+                p
+                for name in ("thumbnail_b.jpg", "thumbnail_v2_backup_cctv.jpg")
+                if (p := out_dir / name).is_file()
+            ),
+            None,
+        )
+        srt_file = out_dir / "subtitles.srt"
         qc_dir = out_dir / "qc_frames"
         qc_frames = (
             [f"/api/media/episode/{episode_id}/qc_frames/{p.name}" for p in sorted(qc_dir.glob("*.png"))]
@@ -1066,28 +1089,48 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
                 yt_meta = json.loads(yt_file.read_text(encoding="utf-8"))
             except Exception:
                 yt_meta = None
+        yt_pkg = None
+        yt_pkg_file = out_dir / "youtube_package.json"
+        if yt_pkg_file.is_file():
+            try:
+                yt_pkg = json.loads(yt_pkg_file.read_text(encoding="utf-8"))
+            except Exception:
+                yt_pkg = None
         scene_count = 0
         duration_s = None
-        tl_file = out_dir / "timeline.json"
-        if tl_file.is_file():
+        align_file = out_dir / "story_alignment.json"
+        if align_file.is_file():
             try:
-                tl = json.loads(tl_file.read_text(encoding="utf-8"))
-                if isinstance(tl, list) and tl:
-                    scene_count = len(tl)
-                    duration_s = round(float(tl[-1].get("end_time", 0.0) or 0.0), 2)
+                al = json.loads(align_file.read_text(encoding="utf-8"))
+                al_scenes = al.get("scenes") if isinstance(al, dict) else []
+                if isinstance(al_scenes, list) and al_scenes:
+                    scene_count = len(al_scenes)
+                    duration_s = round(float(al_scenes[-1].get("end_time", 0.0) or 0.0), 2)
             except Exception:
                 pass
+        if duration_s is None:
+            tl_file = out_dir / "timeline.json"
+            if tl_file.is_file():
+                try:
+                    tl = json.loads(tl_file.read_text(encoding="utf-8"))
+                    if isinstance(tl, list) and tl:
+                        scene_count = len(tl)
+                        duration_s = round(float(tl[-1].get("end_time", 0.0) or 0.0), 2)
+                except Exception:
+                    pass
         return {
-            "master_video_url": f"/api/media/episode/{episode_id}/{master.name}" if master.is_file() else None,
+            "master_video_url": f"/api/media/episode/{episode_id}/{master.name}" if master else None,
             "thumbnail_url": f"/api/media/episode/{episode_id}/{thumb.name}" if thumb else None,
             "backup_thumbnail_url": (
-                f"/api/media/episode/{episode_id}/{backup_thumb.name}" if backup_thumb.is_file() else None
+                f"/api/media/episode/{episode_id}/{backup_thumb.name}" if backup_thumb else None
             ),
+            "subtitles_url": f"/api/media/episode/{episode_id}/{srt_file.name}" if srt_file.is_file() else None,
             "qc_frames": qc_frames,
             "youtube": yt_meta,
+            "youtube_package": yt_pkg,
             "scene_count": scene_count,
             "duration_seconds": duration_s,
-            "size_mb": round(master.stat().st_size / (1024 * 1024), 1) if master.is_file() else None,
+            "size_mb": round(master.stat().st_size / (1024 * 1024), 1) if master else None,
         }
 
     @app.get("/api/media/episode/{episode_id}/{rel_path:path}")
@@ -1368,6 +1411,8 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             "music_dir": str(bgm.DEFAULT_BGM_DIR),
         }
 
+    youtube_tasks: dict[str, dict[str, Any]] = {}
+
     @app.get("/api/schedule")
     def schedule() -> dict[str, Any]:
         from .channel_manager import load_channel_manager_policy
@@ -1377,12 +1422,15 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         episodes = repository.list_episodes()
         published = []
         queued = []
+        ready = []
         for episode in episodes:
             media = _episode_media_summary(episode["id"])
             yt = media.get("youtube") or {}
+            pkg = media.get("youtube_package") or None
             item = {
                 "id": episode["id"],
-                "title": yt.get("title") or episode["title"],
+                "title": yt.get("title") or (pkg.get("title_a") if isinstance(pkg, dict) else None) or episode["title"],
+                "original_title": episode["title"],
                 "status": episode["status"],
                 "updated_at": episode["updated_at"],
                 "youtube_video_id": yt.get("youtube_video_id"),
@@ -1391,14 +1439,43 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
                 "privacy": yt.get("privacy"),
                 "publish_at": yt.get("publish_at"),
                 "thumbnail_url": media.get("thumbnail_url"),
+                "backup_thumbnail_url": media.get("backup_thumbnail_url"),
+                "master_video_url": media.get("master_video_url"),
+                "subtitles_url": media.get("subtitles_url"),
+                "duration_seconds": media.get("duration_seconds"),
+                "size_mb": media.get("size_mb"),
+                "youtube_package": pkg,
+                "active_task": youtube_tasks.get(episode["id"]),
             }
             if yt.get("publish_at"):
                 queued.append(item)
             elif yt.get("youtube_video_id") or episode["status"] == "published":
                 published.append(item)
+            elif media.get("master_video_url"):
+                ready.append(item)
+
+        queued.sort(key=lambda row: str(row.get("publish_at") or ""))
+
+        from .youtube_publisher import summarize_seo_evidence_meta
+
+        ev_path = db_path.parent / "youtube_seo_evidence.json"
+        seo_meta: dict[str, Any] = {"available": False, "generated_at": None, "videos_analyzed": 0, "top_tags_count": 0}
+        if ev_path.is_file():
+            try:
+                ev = json.loads(ev_path.read_text(encoding="utf-8"))
+                seo_meta = summarize_seo_evidence_meta(ev)
+            except Exception:
+                pass
+
         return {
             "generated_at": utc_now(),
             "cadence": cadence,
+            "seo_evidence": seo_meta,
+            "ready": {
+                "state": "ok" if ready else "empty",
+                "items": ready,
+                "detail": "Các tập đã dựng xong master video, sẵn sàng tạo gói SEO + Thumbnail A/B và lên lịch đăng YouTube.",
+            },
             "due": {
                 "state": "ok" if queued else "empty",
                 "items": queued,
@@ -1418,6 +1495,101 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
                 ),
             },
         }
+
+    @app.post("/api/youtube/seo-evidence/refresh")
+    def refresh_seo_evidence() -> dict[str, Any]:
+        from .youtube_publisher import harvest_youtube_seo_evidence
+
+        ev_path = db_path.parent / "youtube_seo_evidence.json"
+        try:
+            evidence = harvest_youtube_seo_evidence(out_path=ev_path)
+            return {
+                "status": "ok",
+                "generated_at": evidence.get("generated_at"),
+                "videos_analyzed": evidence.get("videos_analyzed", 0),
+                "top_tags_count": len(evidence.get("top_tags") or []),
+            }
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Không thu thập được bằng chứng SEO: {exc}") from exc
+
+    @app.post("/api/episodes/{episode_id}/youtube/prepare")
+    def prepare_youtube_package(
+        episode_id: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        from .youtube_publisher import prepare_episode_youtube_package
+
+        episode = episode_or_404(episode_id)
+        opts = payload or {}
+        out_dir = db_path.parent / "outputs" / episode_id
+        try:
+            result = prepare_episode_youtube_package(
+                episode,
+                out_dir,
+                repository=repository,
+                evidence_path=db_path.parent / "youtube_seo_evidence.json",
+                schedule_vn_hour=int(opts.get("schedule_vn_hour", 17)),
+                refresh_seo=bool(opts.get("refresh_seo", False)),
+                overwrite_thumbnails=bool(opts.get("overwrite_thumbnails", False)),
+            )
+            return {"status": "ok", **result}
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/episodes/{episode_id}/youtube/publish", status_code=202)
+    def publish_youtube_episode(
+        episode_id: str,
+        background_tasks: BackgroundTasks,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        from .youtube_publisher import publish_episode_to_youtube, resolve_master_video_path
+
+        episode_or_404(episode_id)
+        out_dir = db_path.parent / "outputs" / episode_id
+        if resolve_master_video_path(out_dir) is None:
+            raise HTTPException(status_code=409, detail="Chưa có video master hoàn chỉnh để đăng YouTube")
+        if (youtube_tasks.get(episode_id) or {}).get("state") == "running":
+            raise HTTPException(status_code=409, detail="Tập này đang được upload lên YouTube")
+
+        opts = payload or {}
+        thumb_var = str(opts.get("thumbnail_variant", "a")).lower()
+        title_var = str(opts.get("title_variant", "a")).lower()
+        privacy = str(opts.get("privacy", "private")).lower()
+        if privacy not in {"private", "unlisted", "public"}:
+            raise HTTPException(status_code=422, detail="privacy phải là private, unlisted hoặc public")
+        publish_at = str(opts.get("publish_at") or "").strip() or None
+        schedule_hour = None if privacy == "unlisted" else int(opts.get("schedule_vn_hour", 17))
+
+        youtube_tasks[episode_id] = {"state": "running", "started_at": utc_now(), "error": ""}
+
+        def _bg_upload() -> None:
+            try:
+                receipt = publish_episode_to_youtube(
+                    episode_id=episode_id,
+                    output_dir=out_dir,
+                    repository=repository,
+                    thumbnail_variant=thumb_var,
+                    title_variant=title_var,
+                    privacy=privacy,
+                    publish_at=publish_at,
+                    schedule_vn_hour=schedule_hour,
+                )
+                youtube_tasks[episode_id] = {
+                    "state": "completed",
+                    "finished_at": utc_now(),
+                    "youtube_video_id": receipt.get("youtube_video_id"),
+                    "studio_url": receipt.get("studio_url"),
+                    "publish_at": receipt.get("publish_at"),
+                }
+            except Exception as exc:
+                youtube_tasks[episode_id] = {
+                    "state": "failed",
+                    "finished_at": utc_now(),
+                    "error": str(exc),
+                }
+
+        background_tasks.add_task(_bg_upload)
+        return {"status": "accepted", "episode_id": episode_id, "task": youtube_tasks[episode_id]}
 
     @app.get("/api/analytics")
     def analytics() -> dict[str, Any]:
@@ -1684,6 +1856,64 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
     def kill_switch_state() -> dict[str, Any]:
         """Trạng thái kill switch hiện tại."""
         return {"generated_at": utc_now(), **repository.get_kill_switch()}
+
+    @app.get("/api/batches")
+    def list_batches(project_id: str | None = Query(default=None), limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+        items = repository.list_episode_batches(project_id=project_id, limit=limit)
+        return {"batches": items, "total": len(items)}
+
+    @app.get("/api/episodes/{episode_id}/mode-b-overview")
+    def mode_b_overview(episode_id: str) -> dict[str, Any]:
+        ep = repository.get_episode(episode_id)
+        if not ep:
+            raise HTTPException(status_code=404, detail="Episode not found")
+        assets = repository.list_assets(episode_id)
+        specs = repository.list_specs(episode_id)
+        acting = repository.get_acting_direction(episode_id)
+        cast = repository.get_episode_cast(episode_id)
+        package = repository.get_episode_package(episode_id)
+        qc = repository.get_qc_verdict(episode_id)
+        packaging = repository.get_packaging_review(episode_id)
+        jobs = repository.list_jobs(episode_id)
+        tasks = [t for t in repository.list_pending_tasks(limit=100) if t.get("episode_id") == episode_id]
+        scenes = list(ep.get("storyboard") or [])
+        clips_ready = sum(1 for s in scenes if s.get("video_path"))
+        return {
+            "episode": {
+                "id": ep["id"],
+                "project_id": ep["project_id"],
+                "title": ep["title"],
+                "status": ep["status"],
+                "production_mode": ep.get("production_mode", "flow"),
+                "blocked_reason": ep.get("blocked_reason", ""),
+                "has_beats": bool(ep.get("script_draft")),
+                "has_script": bool(ep.get("script_final")),
+                "scene_count": len(scenes),
+                "clips_ready": clips_ready,
+                "output_path": ep.get("output_path", ""),
+            },
+            "cast": cast,
+            "acting": acting or {"scenes": [], "summary": ""},
+            "assets": assets,
+            "specs_count": len(specs),
+            "specs_sample": specs[:30],
+            "package": package,
+            "packaging_review": packaging,
+            "qc_verdict": qc,
+            "jobs": jobs,
+            "pending_tasks": tasks,
+        }
+
+    # ACP UI Host (local interactive Orchestrator workspace, strictly isolated from Studio Core).
+    from .acp import AcpSessionManager, create_acp_router
+
+    acp_manager = AcpSessionManager(repository)
+    app.state.acp_manager = acp_manager
+    app.include_router(create_acp_router(lambda: app.state.acp_manager))
+
+    @app.on_event("shutdown")
+    async def _shutdown_acp() -> None:
+        await app.state.acp_manager.shutdown_all()
 
     return app
 
