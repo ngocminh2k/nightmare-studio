@@ -256,6 +256,22 @@ def write_script(
         source_title=title,
     )
 
+    # D-127 closed-loop feedback: inject active Retention directives & Channel Learnings
+    repo = getattr(bridge, "repository", None)
+    ep_id = str(getattr(bridge, "episode_id", "") or "").strip()
+    if repo is not None and ep_id and hasattr(repo, "get_episode"):
+        try:
+            ep_row = repo.get_episode(ep_id)
+            project_id = str((ep_row or {}).get("project_id") or "")
+            if project_id:
+                from .analytics_watchdog import format_strategy_memory_for_prompt
+
+                memory_block = format_strategy_memory_for_prompt(repo, project_id)
+                if memory_block:
+                    prompt = f"{prompt}\n\n{memory_block}"
+        except Exception:
+            pass
+
     script = bridge.generate_text("write_script", prompt, system_instruction=system).strip()
     if not script:
         raise ModeCContractError("write_script returned an empty script.")

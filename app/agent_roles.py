@@ -1003,6 +1003,43 @@ class AgentTaskMixin:
             ).fetchall()
         return [self._checkpoint_row(row) for row in rows]  # type: ignore[misc]
 
+    def add_channel_learning(
+        self,
+        *,
+        project_id: str,
+        category: str,
+        lesson: str,
+        episode_id: str | None = None,
+        evidence: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Persist one channel learning entry into ``channel_learnings``."""
+        clean_lesson = str(lesson).strip()
+        if not clean_lesson:
+            raise ValueError("lesson must not be empty")
+        clean_cat = str(category or "general").strip() or "general"
+        record_id = str(uuid.uuid4())
+        now = utc_now()
+        with self._connection() as conn:
+            resolved_ep_id = str(episode_id or "").strip()
+            if not resolved_ep_id:
+                latest_ep = conn.execute(
+                    "SELECT id FROM episodes WHERE project_id = ? ORDER BY updated_at DESC LIMIT 1",
+                    (str(project_id),),
+                ).fetchone()
+                if latest_ep is None:
+                    raise ValueError(f"Project {project_id} has no episode to attach channel learning to")
+                resolved_ep_id = str(latest_ep["id"])
+            conn.execute(
+                """INSERT INTO channel_learnings(
+                       id, project_id, episode_id, category, lesson, evidence_json, created_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (record_id, str(project_id), resolved_ep_id, clean_cat, clean_lesson, _dumps(evidence or {}), now),
+            )
+            row = conn.execute("SELECT * FROM channel_learnings WHERE id = ?", (record_id,)).fetchone()
+        item = dict(row)  # type: ignore[arg-type]
+        item["evidence"] = _loads(item.pop("evidence_json", None), {})
+        return item
+
     def list_channel_learnings(
         self, *, project_id: str | None = None, limit: int = 20
     ) -> list[dict[str, Any]]:

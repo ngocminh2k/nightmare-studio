@@ -1591,6 +1591,14 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         background_tasks.add_task(_bg_upload)
         return {"status": "accepted", "episode_id": episode_id, "task": youtube_tasks[episode_id]}
 
+    watchdog_state: dict[str, Any] = {
+        "auto_enabled": os.environ.get("NIGHTMARE_WATCHDOG_ENABLED", "0").strip().lower() in {"1", "true", "yes"},
+        "interval_minutes": 60,
+        "last_scan_at": None,
+        "last_checked_count": 0,
+        "last_error": "",
+    }
+
     @app.get("/api/analytics")
     def analytics() -> dict[str, Any]:
         from .channel_manager import load_channel_manager_policy
@@ -1602,7 +1610,9 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         packaging_reviews: list[dict[str, Any]] = []
         published_videos: list[dict[str, Any]] = []
         for ep in repository.list_episodes():
-            checkpoints.extend(repository.list_video_checkpoints(ep["id"]))
+            ep_cps = repository.list_video_checkpoints(ep["id"])
+            for cp in ep_cps:
+                checkpoints.append({"episode_title": ep["title"], **cp})
             pr = repository.get_packaging_review(ep["id"])
             if pr:
                 packaging_reviews.append({"episode_title": ep["title"], **pr})
@@ -1615,7 +1625,56 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
                     **media["youtube"],
                 })
         projects = repository.list_projects()
-        strategy = repository.get_strategy(str(projects[0]["id"])) if projects else None
+        pref_pid = _preferred_project_id(projects, None)
+        strategy_row = repository.get_strategy(pref_pid) if pref_pid else None
+        strategy_dict = (
+            strategy_row.get("strategy")
+            if isinstance(strategy_row, dict) and isinstance(strategy_row.get("strategy"), dict)
+            else strategy_row
+        )
+        if not (isinstance(strategy_dict, dict) and strategy_dict.get("retention_feedback")) and projects:
+            for p in projects:
+                cand_row = repository.get_strategy(str(p["id"]))
+                cand_dict = (
+                    cand_row.get("strategy")
+                    if isinstance(cand_row, dict) and isinstance(cand_row.get("strategy"), dict)
+                    else cand_row
+                )
+                if isinstance(cand_dict, dict) and cand_dict.get("retention_feedback"):
+                    strategy_row = cand_row
+                    strategy_dict = cand_dict
+                    break
+        retention_fb = strategy_dict.get("retention_feedback") if isinstance(strategy_dict, dict) else None
+
+        policy_benchmarks = list(policy.get("benchmark_channels") or [])
+        bench_file = db_path.parent / "youtube_benchmarks.json"
+        live_by_handle: dict[str, dict[str, Any]] = {}
+        benchmarks_generated_at = None
+        if bench_file.is_file():
+            try:
+                raw_b = json.loads(bench_file.read_text(encoding="utf-8"))
+                benchmarks_generated_at = raw_b.get("generated_at")
+                for ch in raw_b.get("channels") or []:
+                    if isinstance(ch, dict) and ch.get("handle"):
+                        live_by_handle[str(ch["handle"]).strip().lower()] = ch
+            except Exception:
+                pass
+
+        merged_benchmarks: list[dict[str, Any]] = []
+        for item in policy_benchmarks:
+            handle = str(item.get("handle") or "").strip()
+            live = live_by_handle.get(handle.lower()) or {}
+            merged_benchmarks.append({
+                "handle": handle,
+                "focus": str(item.get("focus") or ""),
+                "channel_url": live.get("channel_url") or f"https://www.youtube.com/{handle}",
+                "title": live.get("title") or handle,
+                "subscribers": int(live.get("subscribers") or 0),
+                "total_views": int(live.get("total_views") or 0),
+                "video_count": int(live.get("video_count") or 0),
+                "top_videos": live.get("top_videos") or [],
+            })
+
         return {
             "generated_at": utc_now(),
             "metrics": metrics,
@@ -1624,20 +1683,81 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             "checkpoints": checkpoints,
             "learnings": learnings,
             "packaging_reviews": packaging_reviews,
-            "strategy": strategy,
-            "benchmarks": policy.get("benchmark_channels") or [],
+            "strategy": strategy_row,
+            "strategy_loop_wired": True,
+            "watchdog": watchdog_state,
+            "benchmarks": merged_benchmarks,
+            "benchmarks_generated_at": benchmarks_generated_at,
             "retention": {
-                "state": "ok" if (strategy and strategy.get("retention_feedback")) else "monitoring",
-                "feedback": (strategy or {}).get("retention_feedback"),
-                "detail": "Biểu đồ retention sẽ tự đổ về ở mốc 24h / 48h qua monitor_youtube_checkpoints.py.",
+                "state": "ok" if retention_fb else "monitoring",
+                "feedback": retention_fb,
+                "detail": "Đã nối khép kín vào prompt kịch bản Mode C (D-127). YouTube Analytics trả biểu đồ audienceWatchRatio sau ~24h Public.",
             },
             "competitors": {
                 "state": "ok",
-                "channels": policy.get("benchmark_channels") or [],
+                "channels": merged_benchmarks,
             },
             "decisions": repository.list_decisions(limit=50),
             "youtube": public_provider_status(provider_settings)["youtube"],
         }
+
+    @app.post("/api/analytics/watchdog/run")
+    def run_analytics_watchdog(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        from .analytics_watchdog import sync_all_video_checkpoints
+
+        opts = payload or {}
+        ep_id = str(opts.get("episode_id") or "").strip() or None
+        cp_hours_raw = opts.get("checkpoint_hours")
+        cp_hours = int(cp_hours_raw) if cp_hours_raw in (12, 24, 48, "12", "24", "48") else None
+        imp_raw = opts.get("impressions")
+        impressions = int(imp_raw) if imp_raw not in (None, "") else None
+        ctr_raw = opts.get("ctr_pct")
+        ctr_pct = float(ctr_raw) if ctr_raw not in (None, "") else None
+        try:
+            report = sync_all_video_checkpoints(
+                repo=repository,
+                outputs_root=db_path.parent / "outputs",
+                episode_id=ep_id,
+                checkpoint_hours=cp_hours,
+                impressions=impressions,
+                ctr_pct=ctr_pct,
+                include_scheduled=bool(opts.get("include_scheduled", True)),
+            )
+            watchdog_state["last_scan_at"] = report["scanned_at"]
+            watchdog_state["last_checked_count"] = report["checked_count"]
+            watchdog_state["last_error"] = ""
+            return {"status": "ok", **report}
+        except Exception as exc:
+            watchdog_state["last_error"] = str(exc)
+            raise HTTPException(status_code=502, detail=f"Watchdog lỗi: {exc}") from exc
+
+    @app.post("/api/analytics/benchmarks/refresh")
+    def refresh_benchmark_channels() -> dict[str, Any]:
+        from .analytics_watchdog import fetch_live_benchmark_channels
+
+        try:
+            data = fetch_live_benchmark_channels(out_path=db_path.parent / "youtube_benchmarks.json")
+            return {"status": "ok", **data}
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Không quét được đối thủ YouTube: {exc}") from exc
+
+    @app.post("/api/analytics/learnings", status_code=201)
+    def create_channel_learning(payload: dict[str, Any]) -> dict[str, Any]:
+        lesson = str(payload.get("lesson") or "").strip()
+        if not lesson:
+            raise HTTPException(status_code=422, detail="Nội dung bài học không được để trống")
+        projects = repository.list_projects()
+        project_id = str(payload.get("project_id") or "").strip() or _preferred_project_id(projects, None)
+        if not project_id:
+            raise HTTPException(status_code=404, detail="Không tìm thấy project trong database")
+        created = repository.add_channel_learning(
+            project_id=project_id,
+            category=str(payload.get("category") or "strategy").strip() or "strategy",
+            lesson=lesson,
+            episode_id=str(payload.get("episode_id") or "").strip() or None,
+            evidence={"source": "studio_ui"},
+        )
+        return {"status": "ok", "learning": created}
 
     def _preferred_project_id(projects: list[dict[str, Any]], requested: str | None) -> str:
         if requested:
@@ -1911,8 +2031,29 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
     app.state.acp_manager = acp_manager
     app.include_router(create_acp_router(lambda: app.state.acp_manager))
 
+    watchdog_stop = threading.Event()
+    if watchdog_state["auto_enabled"]:
+        def _watchdog_loop() -> None:
+            from .analytics_watchdog import sync_all_video_checkpoints
+
+            while not watchdog_stop.wait(timeout=float(watchdog_state["interval_minutes"]) * 60.0):
+                try:
+                    rep = sync_all_video_checkpoints(
+                        repo=repository,
+                        outputs_root=db_path.parent / "outputs",
+                        include_scheduled=False,
+                    )
+                    watchdog_state["last_scan_at"] = rep["scanned_at"]
+                    watchdog_state["last_checked_count"] = rep["checked_count"]
+                    watchdog_state["last_error"] = ""
+                except Exception as exc:
+                    watchdog_state["last_error"] = str(exc)
+
+        threading.Thread(target=_watchdog_loop, name="youtube-watchdog", daemon=True).start()
+
     @app.on_event("shutdown")
     async def _shutdown_acp() -> None:
+        watchdog_stop.set()
         await app.state.acp_manager.shutdown_all()
 
     return app

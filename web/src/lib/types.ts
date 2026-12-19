@@ -378,6 +378,26 @@ export type SchedulePayload = {
   planned: Unavailable & { cadence?: Record<string, unknown> };
 };
 
+export type BenchmarkVideo = {
+  video_id: string;
+  title: string;
+  views: number;
+  published_at?: string;
+  thumbnail_url?: string;
+  watch_url?: string;
+};
+
+export type BenchmarkChannel = {
+  handle: string;
+  focus: string;
+  channel_url?: string;
+  title?: string;
+  subscribers?: number;
+  total_views?: number;
+  video_count?: number;
+  top_videos?: BenchmarkVideo[];
+};
+
 export type AnalyticsPayload = {
   generated_at: string;
   metrics: Array<{ id: string; episode_id: string; platform: string; video_id: string; metrics: Record<string, unknown>; captured_at: string }>;
@@ -389,12 +409,14 @@ export type AnalyticsPayload = {
     watch_url?: string;
     studio_url?: string;
     privacy?: string;
+    publish_at?: string | null;
     title?: string;
     thumbnail_url?: string | null;
   }>;
   checkpoints?: Array<{
     id: string;
     episode_id: string;
+    episode_title?: string;
     video_id: string;
     checkpoint_hours: number;
     metrics: Record<string, unknown>;
@@ -415,8 +437,17 @@ export type AnalyticsPayload = {
     score: number;
     critique_notes: string;
   }>;
-  benchmarks?: Array<{ handle: string; focus: string }>;
+  benchmarks?: BenchmarkChannel[];
+  benchmarks_generated_at?: string | null;
   strategy?: Record<string, unknown> | null;
+  strategy_loop_wired?: boolean;
+  watchdog?: {
+    auto_enabled?: boolean;
+    interval_minutes?: number;
+    last_scan_at?: string | null;
+    last_checked_count?: number;
+    last_error?: string;
+  };
   retention: Unavailable & {
     feedback?: {
       last_episode_id?: string;
@@ -426,7 +457,7 @@ export type AnalyticsPayload = {
       content_directives?: Array<{ target_role: string; priority: string; instruction: string }>;
     } | null;
   };
-  competitors: Unavailable & { channels?: Array<{ handle: string; focus: string }> };
+  competitors: Unavailable & { channels?: BenchmarkChannel[] };
   decisions: Decision[];
   youtube: ProviderState;
 };

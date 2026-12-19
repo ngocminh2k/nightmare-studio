@@ -44,7 +44,7 @@ if (Test-PortListening 8000) {
     Write-Host "[OK] Backend API already running on http://127.0.0.1:8000" -ForegroundColor Green
 } else {
     Write-Host "[..] Starting FastAPI Backend on http://127.0.0.1:8000 ..." -ForegroundColor Yellow
-    $apiCmd = "Set-Location '$studioRoot'; `$env:NIGHTMARE_TTS_MODE='story'; python -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
+    $apiCmd = "Set-Location '$studioRoot'; `$env:NIGHTMARE_TTS_MODE='story'; `$env:NIGHTMARE_WATCHDOG_ENABLED='1'; python -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
     Start-Process powershell -ArgumentList @("-NoExit", "-Command", $apiCmd) -WindowStyle Minimized
 }
 
