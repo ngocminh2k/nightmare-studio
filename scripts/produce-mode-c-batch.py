@@ -47,6 +47,7 @@ DEFAULT_PROJECT_ID = "198fbd6d-2db6-49a7-8356-ed88e9f2c522"
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Batch-produce N Mode C episodes end-to-end.")
     parser.add_argument("--count", type=int, default=10, help="Number of episodes to produce")
+    parser.add_argument("--start-index", type=int, default=1, help="1-based candidate index to start from")
     parser.add_argument("--project-id", default=DEFAULT_PROJECT_ID)
     parser.add_argument(
         "--candidates",
@@ -382,7 +383,10 @@ def main() -> int:
         raise SystemExit("No stories available to produce.")
 
     results: list[dict] = []
+    start_idx = max(1, int(args.start_index))
     for idx, item in enumerate(stories_raw, start=1):
+        if idx < start_idx:
+            continue
         title = str(item["title"]).strip()
         url = str(item["url"]).strip()
         text = str(item["text"]).strip()
