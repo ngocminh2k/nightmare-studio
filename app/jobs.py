@@ -1410,17 +1410,19 @@ class JobRunner:
         from .mode_c import ASSET_KIND_BACKGROUND, ASSET_KIND_CHARACTER, scene_asset_key
 
         for bg in backgrounds:
-            label = str(bg.get("label") or "").strip()
+            label = str(bg.get("label") or "").strip() if isinstance(bg, dict) else str(bg).strip()
             if label:
                 expected_keys.add(scene_asset_key(ASSET_KIND_BACKGROUND, label))
         for char in characters:
-            cname = str(char.get("name") or "").strip()
+            cname = str(char.get("name") or "").strip() if isinstance(char, dict) else ""
             if cname:
                 expected_keys.add(scene_asset_key(ASSET_KIND_CHARACTER, cname))
-        for var in character_variants:
-            vlabel = str(var.get("label") or "").strip()
-            if vlabel:
-                expected_keys.add(scene_asset_key(ASSET_KIND_CHARACTER, vlabel))
+        if isinstance(character_variants, dict):
+            for char_name, var_list in character_variants.items():
+                for var in var_list or ():
+                    vname = str(var.get("variant") or "").strip() if isinstance(var, dict) else ""
+                    if vname:
+                        expected_keys.add(scene_asset_key(ASSET_KIND_CHARACTER, f"{char_name} {vname}"))
 
         missing_planned_assets = bool(
             approved_plan
