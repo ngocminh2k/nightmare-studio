@@ -49,6 +49,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--bgm", default="", help="Optional horror BGM track path (auto-detected when SFX/BGM enabled)")
     parser.add_argument("--no-bgm", action="store_true", help="Disable horror BGM auto-ducking bed")
     parser.add_argument("--bgm-volume", type=float, default=0.14, help="BGM volume before sidechain ducking")
+    parser.add_argument(
+        "--audio-driven",
+        action="store_true",
+        help="Match video clip durations to untouched Story voiceover (auto-enabled for audio_story + master_story_voiceover.wav).",
+    )
+    parser.add_argument(
+        "--video-driven",
+        action="store_true",
+        help="Force legacy video-driven sync (atempo audio to fit fixed EDL clips).",
+    )
     return parser.parse_known_args()[0]
 
 
@@ -63,6 +73,116 @@ def get_duration(path: Path) -> float:
         capture_output=True, text=True, check=True
     )
     return float(out.stdout.strip())
+
+
+def _build_story_timeline(
+    edl: list[dict],
+    audio_dir: Path,
+    alignment_path: Path,
+) -> list[dict]:
+    """Build continuous audio-driven timeline matching exact Story chunk/scene timings."""
+    span_by_scene: dict[int, float] = {}
+    if alignment_path.is_file():
+        align = json.loads(alignment_path.read_text(encoding="utf-8"))
+        for ch in align.get("chunks") or []:
+            for sp in ch.get("spans") or []:
+                sn = int(sp["scene_number"])
+                dur = max(0.25, float(sp["end_s"]) - float(sp["start_s"]))
+                span_by_scene[sn] = span_by_scene.get(sn, 0.0) + dur
+
+    timeline: list[dict] = []
+    curr_time = 0.0
+    for item in edl:
+        num = int(item["scene_number"])
+        audio_path = audio_dir / f"scene-{num:03d}.mp3"
+        if not audio_path.is_file():
+            raise SystemExit(f"Missing audio file for scene {num}: {audio_path}")
+        aud_dur = span_by_scene.get(num) or get_duration(audio_path)
+        edl_dur = (item["end_seconds"] - item["start_seconds"]) / item["playback_rate"]
+        timeline.append(
+            {
+                "scene_number": num,
+                "start_time": curr_time,
+                "end_time": curr_time + aud_dur,
+                "rendered_duration": aud_dur,
+                "edl_duration": edl_dur,
+                "audio_path": audio_path,
+                "audio_duration": aud_dur,
+            }
+        )
+        curr_time += aud_dur
+    return timeline
+
+
+def _fit_video_to_audio_timeline(
+    *,
+    final_no_vo: Path,
+    edl: list[dict],
+    timeline: list[dict],
+    temp_dir: Path,
+    out_video: Path,
+) -> Path:
+    """Conform each EDL video slice to its exact natural Story audio duration (zero audio speedup)."""
+    edl_start = 0.0
+    edl_windows: dict[int, tuple[float, float]] = {}
+    for item in edl:
+        sn = int(item["scene_number"])
+        dur = (item["end_seconds"] - item["start_seconds"]) / item["playback_rate"]
+        edl_windows[sn] = (edl_start, dur)
+        edl_start += dur
+
+    vconcat_lines: list[str] = []
+    for idx, item in enumerate(timeline, start=1):
+        sn = int(item["scene_number"])
+        target_dur = float(item["rendered_duration"])
+        src_start, src_dur = edl_windows[sn]
+        fitted = temp_dir / f"vfit-{sn:03d}.mp4"
+        extra = max(0.0, target_dur - src_dur)
+        if extra > 0.02:
+            vf = f"tpad=stop_mode=clone:stop_duration={extra + 0.25:.4f},fps=30,format=yuv420p"
+        else:
+            vf = "fps=30,format=yuv420p"
+        cmd = [
+            FFMPEG,
+            "-y",
+            "-ss",
+            f"{src_start:.4f}",
+            "-t",
+            f"{src_dur:.4f}",
+            "-i",
+            str(final_no_vo),
+            "-vf",
+            vf,
+            "-t",
+            f"{target_dur:.4f}",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            str(fitted),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"Failed fitting video for scene {sn}: {res.stderr[-500:]}")
+        vconcat_lines.append(f"file '{fitted.resolve().as_posix()}'")
+        if idx % 25 == 0 or idx == len(timeline):
+            print(f"  Conformed {idx}/{len(timeline)} video clips to natural Story voiceover...", flush=True)
+
+    vconcat_file = temp_dir / "concat_video.txt"
+    vconcat_file.write_text("\n".join(vconcat_lines) + "\n", encoding="utf-8")
+    res = subprocess.run(
+        [FFMPEG, "-y", "-f", "concat", "-safe", "0", "-i", str(vconcat_file), "-c", "copy", str(out_video)],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"Audio-driven video concat failed: {res.stderr[-500:]}")
+    return out_video
 
 
 def main() -> int:
@@ -90,91 +210,129 @@ def main() -> int:
     video_total_duration = get_duration(final_no_vo)
     print(f"Master video duration: {video_total_duration:.3f}s")
 
-    # Step 1: Calculate timeline boundaries for each scene
+    master_story_wav = out_dir / "master_story_voiceover.wav"
+    use_audio_driven = (not args.video_driven) and (
+        args.audio_driven or (audio_dir.name == "audio_story" and master_story_wav.is_file())
+    )
+
     t0 = time.time()
-    curr_time = 0.0
-    timeline: list[dict] = []
-
-    for item in edl:
-        num = item["scene_number"]
-        rend_dur = (item["end_seconds"] - item["start_seconds"]) / item["playback_rate"]
-        audio_path = audio_dir / f"scene-{num:03d}.mp3"
-        if not audio_path.is_file():
-            raise SystemExit(f"Missing audio file for scene {num}: {audio_path}")
-
-        audio_dur = get_duration(audio_path)
-        timeline.append({
-            "scene_number": num,
-            "start_time": curr_time,
-            "end_time": curr_time + rend_dur,
-            "rendered_duration": rend_dur,
-            "audio_path": audio_path,
-            "audio_duration": audio_dur,
-        })
-        curr_time += rend_dur
-
-    print(f"Timeline calculated: {len(timeline)} scenes spanning {curr_time:.3f}s")
-
-    # Step 2: Build master synchronized audio track via concat/pad script
-    # For each scene:
-    # - If audio > visual: use atempo to fit comfortably inside visual window
-    # - Pad audio with silence to exact visual window duration (rend_dur)
-    # - Then concat all 155 padded scene audio files seamlessly!
     temp_dir = out_dir / "_audio_temp"
     temp_dir.mkdir(parents=True, exist_ok=True)
-
-    concat_list = temp_dir / "concat_audio.txt"
-    concat_lines = []
-
-    print("\n[Step 1/4] Preparing per-scene padded audio segments...")
-    for idx, item in enumerate(timeline, start=1):
-        num = item["scene_number"]
-        src_audio = item["audio_path"]
-        dur = item["audio_duration"]
-        rend = item["rendered_duration"]
-
-        target_seg = temp_dir / f"seg-{num:03d}.wav"
-
-        # Check if tempo adjustment is needed
-        if dur > rend - 0.05:
-            speed = min(1.35, max(1.0, dur / max(0.5, rend - 0.1)))
-            filter_str = f"atempo={speed:.4f},apad=whole_dur={rend:.4f}"
-        else:
-            filter_str = f"apad=whole_dur={rend:.4f}"
-
-        cmd = [
-            FFMPEG, "-y", "-i", str(src_audio),
-            "-filter_complex", f"[0:a]{filter_str}[a]",
-            "-map", "[a]",
-            "-t", f"{rend:.4f}",
-            "-ar", "48000", "-ac", "2",
-            str(target_seg)
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode != 0:
-            raise RuntimeError(f"Failed to pad audio for scene {num}: {res.stderr[-500:]}")
-
-        concat_lines.append(f"file '{target_seg.resolve().as_posix()}'")
-        if idx % 25 == 0 or idx == len(timeline):
-            print(f"  Processed {idx}/{len(timeline)} scene audio segments...")
-
-    concat_list.write_text("\n".join(concat_lines), encoding="utf-8")
-
-    # Concat all segments into master_narration_track.wav
-    print("\n[Step 2/4] Concatenating full synchronized voiceover track...")
     master_track = out_dir / "master_synchronized_voiceover.wav"
-    concat_cmd = [
-        FFMPEG, "-y", "-f", "concat", "-safe", "0",
-        "-i", str(concat_list),
-        "-c", "copy",
-        str(master_track)
-    ]
-    res = subprocess.run(concat_cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        raise RuntimeError(f"Audio concatenation failed: {res.stderr[-500:]}")
+    video_source_for_mux = final_no_vo
 
-    master_track_dur = get_duration(master_track)
-    print(f"-> Master synchronized audio track created: {master_track_dur:.3f}s ({master_track.stat().st_size:,} bytes)")
+    if use_audio_driven and master_story_wav.is_file():
+        print("\n[Mode] AUDIO-DRIVEN STORY SYNC (100% untouched voiceover, zero atempo, video conforms to audio)")
+        timeline = _build_story_timeline(edl, audio_dir, out_dir / "story_alignment.json")
+        story_dur = get_duration(master_story_wav)
+        print(
+            f"Story timeline: {len(timeline)} scenes spanning {timeline[-1]['end_time']:.3f}s "
+            f"(master_story_voiceover.wav = {story_dur:.3f}s)"
+        )
+        print("\n[Step 1/4] Preparing untouched 48kHz stereo Story voiceover track...")
+        res = subprocess.run(
+            [
+                FFMPEG,
+                "-y",
+                "-i",
+                str(master_story_wav),
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-c:a",
+                "pcm_s16le",
+                str(master_track),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"Failed preparing Story master track: {res.stderr[-500:]}")
+        master_track_dur = get_duration(master_track)
+        print(f"-> Untouched Story audio track ready: {master_track_dur:.3f}s ({master_track.stat().st_size:,} bytes)")
+
+        print("\n[Step 2/4] Conforming video clip durations to natural Story voiceover (no audio speedup)...")
+        video_source_for_mux = _fit_video_to_audio_timeline(
+            final_no_vo=final_no_vo,
+            edl=edl,
+            timeline=timeline,
+            temp_dir=temp_dir,
+            out_video=out_dir / "final_no_voiceover_story.mp4",
+        )
+        print(f"-> Conformed video ready: {get_duration(video_source_for_mux):.3f}s ({video_source_for_mux.stat().st_size:,} bytes)")
+    else:
+        # Legacy video-driven mode (fits audio into fixed EDL video durations)
+        curr_time = 0.0
+        timeline = []
+        for item in edl:
+            num = item["scene_number"]
+            rend_dur = (item["end_seconds"] - item["start_seconds"]) / item["playback_rate"]
+            audio_path = audio_dir / f"scene-{num:03d}.mp3"
+            if not audio_path.is_file():
+                raise SystemExit(f"Missing audio file for scene {num}: {audio_path}")
+
+            audio_dur = get_duration(audio_path)
+            timeline.append({
+                "scene_number": num,
+                "start_time": curr_time,
+                "end_time": curr_time + rend_dur,
+                "rendered_duration": rend_dur,
+                "audio_path": audio_path,
+                "audio_duration": audio_dur,
+            })
+            curr_time += rend_dur
+
+        print(f"Timeline calculated: {len(timeline)} scenes spanning {curr_time:.3f}s")
+        concat_list = temp_dir / "concat_audio.txt"
+        concat_lines = []
+
+        print("\n[Step 1/4] Preparing per-scene padded audio segments...")
+        for idx, item in enumerate(timeline, start=1):
+            num = item["scene_number"]
+            src_audio = item["audio_path"]
+            dur = item["audio_duration"]
+            rend = item["rendered_duration"]
+
+            target_seg = temp_dir / f"seg-{num:03d}.wav"
+
+            if dur > rend - 0.05:
+                speed = min(1.35, max(1.0, dur / max(0.5, rend - 0.1)))
+                filter_str = f"atempo={speed:.4f},apad=whole_dur={rend:.4f}"
+            else:
+                filter_str = f"apad=whole_dur={rend:.4f}"
+
+            cmd = [
+                FFMPEG, "-y", "-i", str(src_audio),
+                "-filter_complex", f"[0:a]{filter_str}[a]",
+                "-map", "[a]",
+                "-t", f"{rend:.4f}",
+                "-ar", "48000", "-ac", "2",
+                str(target_seg)
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if res.returncode != 0:
+                raise RuntimeError(f"Failed to pad audio for scene {num}: {res.stderr[-500:]}")
+
+            concat_lines.append(f"file '{target_seg.resolve().as_posix()}'")
+            if idx % 25 == 0 or idx == len(timeline):
+                print(f"  Processed {idx}/{len(timeline)} scene audio segments...")
+
+        concat_list.write_text("\n".join(concat_lines), encoding="utf-8")
+
+        print("\n[Step 2/4] Concatenating full synchronized voiceover track...")
+        concat_cmd = [
+            FFMPEG, "-y", "-f", "concat", "-safe", "0",
+            "-i", str(concat_list),
+            "-c", "copy",
+            str(master_track)
+        ]
+        res = subprocess.run(concat_cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"Audio concatenation failed: {res.stderr[-500:]}")
+
+        master_track_dur = get_duration(master_track)
+        print(f"-> Master synchronized audio track created: {master_track_dur:.3f}s ({master_track.stat().st_size:,} bytes)")
 
     # Optional Step 2b: Mix curated SFX cues + auto-ducked dark horror BGM bed
     sfx_plan_path = Path(args.sfx_plan) if args.sfx_plan else (out_dir / "sfx_plan.json")
@@ -219,7 +377,7 @@ def main() -> int:
 
     mux_cmd = [
         FFMPEG, "-y",
-        "-i", str(final_no_vo),
+        "-i", str(video_source_for_mux),
         "-i", str(master_track),
         "-map", "0:v:0",
         "-map", "1:a:0",
@@ -254,7 +412,7 @@ def main() -> int:
             FFMPEG, "-y",
             "-ss", f"{start_t:.4f}",
             "-t", f"{dur:.4f}",
-            "-i", str(final_no_vo),
+            "-i", str(video_source_for_mux),
             "-ss", f"{start_t:.4f}",
             "-t", f"{dur:.4f}",
             "-i", str(master_track),
