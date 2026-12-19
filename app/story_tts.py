@@ -416,11 +416,15 @@ def render_story_chunk(
         return body
 
     url = f"{base_url.rstrip('/')}/audiobook/preview"
-    attempts = [
+    raw_attempts = [
         _build_payload(chunk.text, use_trim=trim_edges, use_emo=emo_text),
         _build_payload(chunk.text, use_trim=False, use_emo=None),
         _build_payload(_simplify_chunk_markup(chunk.text), use_trim=False, use_emo=None),
     ]
+    attempts: list[dict[str, Any]] = []
+    for candidate in raw_attempts:
+        if candidate not in attempts:
+            attempts.append(candidate)
     resp = None
     for idx, payload in enumerate(attempts):
         resp = httpx.post(url, headers=req_headers, json=payload, timeout=timeout)

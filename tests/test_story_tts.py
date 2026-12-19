@@ -194,7 +194,7 @@ def test_render_story_chunk_retries_simplified_markup_on_http_500(tmp_path: Path
     audio_resp.content = b"RIFF" + b"\x00" * 5000
 
     with (
-        patch("app.story_tts.httpx.post", side_effect=[err_resp, err_resp, ok_resp]) as mock_post,
+        patch("app.story_tts.httpx.post", side_effect=[err_resp, ok_resp]) as mock_post,
         patch("app.story_tts.httpx.get", return_value=audio_resp),
     ):
         result = render_story_chunk(
@@ -205,7 +205,7 @@ def test_render_story_chunk_retries_simplified_markup_on_http_500(tmp_path: Path
         )
 
     assert result["duration_s"] == pytest.approx(3.5)
-    assert mock_post.call_count == 3
+    assert mock_post.call_count == 2
     last_text = mock_post.call_args_list[-1].kwargs["json"]["text"]
     assert "[emphasis]" not in last_text
     assert "[emotion:dread]" in last_text
