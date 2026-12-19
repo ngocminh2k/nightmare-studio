@@ -377,6 +377,16 @@ def _simplify_chunk_markup(text: str) -> str:
     return re.sub(r"[ \t]{2,}", " ", simplified).strip()
 
 
+def _flatten_chunk_markup(text: str) -> str:
+    """Last-resort fallback: collapse split single-word spans across lines into continuous prose."""
+    lines = text.splitlines()
+    header = lines[0] if lines and lines[0].startswith("#") else "# Story"
+    body_lines = lines[1:] if lines and lines[0].startswith("#") else lines
+    plain = strip_story_tags(" ".join(body_lines))
+    plain = re.sub(r"\s+", " ", plain).strip()
+    return f"{header}\n\n[voice:Narrator] {plain}"
+
+
 def render_story_chunk(
     chunk: StoryChunk,
     *,
@@ -420,6 +430,7 @@ def render_story_chunk(
         _build_payload(chunk.text, use_trim=trim_edges, use_emo=emo_text),
         _build_payload(chunk.text, use_trim=False, use_emo=None),
         _build_payload(_simplify_chunk_markup(chunk.text), use_trim=False, use_emo=None),
+        _build_payload(_flatten_chunk_markup(chunk.text), use_trim=False, use_emo=None),
     ]
     attempts: list[dict[str, Any]] = []
     for candidate in raw_attempts:
