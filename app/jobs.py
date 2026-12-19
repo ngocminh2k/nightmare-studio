@@ -1406,6 +1406,22 @@ class JobRunner:
         )
         approved_plan = self._load_approved_art_prompt_plan(context["output_dir"])
         existing_asset_keys = asset_key_map(art_assets)
+        expected_keys: set[str] = set()
+        from .mode_c import ASSET_KIND_BACKGROUND, ASSET_KIND_CHARACTER, scene_asset_key
+
+        for bg in backgrounds:
+            label = str(bg.get("label") or "").strip()
+            if label:
+                expected_keys.add(scene_asset_key(ASSET_KIND_BACKGROUND, label))
+        for char in characters:
+            cname = str(char.get("name") or "").strip()
+            if cname:
+                expected_keys.add(scene_asset_key(ASSET_KIND_CHARACTER, cname))
+        for var in character_variants:
+            vlabel = str(var.get("label") or "").strip()
+            if vlabel:
+                expected_keys.add(scene_asset_key(ASSET_KIND_CHARACTER, vlabel))
+
         missing_planned_assets = bool(
             approved_plan
             and any(
@@ -1413,7 +1429,8 @@ class JobRunner:
                 for entry in approved_plan
             )
         )
-        if not art_assets or missing_planned_assets:
+        missing_expected_assets = bool(expected_keys and any(k not in existing_asset_keys for k in expected_keys))
+        if not art_assets or missing_planned_assets or missing_expected_assets:
             # Nếu PO đã duyệt trước kế hoạch prompt ảnh (`art_prompt_plan.json`
             # có `"approved": true`) thì gửi ĐÚNG các prompt đã duyệt đó.
             art_assets = pipeline.make_art_set(

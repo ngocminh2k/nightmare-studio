@@ -88,9 +88,9 @@ providers:
       type: header
       name: x-goog-api-key
       value: "${GEMINI_API_KEY}"
-    text_path: "/v1beta/interactions"
-    image_path: "/v1beta/interactions"
-    fallback_text_path: "/v1beta/models/{model}:generateContent"
+    text_path: "${NIGHTMARE_GEMINI_TEXT_PATH:-/v1beta/interactions}"
+    image_path: "${NIGHTMARE_GEMINI_IMAGE_PATH:-/v1beta/interactions}"
+    fallback_text_path: "${NIGHTMARE_GEMINI_FALLBACK_TEXT_PATH:-/v1beta/models/{model}:generateContent}"
     api_revision: "2026-05-20"
     # Model mặc định đã verify trả 200 (2026-12-17). LƯU Ý: `gemini-3.8-flash-lite`
     # trả 404 "not found for API version v1beta" — đừng dùng.

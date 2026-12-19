@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
 import json
 from typing import Any, Mapping
 
@@ -288,6 +289,15 @@ class GeminiAdapter:
     ) -> tuple[bytes, dict[str, Any], str]:
         """Trả về ``(png_bytes, raw_response, model)`` cho một lời gọi sinh ảnh."""
         target_model = str(model or self.image_model)
+        if ":generateContent" in self.image_path:
+            return self._generate_content_image(
+                prompt,
+                target_model=target_model,
+                aspect_ratio=aspect_ratio,
+                image_size=image_size,
+                background=background,
+                mime_type=mime_type,
+            )
         url = join_url(self.base_url, self.image_path)
         payload = {
             "model": target_model,
@@ -309,6 +319,81 @@ class GeminiAdapter:
         )
         document = self._decode(raw)
         return self._image_bytes_of(document), document, target_model
+
+    def _generate_content_image(
+        self,
+        prompt: str,
+        *,
+        target_model: str,
+        aspect_ratio: str,
+        image_size: str,
+        background: str,
+        mime_type: str,
+    ) -> tuple[bytes, dict[str, Any], str]:
+        """Vertex AI / Google Cloud Console `:generateContent` image generation."""
+        effective_prompt = str(prompt).strip()
+        want_transparent = str(background).strip().lower() == "transparent"
+        if want_transparent:
+            effective_prompt = (
+                f"{effective_prompt}\n\n"
+                "ISOLATION REQUIREMENT: Place the subject cleanly isolated on a flat, uniform, solid pure "
+                "chroma-green (#00FF00) studio backdrop with crisp outer ink contours, zero background scenery, "
+                "zero floor shadows, and zero green glow on the subject."
+            )
+        url = join_url(self.base_url, self.image_path.replace("{model}", target_model))
+        payload = {
+            "contents": [{"role": "user", "parts": [{"text": effective_prompt}]}],
+            "generationConfig": {
+                "responseModalities": ["IMAGE"],
+                "imageConfig": {
+                    "aspectRatio": str(aspect_ratio),
+                    "imageSize": str(image_size),
+                    "imageOutputOptions": {"mimeType": str(mime_type)},
+                },
+            },
+        }
+        raw = http_post_json(
+            url,
+            payload,
+            headers=self.build_headers(),
+            timeout_s=self.timeout_s,
+            provider_id=self.provider_id,
+        )
+        document = self._decode(raw)
+        img_bytes = self._candidate_image_bytes_of(document)
+        if want_transparent:
+            img_bytes = _extract_transparent_rgba(img_bytes)
+        return img_bytes, document, target_model
+
+    @staticmethod
+    def _candidate_image_bytes_of(document: Mapping[str, Any]) -> bytes:
+        candidates = document.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            raise ProviderBadOutput(
+                "gemini: generateContent image response không có candidates[].",
+                provider_id="gemini",
+            )
+        for cand in candidates:
+            content = cand.get("content") if isinstance(cand, Mapping) else None
+            parts = content.get("parts") if isinstance(content, Mapping) else None
+            if not isinstance(parts, list):
+                continue
+            for part in parts:
+                if not isinstance(part, Mapping):
+                    continue
+                inline = part.get("inlineData") or part.get("inline_data")
+                if isinstance(inline, Mapping) and isinstance(inline.get("data"), str) and inline["data"]:
+                    try:
+                        return base64.b64decode(inline["data"], validate=True)
+                    except (binascii.Error, ValueError) as exc:
+                        raise ProviderBadOutput(
+                            f"gemini: inlineData ảnh base64 không giải mã được ({exc}).",
+                            provider_id="gemini",
+                        ) from exc
+        raise ProviderBadOutput(
+            "gemini: không tìm thấy inlineData ảnh trong candidates[].content.parts[].",
+            provider_id="gemini",
+        )
 
     # -- internals --------------------------------------------------------
 
@@ -406,6 +491,71 @@ class GeminiAdapter:
             "gemini: không tìm thấy ảnh trong steps[] → model_output → content[] → image → data.",
             provider_id="gemini",
         )
+
+
+def _extract_transparent_rgba(raw_bytes: bytes) -> bytes:
+    """Convert a solid/chroma-backdrop RGB image from Vertex AI into a crisp RGBA transparent PNG."""
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    img = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
+    arr = np.array(img, dtype=np.uint8)
+    # If image already has meaningful transparency, return as-is.
+    if float((arr[:, :, 3] < 20).mean()) > 0.05:
+        return raw_bytes
+
+    rgb = arr[:, :, :3].astype(np.float32)
+    h, w = rgb.shape[:2]
+    # Sample dominant corner backdrop color from 4 corners
+    corners = np.concatenate(
+        [
+            rgb[:8, :8].reshape(-1, 3),
+            rgb[:8, -8:].reshape(-1, 3),
+            rgb[-8:, :8].reshape(-1, 3),
+            rgb[-8:, -8:].reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    bg_color = np.median(corners, axis=0)
+    is_green_screen = bool(bg_color[1] > 140 and bg_color[1] - max(bg_color[0], bg_color[2]) > 50)
+
+    dist = np.linalg.norm(rgb - bg_color, axis=2)
+    if is_green_screen:
+        green_excess = rgb[:, :, 1] - np.maximum(rgb[:, :, 0], rgb[:, :, 2])
+        bg_candidate = ((dist < 115.0) | (green_excess > 45.0)).astype(np.uint8)
+    else:
+        bg_candidate = (dist < 42.0).astype(np.uint8)
+
+    # Flood-fill ONLY background connected to the outer borders so interior subject colors stay intact
+    num_labels, labels = cv2.connectedComponents(bg_candidate, connectivity=4)
+    border_labels = set(np.unique(labels[0, :]).tolist())
+    border_labels.update(np.unique(labels[h - 1, :]).tolist())
+    border_labels.update(np.unique(labels[:, 0]).tolist())
+    border_labels.update(np.unique(labels[:, w - 1]).tolist())
+    border_labels.discard(0)
+
+    bg_mask = np.isin(labels, list(border_labels))
+    alpha = np.where(bg_mask, 0, 255).astype(np.uint8)
+
+    # Soften 1px silhouette edge and suppress chroma-green spill on edge pixels
+    edge_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    fg_eroded = cv2.erode(alpha, edge_kernel, iterations=1)
+    edge_band = (alpha > 0) & (fg_eroded == 0)
+    if is_green_screen and np.any(edge_band):
+        r_ch = arr[:, :, 0]
+        g_ch = arr[:, :, 1]
+        b_ch = arr[:, :, 2]
+        max_rb = np.maximum(r_ch, b_ch)
+        arr[:, :, 1] = np.where(edge_band & (g_ch > max_rb), max_rb, g_ch)
+
+    alpha = cv2.GaussianBlur(alpha, (3, 3), 0.6)
+    alpha = np.where(bg_mask, 0, alpha).astype(np.uint8)
+    arr[:, :, 3] = alpha
+
+    buf = io.BytesIO()
+    Image.fromarray(arr, mode="RGBA").save(buf, format="PNG")
+    return buf.getvalue()
 
 
 __all__ = ["GeminiAdapter"]

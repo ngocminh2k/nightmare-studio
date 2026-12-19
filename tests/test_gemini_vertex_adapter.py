@@ -1,0 +1,112 @@
+"""Unit tests for Google Cloud Vertex AI `:generateContent` support in GeminiAdapter."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+from unittest.mock import patch
+
+from PIL import Image
+
+from app.platform.adapters.gemini import GeminiAdapter
+
+
+def _make_chroma_png_bytes() -> bytes:
+    """Create a 64x64 RGB PNG with pure #00FF00 backdrop and a dark crimson square in center."""
+    img = Image.new("RGB", (64, 64), (0, 255, 0))
+    for y in range(16, 48):
+        for x in range(16, 48):
+            img.putpixel((x, y), (140, 20, 30))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_vertex_generate_image_transparent_converts_chroma_to_rgba():
+    adapter = GeminiAdapter(
+        "gemini",
+        base_url="https://aiplatform.googleapis.com",
+        image_path="/v1beta1/projects/test-proj/locations/global/publishers/google/models/{model}:generateContent",
+        image_model="gemini-nano-banana-3",
+    )
+    raw_png = _make_chroma_png_bytes()
+    response_body = json.dumps(
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "inlineData": {
+                                    "mimeType": "image/png",
+                                    "data": base64.b64encode(raw_png).decode("ascii"),
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    ).encode("utf-8")
+
+    with patch("app.platform.adapters.gemini.http_post_json", return_value=response_body) as mock_post:
+        out_bytes, doc, model = adapter.generate_image(
+            "A noir detective standing",
+            aspect_ratio="1:1",
+            image_size="2K",
+            background="transparent",
+        )
+
+    assert model == "gemini-nano-banana-3"
+    assert "candidates" in doc
+    called_url, called_payload = mock_post.call_args[0][0], mock_post.call_args[0][1]
+    assert called_url.endswith("/models/gemini-nano-banana-3:generateContent")
+    assert called_payload["generationConfig"]["responseModalities"] == ["IMAGE"]
+    assert called_payload["generationConfig"]["imageConfig"]["aspectRatio"] == "1:1"
+    assert called_payload["generationConfig"]["imageConfig"]["imageSize"] == "2K"
+
+    out_img = Image.open(io.BytesIO(out_bytes))
+    assert out_img.mode == "RGBA"
+    # Corner backdrop pixel is fully transparent
+    assert out_img.getpixel((2, 2))[3] == 0
+    # Center subject pixel remains fully opaque
+    assert out_img.getpixel((32, 32))[3] == 255
+
+
+def test_vertex_generate_image_opaque_preserves_rgb_bytes():
+    adapter = GeminiAdapter(
+        "gemini",
+        base_url="https://aiplatform.googleapis.com",
+        image_path="/v1beta1/projects/test-proj/locations/global/publishers/google/models/{model}:generateContent",
+        image_model="gemini-nano-banana-3",
+    )
+    raw_png = _make_chroma_png_bytes()
+    response_body = json.dumps(
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "inlineData": {
+                                    "mimeType": "image/png",
+                                    "data": base64.b64encode(raw_png).decode("ascii"),
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    ).encode("utf-8")
+
+    with patch("app.platform.adapters.gemini.http_post_json", return_value=response_body):
+        out_bytes, _, _ = adapter.generate_image(
+            "Dark rainy hallway",
+            aspect_ratio="16:9",
+            image_size="2K",
+            background="opaque",
+        )
+
+    assert out_bytes == raw_png
