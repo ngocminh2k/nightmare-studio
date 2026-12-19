@@ -61,7 +61,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--tts-host", default="http://192.168.1.74:3901")
     parser.add_argument("--tts-pin-file", default="", help="Optional file containing 6-digit VoiceStudio LAN PIN.")
     parser.add_argument("--render-workers", type=int, default=2)
-    parser.add_argument("--voice", default=os.environ.get("NIGHTMARE_AUDIO_VOICE", "mrkane"))
+    parser.add_argument("--voice", default=os.environ.get("NIGHTMARE_STORY_VOICE", "mrkane_v2"))
+    parser.add_argument(
+        "--tts-mode",
+        choices=("story", "scene"),
+        default="story",
+        help="TTS mode: 'story' uses LLM Story markup + VoiceStudio /audiobook/preview (default); 'scene' uses per-scene CosyVoice 3.",
+    )
     return parser.parse_args()
 
 
@@ -141,13 +147,19 @@ def _produce_single_episode(
     tts_urls: str,
     voice: str,
     render_workers: int,
+    tts_mode: str = "story",
 ) -> Path:
     ep = repo.get_episode(ep_id)
     out_dir = (project_root / "data" / "outputs" / ep_id).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    final_master = out_dir / "final_master_with_voiceover_cosyvoice.mp4"
+    master_name = (
+        "final_master_with_voiceover_story.mp4"
+        if tts_mode == "story"
+        else "final_master_with_voiceover_cosyvoice.mp4"
+    )
+    final_master = out_dir / master_name
     if final_master.is_file() and final_master.stat().st_size > 1_000_000:
-        print(f"SKIP {ep_id} ({ep['title']}): final CosyVoice master already exists.", flush=True)
+        print(f"SKIP {ep_id} ({ep['title']}): final master ({master_name}) already exists.", flush=True)
         return final_master
 
     print(f"\n{'=' * 72}\nPRODUCING EPISODE: {ep['title']} ({ep_id})\n{'=' * 72}", flush=True)
@@ -233,10 +245,26 @@ def _produce_single_episode(
         repo.upsert_spec(ep_id, sn, spec, template=spec["template"])
         specs[sn] = spec
 
-    # 4. Run CosyVoice 3 TTS (RTX 3060) AND HyperFrames video clip rendering IN PARALLEL!
-    print(f"Launching parallel CosyVoice 3 TTS + HyperFrames ({len(scenes)} scenes)...", flush=True)
-    tts_proc = subprocess.Popen(
-        [
+    # 4. Run VoiceStudio TTS (Story or per-scene CosyVoice 3 on RTX 3060) AND HyperFrames IN PARALLEL!
+    if tts_mode == "story":
+        print(f"Launching parallel LLM Story Markup + VoiceStudio Story TTS + HyperFrames ({len(scenes)} scenes)...", flush=True)
+        tts_cmd = [
+            sys.executable,
+            str(project_root / "scripts" / "regenerate-mrkane-story.py"),
+            "--episode-id",
+            ep_id,
+            "--url",
+            tts_urls.split(",")[0].strip(),
+            "--voice",
+            voice,
+            "--max-chars",
+            "1000",
+            "--no-sync",
+        ]
+        audio_dir_name = "audio_story"
+    else:
+        print(f"Launching parallel CosyVoice 3 TTS + HyperFrames ({len(scenes)} scenes)...", flush=True)
+        tts_cmd = [
             sys.executable,
             str(project_root / "scripts" / "regenerate-mrkane-cosyvoice.py"),
             "--episode-id",
@@ -251,7 +279,8 @@ def _produce_single_episode(
             "0.3",
             "--no-sync",
         ]
-    )
+        audio_dir_name = "audio_cosyvoice"
+    tts_proc = subprocess.Popen(tts_cmd)
 
     assets_root = out_dir / "assets"
     clips_dir = out_dir / "clips"
@@ -315,9 +344,9 @@ def _produce_single_episode(
             "--episode-id",
             ep_id,
             "--audio-dir",
-            "audio_cosyvoice",
+            audio_dir_name,
             "--output-name",
-            "final_master_with_voiceover_cosyvoice.mp4",
+            master_name,
         ],
         check=False,
     )
@@ -366,6 +395,7 @@ def main() -> int:
                 tts_urls=tts_urls,
                 voice=args.voice,
                 render_workers=args.render_workers,
+                tts_mode=args.tts_mode,
             )
             results.append({"index": idx, "episode_id": ep["id"], "title": title, "status": "ok", "master": str(master)})
         except Exception as exc:
