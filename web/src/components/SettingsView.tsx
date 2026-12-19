@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { messageOf, request, useResource } from "../lib/api";
 import { stamp } from "../lib/format";
@@ -9,22 +9,18 @@ import { KeyValue } from "./ui/DataTable";
 import { Field, Panel, PanelHead } from "./ui/Panel";
 import { EmptyState, ErrorNote, StateBadge } from "./ui/State";
 
-/** Settings (`/settings`): live editable studio configuration for Mode A (Flow) + Mode B (GPU) + Schedule + Kill Switch. */
+/** Settings (`/settings`): live editable studio configuration for Mode A (Flow) + Mode B (GPU) + Mode C (Gemini) + Schedule + Kill Switch. */
 export function SettingsView() {
   const settings = useResource<SettingsPayload>("settings", { pollMs: 30_000 });
   const data = settings.data;
 
-  const [form, setForm] = useState<EditableSettingsConfig | null>(null);
+  const [draftForm, setForm] = useState<EditableSettingsConfig | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState("");
   const [saveErr, setSaveErr] = useState("");
   const [togglingKill, setTogglingKill] = useState(false);
 
-  useEffect(() => {
-    if (data?.editable_config && !form) {
-      setForm(data.editable_config);
-    }
-  }, [data?.editable_config, form]);
+  const form = draftForm ?? data?.editable_config ?? null;
 
   const saveConfig = async () => {
     if (!form) return;
@@ -73,12 +69,12 @@ export function SettingsView() {
     <>
       <ErrorNote message={settings.error || saveErr} />
 
-      {/* 1. Editable Studio Configuration (Mode A + Mode B + Schedule + Thresholds) */}
+      {/* 1. Editable Studio Configuration (Mode A + Mode B + Mode C + Schedule + Thresholds) */}
       <Panel className="block" ariaLabel="Cấu hình trực tiếp">
         <div className="panel-head" style={{ alignItems: "center", flexWrap: "wrap" }}>
           <div>
             <p className="eyebrow">Cấu hình vận hành (Ghi thẳng YAML &amp; studio.db)</p>
-            <h2>Chế độ sản xuất Mode A / Mode B · Lịch đăng · Ngưỡng Channel Manager</h2>
+            <h2>Chế độ sản xuất Mode A / Mode B / Mode C · Lịch đăng · Ngưỡng Channel Manager</h2>
           </div>
           <div className="row wrap">
             {saveMsg ? <span className="notice">{saveMsg}</span> : null}
@@ -91,15 +87,16 @@ export function SettingsView() {
         {form ? (
           <div className="columns-2">
             <div className="stack">
-              <Field label="Chế độ sản xuất mặc định (Cả Mode A & Mode B đều hoạt động)">
+              <Field label="Chế độ sản xuất mặc định (Cả Mode A, Mode B & Mode C đều hoạt động)">
                 <select
                   value={form.default_production_mode}
                   onChange={(e) =>
-                    setForm({ ...form, default_production_mode: e.target.value as "code" | "flow" })
+                    setForm({ ...form, default_production_mode: e.target.value as "code" | "flow" | "gemini" })
                   }
                 >
                   <option value="code">Mode B — HyperFrames GPU + 8-Agent (0 Flow credit)</option>
                   <option value="flow">Mode A — Google Flow / FlowKit (AI Video điện ảnh)</option>
+                  <option value="gemini">Mode C — Gemini API trực tiếp (code + LLM, 0 Flow credit)</option>
                 </select>
               </Field>
 

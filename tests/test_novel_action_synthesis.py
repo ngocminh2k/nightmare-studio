@@ -75,7 +75,9 @@ def test_register_and_discover_novel_action_template_dynamically(tmp_path: Path)
 
 def test_register_novel_action_template_rejects_broken_contract(tmp_path: Path) -> None:
     with pytest.raises(TemplateContractError):
-        register_novel_action_template("bad_tpl", "<html><body>No composition root</body></html>", templates_dir=tmp_path)
+        register_novel_action_template(
+            "bad_tpl", "<html><body>No composition root</body></html>", templates_dir=tmp_path
+        )
 
 
 def test_build_dynamic_scene_spec_fails_fast_on_missing_asset(tmp_path: Path) -> None:

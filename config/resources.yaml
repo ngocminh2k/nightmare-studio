@@ -27,6 +27,11 @@ resources:
     concurrency: 2
     reason: "HyperFrames CPU-bound, không đụng Flow/GPU"
 
+  gemini.api:
+    concurrency: 1
+    cooldown_s: 2
+    reason: "Gemini API quota theo RPM; 1 lời gọi tại 1 thời điểm (D-138)"
+
   ffmpeg.mix:
     concurrency: 2
     reason: "CPU/IO"
@@ -41,6 +46,7 @@ resources:
 
 rationale: >
   Mọi nút thắt của dự án là tài nguyên vật lý, không phải số tập chạy song song: một
-  Google account, một flowkit, một GPU 4GB, một writer SQLite. Khai báo ở đây để 3 tập
+  Google account, một flowkit, một GPU 4GB, một writer SQLite, một Gemini API key
+  (quota tính theo RPM — 1 lời gọi tại 1 thời điểm). Khai báo ở đây để 3 tập
   chạy được cùng lúc ở các stage KHÁC tài nguyên, còn stage cùng tài nguyên thì xếp hàng
   FIFO — thay cho ThreadPoolExecutor tạo mới mỗi lần gọi (app/jobs.py:906).

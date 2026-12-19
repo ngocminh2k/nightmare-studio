@@ -33,7 +33,7 @@ CONFIG_DIR_ENV = "NIGHTMARE_CONFIG_DIR"
 ALLOW_SYNTHETIC_ENV = "NIGHTMARE_ALLOW_SYNTHETIC_MEDIA"
 
 #: Adapter kinds the platform ships (P-4: adding a vendor is a YAML block, not a class).
-ADAPTER_KINDS = frozenset({"openai_compatible", "http_json", "command"})
+ADAPTER_KINDS = frozenset({"openai_compatible", "http_json", "command", "gemini", "router_text"})
 
 #: Allowed rule severities. `block` stops the stage, `warn` continues, `log` records only.
 SEVERITIES = frozenset({"block", "warn", "log"})
@@ -114,7 +114,10 @@ def is_secret_key(key: str) -> bool:
 def mask_secrets(value: Any) -> Any:
     """Recursively replace credential values with ``***`` (safe for repr/logs)."""
     if isinstance(value, Mapping):
-        return {key: (MASK if is_secret_key(str(key)) and item not in (None, "") else mask_secrets(item)) for key, item in value.items()}
+        return {
+            key: (MASK if is_secret_key(str(key)) and item not in (None, "") else mask_secrets(item))
+            for key, item in value.items()
+        }
     if isinstance(value, (list, tuple)):
         return [mask_secrets(item) for item in value]
     return value
@@ -429,15 +432,21 @@ class CharacterIdentityConfig:
 class ImageRulesConfig:
     """Prompt copy sent to the LLM / Nano Banana (art direction wording).
 
-    Replaces the ``NANOBANANA_IMAGE_RULES`` / ``NANOBANANA_NEGATIVE_PROMPT`` /
-    ``NANOBANANA_STYLE_LOCK`` / ``VICTOR_KANE_CHARACTER_SPEC`` literals in
+    Replaces the ``NANOBANANA_IMAGE_RULES`` / ``NANOBANANA_STYLE_LOCK`` /
+    ``VICTOR_KANE_CHARACTER_SPEC`` literals in
     ``app/nanobanana_prompt_rules.py``.
+
+    **Không có ``negative_prompt``** (D-150): Nano Banana không có field negative
+    prompt, và viết "no X" vào prompt khiến model vẫn đọc thấy "X". Mọi ràng
+    buộc "tránh" được diễn đạt bằng positive framing.
     """
 
     image_rules: str = ""
-    negative_prompt: str = ""
     style_lock: str = ""
     character_spec: str = ""
+    background_prompt_guide: str = ""
+    character_prompt_guide: str = ""
+    prompt_output_format: str = ""
     source: str = ""
 
 
@@ -569,7 +578,9 @@ class _Context:
                 f"Cách sửa: sửa cú pháp YAML của file này (thường là thụt lề hoặc dấu ':' thiếu)."
             ) from exc
         except OSError as exc:
-            raise ConfigError(f"{self.rel(path)}: không đọc được file ({exc}). Cách sửa: kiểm tra quyền đọc file.") from exc
+            raise ConfigError(
+                f"{self.rel(path)}: không đọc được file ({exc}). Cách sửa: kiểm tra quyền đọc file."
+            ) from exc
         if raw is None:
             raise ConfigError(
                 f"{self.rel(path)}: file rỗng. Cách sửa: thêm `version: 1` và nội dung cấu hình bắt buộc."
@@ -624,8 +635,7 @@ def _as_mapping(ctx: _Context, path: Path, key_path: str, raw: Any) -> Mapping[s
         raise ctx.error(
             path,
             key_path,
-            "phải là mapping (key: value) nhưng đang là "
-            f"{type(raw).__name__}",
+            f"phải là mapping (key: value) nhưng đang là {type(raw).__name__}",
             "sửa thành các dòng `ten_khoa: gia_tri`.",
         )
     return raw
@@ -657,7 +667,9 @@ def _require_number(ctx: _Context, path: Path, key_path: str, raw: Any, *, fix: 
     return float(raw)
 
 
-def _str_tuple(ctx: _Context, path: Path, key_path: str, raw: Any, *, fix: str, allow_scalar: bool = True) -> tuple[str, ...]:
+def _str_tuple(
+    ctx: _Context, path: Path, key_path: str, raw: Any, *, fix: str, allow_scalar: bool = True
+) -> tuple[str, ...]:
     if allow_scalar and isinstance(raw, str):
         raw = [raw]
     if not isinstance(raw, list) or any(not isinstance(item, str) or not item.strip() for item in raw):
@@ -721,9 +733,7 @@ def _normalize_condition(ctx: _Context, path: Path, key_path: str, raw: Any) -> 
         if not raw:
             raise ctx.error(path, key_path, "danh sách điều kiện rỗng", "thêm ít nhất một điều kiện con.")
         return {
-            "all_of": [
-                _normalize_condition(ctx, path, f"{key_path}[{index}]", item) for index, item in enumerate(raw)
-            ]
+            "all_of": [_normalize_condition(ctx, path, f"{key_path}[{index}]", item) for index, item in enumerate(raw)]
         }
     if not isinstance(raw, dict):
         raise ctx.error(
@@ -1086,7 +1096,10 @@ def _parse_providers(
         )
         if "base_url" in block and not isinstance(block["base_url"], str):
             raise ctx.error(
-                path, f"{key_path}.base_url", "phải là chuỗi", 'ví dụ `base_url: "${NIGHTMARE_FLOWKIT_URL:-http://127.0.0.1:8100}"`.'
+                path,
+                f"{key_path}.base_url",
+                "phải là chuỗi",
+                'ví dụ `base_url: "${NIGHTMARE_FLOWKIT_URL:-http://127.0.0.1:8100}"`.',
             )
         argv: tuple[str, ...] = ()
         if "argv" in block:
@@ -1109,7 +1122,7 @@ def _parse_providers(
                 path,
                 f"{key_path}.base_url",
                 "bị thiếu",
-                "thêm `base_url`, có thể dùng biến môi trường: \"${NIGHTMARE_FLOWKIT_URL:-http://127.0.0.1:8100}\".",
+                'thêm `base_url`, có thể dùng biến môi trường: "${NIGHTMARE_FLOWKIT_URL:-http://127.0.0.1:8100}".',
             )
 
         settings = dict(block)
@@ -1192,9 +1205,7 @@ def _parse_providers(
     return MappingProxyType(providers), MappingProxyType(routes), media_modes
 
 
-def _parse_media_modes(
-    ctx: _Context, path: Path, raw: Mapping[str, Any]
-) -> Mapping[str, Mapping[str, Any]]:
+def _parse_media_modes(ctx: _Context, path: Path, raw: Mapping[str, Any]) -> Mapping[str, Mapping[str, Any]]:
     """Parse the `media_modes` block: mode name → the media provider it serves.
 
     These are the seven legacy media implementations that used to live in a
@@ -1632,9 +1643,7 @@ def _parse_character_identity(ctx: _Context) -> CharacterIdentityConfig:
     name_replacement = doc.get("name_replacement", "the figure")
     if not isinstance(name_replacement, str) or not name_replacement.strip():
         raise ctx.error(path, "name_replacement", "phải là chuỗi khác rỗng", "dùng `name_replacement: the figure`.")
-    reference_clause = doc.get(
-        "reference_clause", ", matching reference image character identity"
-    )
+    reference_clause = doc.get("reference_clause", ", matching reference image character identity")
     if not isinstance(reference_clause, str):
         raise ctx.error(path, "reference_clause", "phải là chuỗi", "dùng `reference_clause: ', matching ...'`.")
     costume_clause = doc.get("costume_clause", "")
@@ -1665,13 +1674,6 @@ def _parse_image_rules(ctx: _Context) -> ImageRulesConfig:
         doc.get("image_rules"),
         fix="khai báo khối luật prompt (multi-line string) cho storyboard LLM.",
     )
-    negative_prompt = _require_text(
-        ctx,
-        path,
-        "negative_prompt",
-        doc.get("negative_prompt"),
-        fix="khai báo negative prompt cho Nano Banana.",
-    )
     style_lock = _require_text(
         ctx,
         path,
@@ -1686,11 +1688,34 @@ def _parse_image_rules(ctx: _Context) -> ImageRulesConfig:
         doc.get("character_spec"),
         fix="khai báo mô tả ngoại hình nhân vật chính cho mệnh đề 'Subject:'.",
     )
+    background_prompt_guide = _require_text(
+        ctx,
+        path,
+        "background_prompt_guide",
+        doc.get("background_prompt_guide"),
+        fix="khai báo cách viết prompt NỀN cho Nano Banana (nạp vào system của LLM).",
+    )
+    character_prompt_guide = _require_text(
+        ctx,
+        path,
+        "character_prompt_guide",
+        doc.get("character_prompt_guide"),
+        fix="khai báo cách viết prompt NHÂN VẬT cho Nano Banana (nạp vào system của LLM).",
+    )
+    prompt_output_format = _require_text(
+        ctx,
+        path,
+        "prompt_output_format",
+        doc.get("prompt_output_format"),
+        fix="khai báo cấu trúc JSON mà LLM phải trả về khi viết prompt ảnh.",
+    )
     return ImageRulesConfig(
         image_rules=image_rules,
-        negative_prompt=negative_prompt,
         style_lock=style_lock,
         character_spec=character_spec,
+        background_prompt_guide=background_prompt_guide,
+        character_prompt_guide=character_prompt_guide,
+        prompt_output_format=prompt_output_format,
         source=ctx.rel(path),
     )
 

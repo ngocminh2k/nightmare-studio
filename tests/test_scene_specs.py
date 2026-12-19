@@ -102,9 +102,7 @@ def test_migration_is_idempotent_on_legacy_db_without_production_mode(tmp_path: 
 # ── scene_specs (M2, D-73) ─────────────────────────────────────────────────
 
 
-def test_upsert_get_and_list_scene_specs_preserves_arbitrary_agent_json(
-    repo: StudioRepository, project: dict
-) -> None:
+def test_upsert_get_and_list_scene_specs_preserves_arbitrary_agent_json(repo: StudioRepository, project: dict) -> None:
     ep = repo.create_episode(project["id"], "Mode B Ep", "", "story", production_mode="code")
     agent_spec = {
         "scene_number": 2,
@@ -135,9 +133,7 @@ def test_upsert_get_and_list_scene_specs_preserves_arbitrary_agent_json(
     assert listed[1]["spec"]["custom_agent_field"] == {"nested": [1, "two", True]}
 
 
-def test_upsert_spec_overwrites_existing_scene_and_accepts_json_string(
-    repo: StudioRepository, project: dict
-) -> None:
+def test_upsert_spec_overwrites_existing_scene_and_accepts_json_string(repo: StudioRepository, project: dict) -> None:
     ep = repo.create_episode(project["id"], "Overwrite Ep", "", "story", production_mode="code")
     first = repo.upsert_spec(ep["id"], 1, {"duration_seconds": 3.0}, template="v1.html")
     second = repo.upsert_spec(ep["id"], 1, '{"duration_seconds": 5.5, "mood": "dread"}', template="v2.html")
@@ -148,9 +144,7 @@ def test_upsert_spec_overwrites_existing_scene_and_accepts_json_string(
     assert len(repo.list_specs(ep["id"])) == 1
 
 
-def test_upsert_spec_rejects_invalid_episode_scene_or_json(
-    repo: StudioRepository, project: dict
-) -> None:
+def test_upsert_spec_rejects_invalid_episode_scene_or_json(repo: StudioRepository, project: dict) -> None:
     ep = repo.create_episode(project["id"], "Bad Spec Ep", "", "story", production_mode="code")
     with pytest.raises(ValueError, match="Episode"):
         repo.upsert_spec("missing-ep", 1, {"duration_seconds": 3.0})

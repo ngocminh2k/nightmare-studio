@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from app import mcp_server
 from app.domain import EpisodeStatus
+from app.mcp_agent_tools import AGENT_TOOLS
 from app.repository import StudioRepository
 
 
@@ -88,9 +89,7 @@ def test_save_script_persists_verbatim_without_role(
     assert ep["script_final"] == script
 
 
-def test_save_script_enforces_role_when_provided(
-    client: TestClient, mode_b_episode: dict[str, Any]
-) -> None:
+def test_save_script_enforces_role_when_provided(client: TestClient, mode_b_episode: dict[str, Any]) -> None:
     bad = call_tool(
         client,
         "save_script",
@@ -210,9 +209,7 @@ def test_upsert_starting_frame_accepts_base64_png_and_writes_assets_file(
     assert meta["sha256"]
 
 
-def test_upsert_starting_frame_rejects_non_png_bytes(
-    client: TestClient, mode_b_episode: dict[str, Any]
-) -> None:
+def test_upsert_starting_frame_rejects_non_png_bytes(client: TestClient, mode_b_episode: dict[str, Any]) -> None:
     fake_b64 = base64.b64encode(b"NOT A PNG FILE AT ALL").decode("ascii")
     resp = call_tool(
         client,
@@ -292,7 +289,9 @@ def test_get_episode_context_returns_full_episode_bundle(
     client: TestClient, repo: StudioRepository, project: dict[str, Any], mode_b_episode: dict[str, Any]
 ) -> None:
     repo.create_character(project["id"], "Victor Kane", profile="Investigator", is_protagonist=True)
-    repo.update_episode(mode_b_episode["id"], script_final="Final script", storyboard=[{"number": 1, "narration": "Hi"}])
+    repo.update_episode(
+        mode_b_episode["id"], script_final="Final script", storyboard=[{"number": 1, "narration": "Hi"}]
+    )
     repo.upsert_spec(mode_b_episode["id"], 1, {"scene_number": 1, "duration_seconds": 4.0}, template="t.html")
 
     resp = call_tool(client, "get_episode_context", {"episode_id": mode_b_episode["id"]})
@@ -535,12 +534,8 @@ def test_canon_digest_history_and_strategy_read_tools(
     assert strat["project_id"] == project["id"]
 
 
-def test_upsert_starting_frame_validation_errors(
-    client: TestClient, mode_b_episode: dict[str, Any]
-) -> None:
-    missing_both = call_tool(
-        client, "upsert_starting_frame", {"episode_id": mode_b_episode["id"], "scene_number": 1}
-    )
+def test_upsert_starting_frame_validation_errors(client: TestClient, mode_b_episode: dict[str, Any]) -> None:
+    missing_both = call_tool(client, "upsert_starting_frame", {"episode_id": mode_b_episode["id"], "scene_number": 1})
     assert missing_both.status_code == 500
 
     bad_b64 = call_tool(
@@ -557,3 +552,60 @@ def test_upsert_starting_frame_validation_errors(
     )
     assert missing_path.status_code == 500
 
+
+# ── create_episode production_mode: Mode A/B/C (D-142) ─────────────────────
+
+
+def _create_episode_tool() -> dict[str, Any]:
+    for tool in AGENT_TOOLS:
+        if tool["name"] == "create_episode":
+            return tool
+    raise AssertionError("create_episode tool is missing from AGENT_TOOLS")
+
+
+def test_create_episode_schema_accepts_all_three_production_modes() -> None:
+    tool = _create_episode_tool()
+    enum = tool["inputSchema"]["properties"]["production_mode"]["enum"]
+    assert set(enum) == {"flow", "code", "gemini"}
+
+
+def test_create_episode_description_mentions_gemini_mode() -> None:
+    description = _create_episode_tool()["description"]
+    assert "gemini" in description.lower()
+
+
+def test_create_episode_persists_gemini_production_mode(
+    client: TestClient, repo: StudioRepository, project: dict[str, Any]
+) -> None:
+    resp = call_tool(
+        client,
+        "create_episode",
+        {"project_id": project["id"], "title": "Mode C Episode", "production_mode": "gemini"},
+    )
+    assert resp.status_code == 200
+    ep = tool_payload(resp)
+    assert ep["production_mode"] == "gemini"
+    assert repo.get_episode(ep["id"])["production_mode"] == "gemini"
+
+
+def test_create_episode_rejects_unknown_production_mode(
+    client: TestClient, repo: StudioRepository, project: dict[str, Any]
+) -> None:
+    resp = call_tool(
+        client,
+        "create_episode",
+        {"project_id": project["id"], "title": "Bogus Episode", "production_mode": "bogus"},
+    )
+    assert resp.status_code == 500
+    assert "production_mode" in resp.json()["error"]
+    assert repo.list_episodes(project["id"]) == []
+
+
+def test_create_episode_defaults_to_flow_when_mode_omitted(
+    client: TestClient, repo: StudioRepository, project: dict[str, Any]
+) -> None:
+    resp = call_tool(client, "create_episode", {"project_id": project["id"], "title": "Default Mode Episode"})
+    assert resp.status_code == 200
+    ep = tool_payload(resp)
+    assert ep["production_mode"] == "flow"
+    assert repo.get_episode(ep["id"])["production_mode"] == "flow"

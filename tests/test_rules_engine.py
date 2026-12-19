@@ -108,7 +108,9 @@ def test_contains_none_fires_when_every_token_is_absent(tmp_path: Path):
 
 
 def test_missing_any_token_fires_when_every_token_is_absent(tmp_path: Path):
-    rules = one_rule(tmp_path, "      field: motion_prompt\n      op: missing_any_token\n      tokens: [slow, push, pan]\n")
+    rules = one_rule(
+        tmp_path, "      field: motion_prompt\n      op: missing_any_token\n      tokens: [slow, push, pan]\n"
+    )
     assert rules.evaluate("test", {"motion_prompt": "slow push in"}) == []
     assert rules.evaluate("test", {"motion_prompt": "the room breathes"})[0].rule_id == "TEST-001"
 
@@ -235,10 +237,7 @@ def test_all_of_any_of_not_nesting(tmp_path: Path):
 def test_not_combinator(tmp_path: Path):
     rules = one_rule(
         tmp_path,
-        "      not_:\n"
-        "        field: prompt\n"
-        "        op: regex\n"
-        "        pattern: 'STYLE LOCK'\n",
+        "      not_:\n        field: prompt\n        op: regex\n        pattern: 'STYLE LOCK'\n",
     )
     assert len(rules.evaluate("test", {"prompt": "no style marker"})) == 1
     assert rules.evaluate("test", {"prompt": "STYLE LOCK present"}) == []

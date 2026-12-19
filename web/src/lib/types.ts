@@ -93,6 +93,7 @@ export type EpisodeBrief = {
   open_jobs: number;
   latest_job: Pick<Job, "id" | "kind" | "status" | "progress" | "created_at" | "finished_at"> | null;
   blocked_reason: string;
+  production_mode?: string;
   thumbnail_url?: string | null;
   master_video_url?: string | null;
   duration_seconds?: number | null;
@@ -289,9 +290,45 @@ export type AgentTasksPayload = {
   detail: string;
 };
 
+/**
+ * One LLM call recorded by Mode C (`llm_call_traces`). The three payload columns
+ * are JSON **strings** as stored by the API; secret-ish values are already masked
+ * server-side (D-134).
+ */
+export type LlmCallTrace = {
+  id: string;
+  episode_id: string;
+  project_id: string;
+  step: string;
+  provider: string;
+  model: string;
+  modality: "text" | "image";
+  request_json: string;
+  response_json: string;
+  parsed_json: string;
+  error: string;
+  duration_ms: number;
+  created_at: string;
+};
+
+export type LlmCallTraces = LlmCallTrace[];
+
+export type YouTubePackageMeta = {
+  title_a?: string;
+  title_b?: string;
+  description?: string;
+  tags?: string[];
+  schedule_utc?: string;
+  schedule_vn?: string;
+  thumb_a_hook_lines?: string[];
+  thumb_b_hook_lines?: string[];
+  seo_evidence_generated_at?: string;
+};
+
 export type ScheduleItem = {
   id: string;
   title: string;
+  original_title?: string;
   status: string;
   updated_at: string;
   youtube_video_id?: string | null;
@@ -300,6 +337,20 @@ export type ScheduleItem = {
   privacy?: string | null;
   publish_at?: string | null;
   thumbnail_url?: string | null;
+  backup_thumbnail_url?: string | null;
+  master_video_url?: string | null;
+  subtitles_url?: string | null;
+  duration_seconds?: number | null;
+  size_mb?: number | null;
+  youtube_package?: YouTubePackageMeta | null;
+  active_task?: {
+    state?: string;
+    started_at?: string;
+    finished_at?: string;
+    error?: string;
+    youtube_video_id?: string;
+    studio_url?: string;
+  } | null;
 };
 
 export type SchedulePayload = {
@@ -311,6 +362,13 @@ export type SchedulePayload = {
     timezone?: string;
     production_cron_local?: string;
   };
+  seo_evidence?: {
+    available: boolean;
+    generated_at?: string | null;
+    videos_analyzed: number;
+    top_tags_count: number;
+  };
+  ready?: Unavailable & { items?: ScheduleItem[] };
   due: Unavailable & { items?: ScheduleItem[] };
   published: {
     state: Unavailable["state"];
@@ -318,6 +376,26 @@ export type SchedulePayload = {
     items: ScheduleItem[];
   };
   planned: Unavailable & { cadence?: Record<string, unknown> };
+};
+
+export type BenchmarkVideo = {
+  video_id: string;
+  title: string;
+  views: number;
+  published_at?: string;
+  thumbnail_url?: string;
+  watch_url?: string;
+};
+
+export type BenchmarkChannel = {
+  handle: string;
+  focus: string;
+  channel_url?: string;
+  title?: string;
+  subscribers?: number;
+  total_views?: number;
+  video_count?: number;
+  top_videos?: BenchmarkVideo[];
 };
 
 export type AnalyticsPayload = {
@@ -331,12 +409,14 @@ export type AnalyticsPayload = {
     watch_url?: string;
     studio_url?: string;
     privacy?: string;
+    publish_at?: string | null;
     title?: string;
     thumbnail_url?: string | null;
   }>;
   checkpoints?: Array<{
     id: string;
     episode_id: string;
+    episode_title?: string;
     video_id: string;
     checkpoint_hours: number;
     metrics: Record<string, unknown>;
@@ -357,8 +437,17 @@ export type AnalyticsPayload = {
     score: number;
     critique_notes: string;
   }>;
-  benchmarks?: Array<{ handle: string; focus: string }>;
+  benchmarks?: BenchmarkChannel[];
+  benchmarks_generated_at?: string | null;
   strategy?: Record<string, unknown> | null;
+  strategy_loop_wired?: boolean;
+  watchdog?: {
+    auto_enabled?: boolean;
+    interval_minutes?: number;
+    last_scan_at?: string | null;
+    last_checked_count?: number;
+    last_error?: string;
+  };
   retention: Unavailable & {
     feedback?: {
       last_episode_id?: string;
@@ -368,14 +457,14 @@ export type AnalyticsPayload = {
       content_directives?: Array<{ target_role: string; priority: string; instruction: string }>;
     } | null;
   };
-  competitors: Unavailable & { channels?: Array<{ handle: string; focus: string }> };
+  competitors: Unavailable & { channels?: BenchmarkChannel[] };
   decisions: Decision[];
   youtube: ProviderState;
 };
 
 export type EditableSettingsConfig = {
   project_id: string;
-  default_production_mode: "code" | "flow";
+  default_production_mode: "code" | "flow" | "gemini";
   mode_b_gpu: boolean;
   mode_a_video_model: string;
   mode_a_image_model: string;

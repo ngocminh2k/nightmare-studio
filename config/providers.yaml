@@ -7,6 +7,7 @@
 #   http_json         — POST JSON → JSON, đọc kết quả bằng JSON pointer, có submit/poll
 #   openai_compatible — POST JSON → bytes (OpenAI /v1/audio/speech, ảnh base64)
 #   command           — subprocess argv có placeholder, KHÔNG nối chuỗi shell
+#   gemini            — Gemini API TRỰC TIẾP (Mode C, D-130): JSON theo schema + ảnh base64
 #
 # `${ENV_VAR}` / `${ENV_VAR:-default}` được thay lúc load. Placeholder chữ thường
 # (ví dụ "${request_id}") là template của response, KHÔNG phải biến môi trường.
@@ -72,6 +73,88 @@ providers:
       num_step: 32
       guidance_scale: 2.0
       language: en
+
+  gemini:
+    kind: gemini
+    # Mode C (D-130): gọi THẲNG generativelanguage.googleapis.com — KHÔNG qua
+    # 9router/OpenRouter.
+    #
+    # Đường CHÍNH là Interactions API (Google khuyến nghị, đã đối chiếu docs
+    # 2026-12-17) — dùng cho CẢ text lẫn ảnh. `fallback_text_path` là đường dự
+    # phòng `generateContent` cho model chưa phục vụ Interactions API.
+    capabilities: [llm_text, llm_image]
+    base_url: "${NIGHTMARE_GEMINI_BASE_URL:-https://generativelanguage.googleapis.com}"
+    auth:
+      type: header
+      name: x-goog-api-key
+      value: "${GEMINI_API_KEY:-}"
+    text_path: "${NIGHTMARE_GEMINI_TEXT_PATH:-/v1beta/interactions}"
+    image_path: "${NIGHTMARE_GEMINI_IMAGE_PATH:-/v1beta/interactions}"
+    fallback_text_path: "${NIGHTMARE_GEMINI_FALLBACK_TEXT_PATH:-/v1beta/models/{model}:generateContent}"
+    api_revision: "2026-05-20"
+    # Model mặc định đã verify trả 200 (2026-12-17). LƯU Ý: `gemini-3.8-flash-lite`
+    # trả 404 "not found for API version v1beta" — đừng dùng.
+    text_model: "${NIGHTMARE_GEMINI_TEXT_MODEL:-gemini-3.8-flash}"
+    image_model: "${NIGHTMARE_GEMINI_IMAGE_MODEL:-gemini-nano-banana-3}"
+    limits:
+      concurrency: 1
+      timeout_s: 600
+    cost:
+      unit: credit
+      per: call
+    cooldown:
+      on: [quota, throttled]
+      seconds: 1800
+
+  router_text:
+    kind: router_text
+    # Mode C (D-143): LLM **TEXT** đi qua 9Router — rẻ, nhiều model để đổi,
+    # không tốn credit Gemini. ẢNH vẫn gọi thẳng Gemini (provider `gemini`).
+    # 9Router là chat-completion ⇒ JSON theo schema được ép bằng prompt.
+    #
+    # Model mặc định: `minh` (combo của 9Router) — **lựa chọn của PO** (2026-12-17).
+    # **`minh` là model DUY NHẤT — KHÔNG có model dự phòng.** Nếu `minh` không
+    # trả lời ⇒ **retry `minh`**, không đổi sang model khác (đổi model ⇒ giọng
+    # trong tập không nhất quán, PO không kiểm soát được chi phí — D-149).
+    #
+    # Đo thật 2026-12-18 trên 9Router (prompt JSON 20 scene — **giống hệt** bước ③):
+    #   minh (combo)          220s  20/20 scene  20/20 env  15/20 subject
+    #   oc/hy4-flash-free      66s  20/20 scene  20/20 env  15/20 subject
+    #   nvidia/poolside/laguna 31s  **JSON HỎNG** (model tối ưu hoá đáp lại)
+    # ⇒ `minh` chậm hơn nhưng **đúng ý PO**; timeout 300s + chia lô 20 scene
+    # (D-154) + lưu tiến độ từng lô (D-155) là cách xử lý độ trễ.
+    capabilities: [llm_text]
+    base_url: "${NIGHTMARE_LLM_BASE_URL:-http://localhost:20128/v1}"
+    path: "/chat/completions"
+    auth:
+      type: bearer
+      # 9Router chạy local nên thường KHÔNG cần key — để trống vẫn gọi được.
+      # `:-` để loader không cảnh báo khi biến chưa đặt (config phải load sạch).
+      token: "${NIGHTMARE_LLM_API_KEY:-}"
+    text_model: "${NIGHTMARE_ROUTER_TEXT_MODEL:-minh}"
+    # KHÔNG có model dự phòng (PO 2026-12-18) ⇒ lỗi thì retry `minh`.
+    fallback_model: "${NIGHTMARE_ROUTER_TEXT_FALLBACK_MODEL:-}"
+    # Trần output. 9Router **không** có trần riêng (đo thật 2026-12-18:
+    # `max_tokens: 50000` ⇒ `finish_reason: stop`, 8.586 token — không ai chạm
+    # trần). Đặt tường minh để **không** phụ thuộc mặc định của 9Router:
+    # trước đây không set ⇒ mặc định 9Router có thể là 500 ⇒ `finish_reason:
+    # length` ⇒ JSON bị cắt cụt giữa chừng.
+    max_tokens: "${NIGHTMARE_ROUTER_TEXT_MAX_TOKENS:-50000}"
+    max_retries: 2
+    retry_delay_seconds: 5
+    limits:
+      concurrency: 2
+      # Timeout đủ cho 1 lời gọi text dài. Đo thật 2026-12-18:
+      # `minh` (combo) cần **156s** cho prompt ngắn và **>180s** cho prompt
+      # JSON 20 scene ⇒ timeout 120s khiến `minh` **timeout rồi lùi** sang
+      # `laguna-xs-2.1` — model đó **không** sinh nổi JSON scene dài (17/20
+      # scene, `finish_reason: stop` — tự dừng, KHÔNG phải chạm trần token).
+      # 300s = đủ cho `minh` mà vẫn không thành "31 phút/lời gọi" như lúc
+      # timeout 600s × 3 retry (đo 2026-12-17).
+      timeout_s: 300
+    cost:
+      unit: credit
+      per: call
 
 capabilities:
   # fallback RỖNG = không fallback (P-5, D-101). Hết provider ⇒ lỗi tường minh,

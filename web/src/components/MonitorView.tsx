@@ -4,7 +4,15 @@ import { useMemo, useState } from "react";
 
 import { useQueryParam, useResource } from "../lib/api";
 import { clockDelay, labelFor, labelForJob, shortStamp, stamp } from "../lib/format";
-import type { AgentTasksPayload, ControlPayload, Job } from "../lib/types";
+import {
+  formatDuration,
+  labelForModality,
+  labelForTraceStep,
+  parseTracePayload,
+  traceFailed,
+  traceStatusLabel,
+} from "../lib/llmTrace";
+import type { AgentTasksPayload, ControlPayload, Job, LlmCallTrace } from "../lib/types";
 import { useEventStream } from "../lib/useEventStream";
 import { DataTable, Meter } from "./ui/DataTable";
 import { Panel, PanelHead } from "./ui/Panel";
@@ -17,6 +25,11 @@ export function MonitorView() {
   const stream = useEventStream({ episodeId: episodeId || null });
   const control = useResource<ControlPayload>("control", { pollMs: 5_000 });
   const tasks = useResource<AgentTasksPayload>("agent/tasks", { pollMs: 5_000 });
+  // Chỉ tải trace khi đã chọn tập: endpoint cần episode_id (D-134).
+  const traces = useResource<LlmCallTrace[]>(
+    episodeId ? `episodes/${episodeId}/llm-calls` : null,
+    { pollMs: 5_000 },
+  );
 
   const episodes = control.data?.episodes ?? [];
   const selected = episodes.find((episode) => episode.id === episodeId) ?? null;
@@ -193,6 +206,91 @@ export function MonitorView() {
         </Panel>
       </div>
 
+      <Panel className="block" ariaLabel="LLM Trace Mode C">
+        <PanelHead
+          eyebrow="Mode C"
+          title="LLM Trace — gửi gì cho LLM, nhận về gì"
+          actions={
+            <StateBadge tone={traces.data?.length ? "ok" : "idle"}>
+              {traces.data?.length ? `${traces.data.length} lời gọi` : "chưa có lời gọi"}
+            </StateBadge>
+          }
+        />
+        <p className="muted">
+          Nguồn: <code>GET /api/episodes/{episodeId || "{episode_id}"}/llm-calls</code> (bảng{" "}
+          <code>llm_call_traces</code>) · mới nhất trước · cập nhật {clockDelay(traces.loadedAt)}
+        </p>
+        {traces.error ? <ErrorNote message={traces.error} /> : null}
+        {!episodeId ? (
+          <EmptyState
+            title="Chọn một tập để xem trace"
+            reason="Endpoint đọc trace theo episode_id, nên cần chọn tập ở thanh trên."
+            nextStep="Chọn tập trong ô “Tập” rồi trace sẽ tự tải."
+          />
+        ) : (
+          <DataTable<LlmCallTrace>
+            caption="Các lời gọi LLM của tập đang chọn"
+            rows={traces.data ?? []}
+            rowKey={(trace) => trace.id}
+            pageSize={20}
+            columns={[
+              {
+                key: "step",
+                label: "Bước",
+                render: (trace) => (
+                  <div className="stack" style={{ gap: "2px" }}>
+                    <strong>{labelForTraceStep(trace.step)}</strong>
+                    <small className="muted">{trace.step}</small>
+                    <small className="muted">{shortStamp(trace.created_at)}</small>
+                  </div>
+                ),
+              },
+              {
+                key: "model",
+                label: "Model",
+                render: (trace) => (
+                  <div className="stack" style={{ gap: "2px" }}>
+                    <span>{trace.model}</span>
+                    <small className="muted">{trace.provider}</small>
+                  </div>
+                ),
+              },
+              { key: "modality", label: "Loại", render: (trace) => labelForModality(trace.modality) },
+              {
+                key: "duration_ms",
+                label: "Thời gian",
+                align: "end",
+                render: (trace) => formatDuration(trace.duration_ms),
+              },
+              {
+                key: "status",
+                label: "Trạng thái",
+                render: (trace) => (
+                  <div className="stack" style={{ gap: "4px" }}>
+                    <StateBadge tone={traceFailed(trace) ? "bad" : "ok"}>
+                      {traceStatusLabel(trace)}
+                    </StateBadge>
+                    {traceFailed(trace) ? <span className="job-error">{trace.error}</span> : null}
+                  </div>
+                ),
+              },
+              {
+                key: "payload",
+                label: "Payload",
+                render: (trace) => <LlmTracePayload trace={trace} />,
+              },
+            ]}
+            empty={
+              <EmptyState
+                title="Tập này chưa có lời gọi LLM nào"
+                reason="Bảng llm_call_traces chưa ghi dòng nào cho tập đang chọn."
+                nextStep="Chạy Mode C (gemini) để mỗi bước ghi một trace."
+              />
+            }
+          />
+        )}
+      </Panel>
+
       <Panel className="block" ariaLabel="Log agent">
         <PanelHead
           eyebrow="Log"
@@ -255,5 +353,40 @@ export function MonitorView() {
         />
       </Panel>
     </>
+  );
+}
+
+/** Payload đầy đủ của một lời gọi: bấm để mở xem gửi gì / nhận về gì (D-134). */
+function LlmTracePayload({ trace }: { trace: LlmCallTrace }) {
+  const request = parseTracePayload(trace.request_json);
+  const response = parseTracePayload(trace.response_json);
+  const parsed = parseTracePayload(trace.parsed_json);
+
+  return (
+    <details style={{ maxWidth: "560px" }}>
+      <summary style={{ cursor: "pointer" }} className="muted">
+        Xem gửi gì / nhận về gì
+      </summary>
+      <div className="stack" style={{ marginTop: "8px" }}>
+        <TracePayload label="Payload gửi đi (request_json)" payload={request} />
+        <TracePayload label="Payload nhận về (response_json)" payload={response} />
+        <TracePayload label="Kết quả sau khi parse (parsed_json)" payload={parsed} />
+      </div>
+    </details>
+  );
+}
+
+function TracePayload({ label, payload }: { label: string; payload: { ok: boolean; text: string } }) {
+  return (
+    <div className="stack">
+      <p className="eyebrow">{label}</p>
+      {payload.text ? (
+        <pre className="evidence-json">{payload.text}</pre>
+      ) : (
+        <p className="muted" style={{ margin: 0 }}>
+          Rỗng — không có payload cho phần này.
+        </p>
+      )}
+    </div>
   );
 }

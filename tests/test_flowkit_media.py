@@ -130,8 +130,10 @@ def test_unusual_activity_is_a_per_account_block_so_the_caller_rotates():
     Measured 2026-11-15: account 7 stayed blocked for hours while another
     account rendered fine, so rotating to the next account is the way out.
     """
-    block = "RpcError: eb1hJf failed: [8, None, [['type.googleapis.com/google.rpc.ErrorInfo', " \
-           "['PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC']]]]"
+    block = (
+        "RpcError: eb1hJf failed: [8, None, [['type.googleapis.com/google.rpc.ErrorInfo', "
+        "['PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC']]]]"
+    )
     assert GoogleFlowKitMediaProvider._is_quota_error(block)
     # FlowKit's own hold on the same error is lifted by the account switch.
     assert GoogleFlowKitMediaProvider._is_quota_error(
@@ -221,12 +223,8 @@ def test_rotate_skips_an_account_that_was_just_blocked(monkeypatch, provider, tm
 
 def test_an_account_out_of_credits_rests_for_hours_not_minutes():
     """USER_QUOTA_REACHED lasts until the quota resets, so it must not be retried soon."""
-    credits = GoogleFlowKitMediaProvider._block_seconds_for(
-        "RpcError: PUBLIC_ERROR_USER_QUOTA_REACHED"
-    )
-    traffic = GoogleFlowKitMediaProvider._block_seconds_for(
-        "RpcError: PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC"
-    )
+    credits = GoogleFlowKitMediaProvider._block_seconds_for("RpcError: PUBLIC_ERROR_USER_QUOTA_REACHED")
+    traffic = GoogleFlowKitMediaProvider._block_seconds_for("RpcError: PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC")
 
     assert credits >= 3600
     assert traffic < credits
@@ -310,9 +308,7 @@ def test_wait_for_cooldown_does_not_rotate_the_account(monkeypatch, provider):
     def opener(request, timeout=None):
         polls["count"] += 1
         active = polls["count"] <= 2
-        return _Response(
-            {"generation_throttle": {"cooldown_active": active, "cooldown_remaining_s": 30}}
-        )
+        return _Response({"generation_throttle": {"cooldown_active": active, "cooldown_remaining_s": 30}})
 
     monkeypatch.setattr(media, "urlopen", opener)
     monkeypatch.setattr(media.time, "sleep", lambda seconds: None)
@@ -451,7 +447,9 @@ def test_upload_image_raises_a_block_signal_instead_of_waiting_the_hold_out(monk
         502,
         "Bad Gateway",
         {},
-        io.BytesIO(b'{"detail":"FlowBatchError: PUBLIC_ERROR_UNUSUAL_ACTIVITY local cooldown active; retry in about 328s"}'),
+        io.BytesIO(
+            b'{"detail":"FlowBatchError: PUBLIC_ERROR_UNUSUAL_ACTIVITY local cooldown active; retry in about 328s"}'
+        ),
     )
 
     def opener(request, timeout=None):

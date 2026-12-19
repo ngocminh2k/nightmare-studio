@@ -5,9 +5,10 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Mapping
 
 from export_csv import write_image_prompt_csv
 
@@ -23,7 +24,7 @@ from .media import (
     generate_veo_prompt_plan,
     veo_video_prompt_messages,
 )
-from .nanobanana_prompt_rules import NANOBANANA_IMAGE_RULES, NANOBANANA_NEGATIVE_PROMPT
+from .nanobanana_prompt_rules import NANOBANANA_IMAGE_RULES
 from .platform.scheduler import (
     DEFAULT_PRIORITY,
     enqueue_job,
@@ -398,6 +399,21 @@ class ModeBSpecUnavailable(RuntimeError):
         )
 
 
+class ModeCBlocked(RuntimeError):
+    """Mode C bị chặn ở giữa chuỗi — quota Gemini, lỗi schema, hay thiếu asset.
+
+    Resumable stop (D-135): ghi `blocked_reason` rồi dừng, **không** fallback
+    im lặng, **không** sinh media giả.
+    """
+
+    blocked_reason = "gemini_quota"
+
+    def __init__(self, reason: str, detail: str) -> None:
+        self.reason = str(reason)
+        self.blocked_reason = str(reason)
+        super().__init__(detail)
+
+
 def _existing_file(value: Any) -> Path | None:
     """The path when it names a non-empty file on disk, otherwise None."""
     raw = str(value or "").strip()
@@ -412,8 +428,16 @@ def _existing_file(value: Any) -> Path | None:
 class JobRunner:
     """Deterministic local jobs. Provider adapters can replace these handlers later."""
 
-    SUPPORTED_KINDS = {"rewrite", "storyboard", "starting_frames", "assets", "audio", "video", "assemble", "publish"}
-
+    SUPPORTED_KINDS = {
+        "rewrite",
+        "storyboard",
+        "starting_frames",
+        "assets",
+        "audio",
+        "video",
+        "assemble",
+        "publish",
+    }
 
     def __init__(
         self,
@@ -423,6 +447,7 @@ class JobRunner:
         audio_provider: AudioProvider | None = None,
         systemone_client: SystemOneClient | None = None,
         mode_b_renderer: Any | None = None,
+        mode_c_bridge: Any | None = None,
     ):
         self.repository = repository
         self.llm_provider = llm_provider or DeterministicLLMProvider()
@@ -430,6 +455,7 @@ class JobRunner:
         self.audio_provider = audio_provider or configured_audio_provider()
         self.systemone_client = systemone_client
         self.mode_b_renderer = mode_b_renderer
+        self.mode_c_bridge = mode_c_bridge
 
     def enqueue(self, episode_id: str, kind: str) -> dict[str, Any]:
         """Xếp một job vào hàng đợi kèm tài nguyên + priority + dedupe key.
@@ -485,10 +511,37 @@ class JobRunner:
             raise ValueError("Episode was deleted")
         return episode
 
+    @staticmethod
+    def _is_mode_c(episode: Mapping[str, Any]) -> bool:
+        """Tập này có chạy Mode C không (D-142: tên mode là `gemini`)."""
+        return str(episode.get("production_mode") or "flow").strip().lower() == "gemini"
+
+    @staticmethod
+    def _mode_c_guard(handler: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Biến lỗi của pipeline Mode C thành block **resume được** (D-135).
+
+        Quota Gemini, schema lệch, hay thiếu asset — đều là chặn có lý do máy
+        đọc được, không phải crash. Không fallback im lặng, không sinh media giả.
+        """
+        from . import mode_c_pipeline as pipeline
+        from .mode_c import ModeCBlocked as PipelineBlocked
+        from .mode_c import ModeCContractError
+
+        try:
+            return handler(*args, **kwargs)
+        except PipelineBlocked as exc:
+            raise ModeCBlocked(exc.blocked_reason, str(exc)) from exc
+        except ModeCContractError as exc:
+            raise ModeCBlocked("gemini_contract", str(exc)) from exc
+        except pipeline.ModeCAssetError as exc:
+            raise ModeCBlocked("gemini_missing_asset", str(exc)) from exc
+
     def _run_rewrite(self, job: dict[str, Any]) -> dict[str, Any]:
         episode = self._episode(job)
         if episode["status"] == EpisodeStatus.AWAITING_SCRIPT_REVIEW.value:
             return {"episode_id": episode["id"], "reused": True, "status": episode["status"]}
+        if self._is_mode_c(episode):
+            return self._mode_c_guard(self._run_mode_c_rewrite, job)
         source = episode["source_text"].strip() or "An editor has selected this unexplained incident."
         project = self.repository.get_project(episode["project_id"])
         brand_bible = (project or {}).get("brand_bible", "").strip()
@@ -536,6 +589,8 @@ class JobRunner:
         episode = self._episode(job)
         if episode["status"] != EpisodeStatus.SCRIPT_APPROVED.value:
             raise ValueError("Storyboard requires an approved script")
+        if self._is_mode_c(episode):
+            return self._mode_c_guard(self._run_mode_c_storyboard, job)
         script = episode["script_final"].strip() or episode["script_draft"].strip()
         scenes = build_storyboard_scenes(script, self.llm_provider, client=self.systemone_client)
         if not scenes:
@@ -554,6 +609,8 @@ class JobRunner:
         episode = self._episode(job)
         if episode["status"] != EpisodeStatus.ASSETS_APPROVED.value:
             raise ValueError("Image CSV export and video-prompt preparation require an approved storyboard")
+        if self._is_mode_c(episode):
+            return self._mode_c_guard(self._run_mode_c_assets, job)
         scenes = episode["storyboard"]
         if not all(scene.get("target_duration_seconds") for scene in scenes):
             scenes = apply_director_pacing(
@@ -599,6 +656,10 @@ class JobRunner:
         """Create one editorial script, then render the user-supplied clips with FFmpeg and no audio."""
 
         episode = self._episode(job)
+        if self._is_mode_c(episode):
+            return self._mode_c_guard(self._run_mode_c_assemble, job)
+        if str(episode.get("production_mode") or "flow").strip().lower() == "code":
+            return self._run_mode_b_assemble(job)
         if episode["status"] not in {
             EpisodeStatus.ASSETS_READY.value,
             EpisodeStatus.VIDEO_READY.value,
@@ -852,11 +913,68 @@ class JobRunner:
         master_audio = output_dir / "full_voiceover.mp3"
         voice = getattr(getattr(self.audio_provider, "settings", None), "default_voice", "mrkane")
 
+        # Native VoiceStudio Story TTS + LLM markup + Whisper word alignment
+        tts_mode = os.environ.get("NIGHTMARE_TTS_MODE", "").strip().lower()
+        provider_name = str(getattr(self.audio_provider, "name", "")).strip().lower()
+        if tts_mode == "story" and provider_name == "voice_studio":
+            repo_root = Path(__file__).resolve().parents[1]
+            story_script = repo_root / "scripts" / "regenerate-mrkane-story.py"
+            if story_script.is_file():
+                proc = subprocess.run(
+                    [sys.executable, str(story_script), "--episode-id", episode["id"]],
+                    cwd=str(repo_root),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    raise RuntimeError(
+                        f"VoiceStudio Story TTS failed (rc={proc.returncode}): {(proc.stderr or proc.stdout)[-400:]}"
+                    )
+                story_audio = output_dir / "full_voiceover_story.mp3"
+                align_file = output_dir / "story_alignment.json"
+                total_duration = clip_duration_seconds(story_audio) if story_audio.is_file() else 0.0
+                if align_file.is_file():
+                    al = json.loads(align_file.read_text(encoding="utf-8"))
+                    by_num = {
+                        int(s["scene_number"]): s
+                        for s in (al.get("scenes") or [])
+                        if isinstance(s, dict) and s.get("scene_number")
+                    }
+                    for scene in scenes:
+                        info = by_num.get(int(scene["number"]))
+                        if info:
+                            dur = max(0.5, float(info.get("end_time", 0.0)) - float(info.get("start_time", 0.0)))
+                            scene["audio_duration_seconds"] = round(dur, 2)
+                self.repository.update_episode(episode["id"], storyboard=scenes, output_path=f"outputs/{episode['id']}")
+                self.repository.transition_episode(
+                    episode["id"],
+                    EpisodeStatus.AUDIO_READY,
+                    note="VoiceStudio Story TTS + Whisper alignment generated",
+                )
+                return {
+                    "master_audio_path": str(story_audio),
+                    "alignment_path": str(align_file),
+                    "clip_count": len(scenes),
+                    "total_duration_seconds": round(total_duration, 2),
+                    "provider": "voice_studio_story",
+                }
+
         if script and not (master_audio.is_file() and master_audio.stat().st_size > 1000):
             self.audio_provider.generate_speech(script, master_audio, voice=voice)
 
         clips: list[dict[str, Any]] = []
         total_duration = 0.0
+        acting_plan = self.repository.get_acting_direction(episode["id"]) or {}
+        acting_by_scene = {
+            int(row.get("scene_number") or 0): row for row in (acting_plan.get("scenes") or []) if isinstance(row, dict)
+        }
+        is_cosyvoice = (
+            str(getattr(getattr(self.audio_provider, "settings", None), "default_model", ""))
+            .strip()
+            .lower()
+            .startswith("cosyvoice")
+        )
 
         for scene in scenes:
             narration = str(scene.get("narration") or "").strip()
@@ -866,7 +984,21 @@ class JobRunner:
             if narration:
                 scene_voice = str(scene.get("voice") or voice)
                 if not (audio_file.is_file() and audio_file.stat().st_size > 1000):
-                    self.audio_provider.generate_speech(narration, audio_file, voice=scene_voice)
+                    if is_cosyvoice and hasattr(self.audio_provider, "_synthesize_single_chunk"):
+                        from .audio import decorate_text_for_cosyvoice, resolve_scene_voice_direction
+
+                        act_row = acting_by_scene.get(num)
+                        sc_instruct, sc_speed = resolve_scene_voice_direction(act_row)
+                        sc_text = decorate_text_for_cosyvoice(narration, acting_row=act_row)
+                        self.audio_provider.generate_speech(
+                            sc_text,
+                            audio_file,
+                            voice=scene_voice,
+                            speed=sc_speed,
+                            instruct=sc_instruct,
+                        )
+                    else:
+                        self.audio_provider.generate_speech(narration, audio_file, voice=scene_voice)
                 try:
                     dur = clip_duration_seconds(audio_file)
                 except Exception:
@@ -1005,8 +1137,13 @@ class JobRunner:
                 f"AUTO_ADVANCE: {len(auto_advanced)} scene(s) already have a starting frame "
                 f"({sample}{suffix}); approval is not a gate (D-17/D-24)",
             )
-        return {"auto_advanced": auto_advanced, "adopted": adopted, "generated": generated,
-                "unavailable": unavailable, "paths": paths}
+        return {
+            "auto_advanced": auto_advanced,
+            "adopted": adopted,
+            "generated": generated,
+            "unavailable": unavailable,
+            "paths": paths,
+        }
 
     def _run_starting_frames(self, job: dict[str, Any]) -> dict[str, Any]:
         """Generate and persist the first frames a storyboard still lacks (runs before video)."""
@@ -1031,18 +1168,22 @@ class JobRunner:
         }
 
     def _run_mode_b_video(self, episode: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
-        """Render Mode B clips via HyperFrames (D-30, D-32, D-41, AC-D-01/D-06).
+        """Render Mode B clips via HyperFrames (D-30, D-32, D-41, AC-D-01/D-06, Mode C parity).
 
-        Never calls `self.media_provider` or generates images via Flow. Missing scene
-        specs raise a resumable `ModeBSpecUnavailable` without switching modes.
+        Never calls `self.media_provider` or generates images via Flow. Resolves both
+        `assets` (Art Set RGBA/backgrounds) and `starting_frames`, retries transient
+        Chromium/HyperFrames errors up to 3x, and raises a resumable
+        `ModeBSpecUnavailable` if specs are missing.
         """
         from .mode_b import render_clip as default_mode_b_render
         from .mode_b import resolve_template
+        from .mode_c import asset_key_map
 
         episode_id = str(episode["id"])
         scenes = episode.get("storyboard") or []
         specs_by_scene = {int(row["scene_number"]): row for row in self.repository.list_specs(episode_id)}
         frames_by_scene = self.repository.starting_frame_paths(episode_id)
+        asset_paths = asset_key_map(self.repository.list_assets(episode_id))
 
         missing: dict[int, str] = {}
         for scene in scenes:
@@ -1072,17 +1213,37 @@ class JobRunner:
                 clips.append({"scene_number": num, "path": str(video_path), "reused": True})
                 continue
 
+            # Resolve Art Set asset keys (from upsert_project_asset) to real file paths
+            raw_assets = dict(spec_payload.get("assets") or {})
+            resolved_assets: dict[str, Any] = {}
+            for slot, ref in raw_assets.items():
+                if isinstance(ref, str) and ref in asset_paths:
+                    resolved_assets[slot] = asset_paths[ref]
+                else:
+                    resolved_assets[slot] = ref
             frame_path = frames_by_scene.get(num)
             if frame_path:
-                assets_map = dict(spec_payload.get("assets") or {})
-                assets_map.setdefault("background", frame_path)
-                spec_payload["assets"] = assets_map
+                resolved_assets.setdefault("background", frame_path)
+            if resolved_assets:
+                spec_payload["assets"] = resolved_assets
 
-            template_ref = str(
-                spec_row.get("template") or spec_payload.get("template") or "comic_parallax_v1.html"
-            )
+            template_ref = str(spec_row.get("template") or spec_payload.get("template") or "comic_scene_v2.html")
             template_html = resolve_template(template_ref)
-            result = renderer(spec_payload, template_html, video_path, assets_root=assets_root)
+
+            last_exc: Exception | None = None
+            result = None
+            for attempt in range(3):
+                try:
+                    result = renderer(spec_payload, template_html, video_path, assets_root=assets_root)
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt < 2:
+                        time.sleep(1.5 * (attempt + 1))
+            if result is None:
+                assert last_exc is not None
+                raise last_exc
+
             for warning in getattr(result, "warnings", ()):
                 warning_count += 1
                 self.repository.add_activity(episode_id, "mode_b_motion", f"Scene {num}: {warning}")
@@ -1127,6 +1288,551 @@ class JobRunner:
             "motion_warnings": warning_count,
         }
 
+    def _run_mode_b_assemble(self, job: dict[str, Any]) -> dict[str, Any]:
+        """Mode B (Agent Runtime) final assembly — 0 external LLM calls, 100% Mode C audio/SFX/BGM parity.
+
+        Uses agent-authored ``edit_decision_list.json`` (via MCP ``save_edl``) when present,
+        or generates a deterministic 1:1 EDL across all rendered clips. When Story TTS audio
+        (``full_voiceover_story.mp3`` + ``story_alignment.json``) exists, automatically runs
+        lossless 1:1 audio-driven video sync + SFX (+30% loudnorm) + horror BGM (-18 LUFS).
+        """
+        from . import mode_c_pipeline as pipeline
+
+        episode = self._episode(job)
+        episode_id = str(episode["id"])
+        output_dir = self.repository.database_path.parent / "outputs" / episode_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        scenes = episode.get("storyboard") or []
+        clip_paths = {
+            int(scene["number"]): str(scene.get("video_path") or "")
+            for scene in scenes
+            if str(scene.get("video_path") or "").strip() and Path(str(scene.get("video_path"))).is_file()
+        }
+        if not clip_paths:
+            raise ValueError("Mode B assemble has no rendered clips to join")
+
+        edl_path = output_dir / "edit_decision_list.json"
+        plan: list[dict[str, Any]] = []
+        if edl_path.is_file():
+            try:
+                saved_edl = json.loads(edl_path.read_text(encoding="utf-8"))
+                raw_edl = saved_edl.get("edl") if isinstance(saved_edl, dict) else saved_edl
+                if isinstance(raw_edl, list) and raw_edl:
+                    plan = [dict(item) for item in raw_edl if isinstance(item, dict)]
+            except (OSError, ValueError):
+                plan = []
+
+        if not plan:
+            for scene in scenes:
+                num = int(scene["number"])
+                if num not in clip_paths:
+                    continue
+                src_dur = clip_duration_seconds(Path(clip_paths[num]))
+                tgt_dur = float(scene.get("audio_duration_seconds") or scene.get("target_duration_seconds") or src_dur)
+                plan.append(
+                    {
+                        "scene_number": num,
+                        "start_seconds": 0.0,
+                        "end_seconds": round(min(src_dur, max(0.5, tgt_dur)), 3),
+                        "playback_rate": 1.0,
+                        "transition": "cut",
+                    }
+                )
+            edl_path.write_text(json.dumps({"edl": plan}, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        final_video = pipeline.assemble_final(plan=plan, clips=clip_paths, output_dir=output_dir)
+
+        story_audio = output_dir / "full_voiceover_story.mp3"
+        story_align = output_dir / "story_alignment.json"
+        if story_audio.is_file() and story_align.is_file():
+            repo_root = Path(__file__).resolve().parents[1]
+            sync_script = repo_root / "scripts" / "build-master-voiceover-sync.py"
+            if sync_script.is_file():
+                proc = subprocess.run(
+                    [sys.executable, str(sync_script), "--episode-id", episode_id, "--story-mode"],
+                    cwd=str(repo_root),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                story_master = output_dir / "final_master_with_voiceover_story.mp4"
+                if proc.returncode == 0 and story_master.is_file() and story_master.stat().st_size > 0:
+                    final_video = story_master
+
+        self.repository.update_episode(episode_id, output_path=str(final_video), blocked_reason="")
+        if episode.get("status") != EpisodeStatus.AWAITING_FINAL_REVIEW.value:
+            self.repository.transition_episode(
+                episode_id,
+                EpisodeStatus.AWAITING_FINAL_REVIEW,
+                note="Mode B (Agent Runtime) master assembled and ready for final review",
+            )
+        return {
+            "final_video": str(final_video),
+            "edit_script": str(edl_path),
+            "clip_count": len(plan),
+            "production_mode": "code",
+        }
+
+    # ── Mode C — code + LLM gọi Gemini API trực tiếp (D-129…D-142) ──────────
+    #
+    # Mode C chạy trên **cùng máy trạng thái** với Mode A/B: mỗi bước của
+    # chuỗi 8 bước (D-132) bám vào 1 stage sẵn có, nên `resume()` sau khi bị
+    # block là tiếp tục được (D-135) mà không cần máy trạng thái riêng.
+
+    def _mode_c_bridge(self, episode: dict[str, Any]) -> Any:
+        """Bridge gọi LLM cho 1 tập; dựng từ registry nếu chưa inject.
+
+        D-143: **text** đi qua 9Router (`router_text`), **ảnh** đi thẳng Gemini
+        (`gemini`). Nếu 9Router không cấu hình thì text lùi về Gemini — vẫn chạy
+        được, chỉ tốn credit hơn.
+        """
+        if self.mode_c_bridge is not None:
+            return self.mode_c_bridge
+        from .mode_c import GeminiBridge
+        from .platform.registry import ProviderRegistry
+
+        registry = ProviderRegistry()
+        adapter = registry.adapter("gemini")
+        text_adapter = None
+        try:
+            text_adapter = registry.adapter("router_text")
+        except Exception:
+            # 9Router chưa cấu hình ⇒ text dùng Gemini (đường dự phòng).
+            text_adapter = None
+        return GeminiBridge(
+            adapter,
+            repository=self.repository,
+            episode_id=str(episode["id"]),
+            project_id=str(episode.get("project_id") or ""),
+            text_adapter=text_adapter,
+        )
+
+    def _mode_c_context(self, episode: dict[str, Any]) -> dict[str, Any]:
+        """Ngữ cảnh dùng chung cho các bước Mode C.
+
+        `context_pack` là **một** gói context cho cả chuỗi: guide gốc (rút gọn),
+        `brand_bible` của project, và `art_direction` của project (STYLE LOCK +
+        negative prompt). Mọi bước LLM đều lấy từ đây ⇒ không bước nào trôi khỏi
+        nhân vật hay phong cách (D-149).
+        """
+        from .context_pack import build_context_pack
+        from .mode_c import load_mode_c_prompts
+
+        episode_id = str(episode["id"])
+        output_dir = self.repository.database_path.parent / "outputs" / episode_id
+        project = self.repository.get_project(episode["project_id"]) or {}
+        title = str(episode.get("title") or "").strip() or "Untitled Incident"
+        return {
+            "episode_id": episode_id,
+            "bridge": self._mode_c_bridge(episode),
+            "prompts": load_mode_c_prompts(),
+            "output_dir": output_dir,
+            "assets_root": output_dir / "assets",
+            "brand_bible": str(project.get("brand_bible") or "").strip(),
+            "title": title,
+            "context_pack": build_context_pack(
+                project_id=str(episode["project_id"]),
+                repository=self.repository,
+                title=title,
+            ),
+        }
+
+    def _run_mode_c_rewrite(self, job: dict[str, Any]) -> dict[str, Any]:
+        """① + ② — nén nguồn thành beats rồi viết lời tường thuật.
+
+        Cả hai bước dùng chung 1 hàm gọi Gemini JSON (D-133); gộp vào stage
+        `rewrite` vì `script_draft` và `script_final` là hai cột của cùng 1 tập.
+        """
+        from . import mode_c_pipeline as pipeline
+
+        episode = self._episode(job)
+        context = self._mode_c_context(episode)
+        bridge = context["bridge"]
+        prompts = context["prompts"]
+
+        script_draft = str(episode.get("script_draft") or "").strip()
+        if not script_draft:
+            beats = pipeline.extract_beats(
+                bridge,
+                prompts,
+                title=context["title"],
+                source=str(episode.get("source_text") or ""),
+            )
+            script_draft = pipeline.beats_text(beats)
+            self.repository.update_episode(context["episode_id"], script_draft=script_draft)
+
+        script_final = str(episode.get("script_final") or "").strip()
+        if not script_final:
+            beats = [{"beat": line} for line in script_draft.splitlines() if line.strip()]
+            script_final = pipeline.write_script(
+                bridge,
+                prompts,
+                title=context["title"],
+                brand_bible=context["brand_bible"],
+                beats=beats,
+            )
+            self.repository.update_episode(context["episode_id"], script_final=script_final)
+
+        if episode["status"] != EpisodeStatus.REWRITTEN.value:
+            self.repository.transition_episode(
+                context["episode_id"], EpisodeStatus.REWRITTEN, note="Mode C script written via Gemini"
+            )
+        self.repository.transition_episode(
+            context["episode_id"],
+            EpisodeStatus.AWAITING_SCRIPT_REVIEW,
+            note="Mode C draft ready for script review",
+        )
+        return {
+            "episode_id": context["episode_id"],
+            "words": len(script_final.split()),
+            "production_mode": "gemini",
+        }
+
+    def _run_mode_c_storyboard(self, job: dict[str, Any]) -> dict[str, Any]:
+        """③ + ④ — dựng storyboard rồi chỉ đạo diễn xuất."""
+        from . import mode_c_pipeline as pipeline
+
+        episode = self._episode(job)
+        context = self._mode_c_context(episode)
+        bridge = context["bridge"]
+        prompts = context["prompts"]
+
+        script_final = str(episode.get("script_final") or "").strip()
+        scenes = episode.get("storyboard") or []
+
+        # D-155: lưu tiến độ **từng lô** ⇒ 1 lô timeout không mất cả tập.
+        # `existing_scenes` = scene đã có (lần resume) ⇒ chỉ làm lô **còn thiếu**.
+        def _save_progress(partial: list[dict[str, Any]]) -> None:
+            self.repository.update_episode(context["episode_id"], storyboard=partial)
+
+        # Đã có storyboard **đầy đủ** (mọi scene đều có mô tả hình) ⇒ khỏi gọi
+        # LLM lại. Còn thiếu ⇒ chạy tiếp, chỉ làm lô chưa xong.
+        complete = bool(scenes) and all(str(scene.get("visual_description") or "").strip() for scene in scenes)
+        if not complete:
+            scenes = pipeline.build_storyboard(
+                bridge,
+                prompts,
+                title=context["title"],
+                script=script_final,
+                characters=self.repository.list_characters(episode["project_id"]),
+                existing_scenes=scenes,
+                on_progress=_save_progress,
+            )
+            self.repository.update_episode(context["episode_id"], storyboard=scenes)
+
+        if self.repository.get_acting_direction(context["episode_id"]) is None:
+            # Chia lô (D-154): 9Router tự dừng sau ~24 scene ⇒ scene không
+            # được chỉ đạo thì thiếu `subject_type`/`rig_mode`.
+            acting = pipeline.direct_acting_batched(bridge, prompts, title=context["title"], scenes=scenes)
+            self.repository.save_acting_direction(context["episode_id"], acting["scenes"], summary=acting["summary"])
+
+        self.repository.transition_episode(
+            context["episode_id"],
+            EpisodeStatus.STORYBOARDED,
+            note=f"Mode C created {len(scenes)} storyboard scenes",
+        )
+        self.repository.transition_episode(
+            context["episode_id"],
+            EpisodeStatus.AWAITING_ASSET_REVIEW,
+            note="Mode C storyboard awaiting asset review",
+        )
+        return {"scene_count": len(scenes), "production_mode": "gemini"}
+
+    def _run_mode_c_assets(self, job: dict[str, Any]) -> dict[str, Any]:
+        """⑤ + ⑥ — sinh bộ ảnh rồi sinh scene spec cho từng scene."""
+        from . import mode_c_pipeline as pipeline
+        from .mode_c import asset_key_map
+
+        episode = self._episode(job)
+        context = self._mode_c_context(episode)
+        bridge = context["bridge"]
+        prompts = context["prompts"]
+        scenes = episode.get("storyboard") or []
+
+        art_assets = self.repository.list_assets(context["episode_id"])
+        project_characters = self.repository.list_characters(episode["project_id"])
+        characters = self._episode_cast_for(episode, context, project_characters, scenes)
+        # Số nền do CỐT TRUYỆN quyết định (không để LLM tự chọn ⇒ 1 nền
+        # mỗi scene). PO chốt 2026-12-17: **không cố định số nền**; nền đã
+        # có trong thư viện project thì tái dùng (D-149).
+        # Gom cụm **luôn** (kể cả khi ảnh đã có) — bước ⑥ cần cụm để gán nền.
+        backgrounds = pipeline.cluster_backgrounds(scenes)
+        acting_plan = self.repository.get_acting_direction(context["episode_id"]) or {}
+        character_variants = pipeline.character_action_variants(
+            acting_plan,
+            scenes,
+            characters,
+        )
+        approved_plan = self._load_approved_art_prompt_plan(context["output_dir"])
+        existing_asset_keys = asset_key_map(art_assets)
+        expected_keys: set[str] = set()
+        from .mode_c import ASSET_KIND_BACKGROUND, ASSET_KIND_CHARACTER, scene_asset_key
+
+        for bg in backgrounds:
+            label = str(bg.get("label") or "").strip() if isinstance(bg, dict) else str(bg).strip()
+            if label:
+                expected_keys.add(scene_asset_key(ASSET_KIND_BACKGROUND, label))
+        for char in characters:
+            cname = str(char.get("name") or "").strip() if isinstance(char, dict) else ""
+            if cname:
+                expected_keys.add(scene_asset_key(ASSET_KIND_CHARACTER, cname))
+        if isinstance(character_variants, dict):
+            for char_name, var_list in character_variants.items():
+                for var in var_list or ():
+                    vname = str(var.get("variant") or "").strip() if isinstance(var, dict) else ""
+                    if vname:
+                        expected_keys.add(scene_asset_key(ASSET_KIND_CHARACTER, f"{char_name} {vname}"))
+
+        missing_planned_assets = bool(
+            approved_plan and any(str(entry.get("key") or "") not in existing_asset_keys for entry in approved_plan)
+        )
+        missing_expected_assets = bool(expected_keys and any(k not in existing_asset_keys for k in expected_keys))
+        if not art_assets or missing_planned_assets or missing_expected_assets:
+            # Nếu PO đã duyệt trước kế hoạch prompt ảnh (`art_prompt_plan.json`
+            # có `"approved": true`) thì gửi ĐÚNG các prompt đã duyệt đó.
+            art_assets = pipeline.make_art_set(
+                bridge,
+                prompts,
+                title=context["title"],
+                brand_bible=context["brand_bible"],
+                characters=characters,
+                assets_dir=context["assets_root"],
+                repository=self.repository,
+                episode_id=context["episode_id"],
+                project_id=str(episode.get("project_id") or ""),
+                backgrounds=backgrounds,
+                character_states=character_variants,
+                scene_context=scenes,
+                context=context["context_pack"],
+                prompt_plan=approved_plan,
+            )
+            self._link_character_art(episode, art_assets)
+            self.repository.add_activity(
+                context["episode_id"],
+                "assets",
+                f"Mode C: {len(backgrounds)} nền (gom cụm từ {len(scenes)} scene) "
+                f"+ {len(art_assets) - len(backgrounds)} ảnh nhân vật.",
+            )
+
+        existing_specs = {int(row["scene_number"]): row for row in self.repository.list_specs(context["episode_id"])}
+        # Khoá asset: **1 nguồn duy nhất** (D-152) — `asset_key_map` dùng cùng
+        # công thức `scene_asset_key` với tên file trên đĩa.
+        asset_paths = asset_key_map(art_assets)
+        acting_by_scene = {
+            int(row.get("scene_number") or 0): row for row in (acting_plan.get("scenes") or []) if isinstance(row, dict)
+        }
+
+        # Bước ⑥ dựng trực tiếp bằng code (D-153 + PO 2026-12-18): tuân thủ đầy đủ
+        # chỉ đạo diễn xuất bước ④ và truyền `prev_background_key` để tránh giật zoom
+        # khi hai cảnh liên tiếp dùng chung 1 ảnh nền.
+        missing_specs = [scene for scene in scenes if int(scene["number"]) not in existing_specs]
+        prev_bg_key = ""
+        for scene in scenes:
+            scene_number = int(scene["number"])
+            if scene_number in existing_specs:
+                existing_inner = existing_specs[scene_number].get("spec") or {}
+                if isinstance(existing_inner, dict):
+                    prev_bg_key = str((existing_inner.get("assets") or {}).get("background") or prev_bg_key)
+                continue
+            duration = float(scene.get("target_duration_seconds") or 5.0)
+            spec = pipeline.build_scene_spec_direct(
+                scene,
+                backgrounds=backgrounds,
+                asset_paths=asset_paths,
+                characters=characters,
+                acting_row=acting_by_scene.get(scene_number),
+                character_variants=character_variants,
+                duration_seconds=duration,
+                prev_background_key=prev_bg_key,
+            )
+            prev_bg_key = str((spec.get("assets") or {}).get("background") or prev_bg_key)
+            self.repository.upsert_spec(
+                context["episode_id"],
+                scene_number,
+                spec,
+                template=str(spec.get("template") or pipeline.DEFAULT_SCENE_TEMPLATE),
+            )
+
+        self.repository.transition_episode(
+            context["episode_id"],
+            EpisodeStatus.ASSETS_READY,
+            note=f"Mode C prepared {len(art_assets)} art asset(s) and {len(missing_specs)} scene spec(s)",
+        )
+        return {
+            "asset_count": len(art_assets),
+            "spec_count": len(missing_specs),
+            "production_mode": "gemini",
+        }
+
+    @staticmethod
+    def _episode_cast_for(
+        episode: dict[str, Any],
+        context: dict[str, Any],
+        project_characters: list[dict[str, Any]],
+        scenes: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Tải `episode_cast.json` (dàn nhân vật chính + khách của tập) nếu có."""
+        cast_path = Path(context["output_dir"]) / "episode_cast.json"
+        if cast_path.is_file():
+            try:
+                data = json.loads(cast_path.read_text(encoding="utf-8"))
+                chars = data.get("characters") if isinstance(data, dict) else data
+                if isinstance(chars, list) and chars:
+                    return [dict(c) for c in chars if isinstance(c, dict)]
+            except (OSError, ValueError):
+                pass
+        return project_characters
+
+    @staticmethod
+    def _load_approved_art_prompt_plan(output_dir: Path) -> list[dict[str, Any]] | None:
+        """Đọc `art_prompt_plan.json` nếu PO đã đánh dấu `approved: true`."""
+        plan_path = output_dir / "art_prompt_plan.json"
+        if not plan_path.is_file():
+            return None
+        try:
+            data = json.loads(plan_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict) or not data.get("approved"):
+            return None
+        items = data.get("items")
+        if not isinstance(items, list) or not items:
+            return None
+        return [dict(item) for item in items if isinstance(item, dict)]
+
+    def _link_character_art(self, episode: dict[str, Any], assets: list[dict[str, Any]]) -> None:
+        """Gắn ảnh nhân vật của bộ ảnh vào `characters.image_asset_id` (D-137).
+
+        Khớp theo **slug không dấu** (D-152): `label` trong DB giữ dấu, còn khoá
+        asset dùng `ascii_slug` ⇒ khớp theo chuỗi thô sẽ không trúng.
+        """
+        from .mode_c import ascii_slug
+
+        by_slug = {ascii_slug(str(asset.get("label") or "")): asset for asset in assets}
+        for character in self.repository.list_characters(episode["project_id"]):
+            asset = by_slug.get(ascii_slug(str(character.get("name") or "")))
+            if asset and asset.get("id"):
+                self.repository.update_character(str(character["id"]), image_asset_id=str(asset["id"]))
+
+    def _run_mode_c_video(self, episode: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
+        """⑦ — render clip bằng HyperFrames (không gọi LLM)."""
+        from . import mode_c_pipeline as pipeline
+        from .mode_c import asset_key_map
+
+        context = self._mode_c_context(episode)
+        scenes = episode.get("storyboard") or []
+        specs: dict[int, dict[str, Any]] = {}
+        for row in self.repository.list_specs(context["episode_id"]):
+            spec_payload = dict(row.get("spec") or {})
+            if not spec_payload.get("template") and row.get("template"):
+                spec_payload["template"] = str(row["template"])
+            specs[int(row["scene_number"])] = spec_payload
+        asset_paths = asset_key_map(self.repository.list_assets(context["episode_id"]))
+        clips = pipeline.render_clips(
+            scenes=scenes,
+            specs=specs,
+            starting_frames=self.repository.starting_frame_paths(context["episode_id"]),
+            output_dir=context["output_dir"],
+            assets_root=context["assets_root"],
+            asset_paths=asset_paths,
+            renderer=self.mode_b_renderer,
+        )
+        clip_paths = {int(c["scene_number"]): str(c["path"]) for c in clips if c.get("path")}
+        updated_scenes = [
+            {**scene, "video_path": clip_paths[int(scene["number"])]}
+            if int(scene["number"]) in clip_paths
+            else dict(scene)
+            for scene in scenes
+        ]
+        self.repository.update_episode(context["episode_id"], storyboard=updated_scenes, blocked_reason="")
+        manifest_path = context["output_dir"] / "video_manifest.json"
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_text(
+            json.dumps(
+                {
+                    "episode_id": context["episode_id"],
+                    "provider": "hyperframes",
+                    "production_mode": "gemini",
+                    "clips": clips,
+                },
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        self.repository.transition_episode(
+            context["episode_id"],
+            EpisodeStatus.VIDEO_READY,
+            note="Mode C video clips rendered via HyperFrames",
+        )
+        return {
+            "video_manifest": str(manifest_path),
+            "clip_count": len(clips),
+            "provider": "hyperframes",
+            "production_mode": "gemini",
+        }
+
+    def _run_mode_c_assemble(self, job: dict[str, Any]) -> dict[str, Any]:
+        """⑧ — EDL do LLM chọn, code giữ luật, rồi ghép master."""
+        from . import mode_c_pipeline as pipeline
+
+        episode = self._episode(job)
+        context = self._mode_c_context(episode)
+        scenes = episode.get("storyboard") or []
+        clip_paths = {
+            int(scene["number"]): str(scene.get("video_path") or "")
+            for scene in scenes
+            if str(scene.get("video_path") or "").strip()
+        }
+        if not clip_paths:
+            raise ValueError("Mode C assemble has no rendered clips to join")
+
+        source_durations = {number: clip_duration_seconds(Path(path)) for number, path in clip_paths.items()}
+        target_durations = {
+            int(scene["number"]): float(scene.get("target_duration_seconds") or 5.0) for scene in scenes
+        }
+        plan = pipeline.build_edl(
+            context["bridge"],
+            context["prompts"],
+            scenes=scenes,
+            source_durations=source_durations,
+            target_durations=target_durations,
+        )
+        (context["output_dir"] / "edit_decision_list.json").write_text(
+            json.dumps({"edl": plan}, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        final_video = pipeline.assemble_final(plan=plan, clips=clip_paths, output_dir=context["output_dir"])
+        # Auto-run lossless 1:1 Story Audio + SFX (+30% loudnorm) + BGM (-18 LUFS) mix when Story audio is present
+        story_audio = context["output_dir"] / "full_voiceover_story.mp3"
+        story_align = context["output_dir"] / "story_alignment.json"
+        if story_audio.is_file() and story_align.is_file():
+            repo_root = Path(__file__).resolve().parents[1]
+            sync_script = repo_root / "scripts" / "build-master-voiceover-sync.py"
+            if sync_script.is_file():
+                proc = subprocess.run(
+                    [sys.executable, str(sync_script), "--episode-id", context["episode_id"], "--story-mode"],
+                    cwd=str(repo_root),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                story_master = context["output_dir"] / "final_master_with_voiceover_story.mp4"
+                if proc.returncode == 0 and story_master.is_file() and story_master.stat().st_size > 0:
+                    final_video = story_master
+
+        self.repository.update_episode(context["episode_id"], output_path=str(final_video), blocked_reason="")
+        self.repository.transition_episode(
+            context["episode_id"],
+            EpisodeStatus.AWAITING_FINAL_REVIEW,
+            note="Mode C master assembled and ready for final review",
+        )
+        return {
+            "final_video": str(final_video),
+            "edit_script": str(context["output_dir"] / "edit_decision_list.json"),
+            "clip_count": len(plan),
+            "production_mode": "gemini",
+        }
+
     def _run_video(self, job: dict[str, Any]) -> dict[str, Any]:
         episode = self._episode(job)
         if episode["status"] != EpisodeStatus.AUDIO_READY.value:
@@ -1135,7 +1841,8 @@ class JobRunner:
         # D-32: production_mode is fixed for the episode's lifetime — Mode B never touches Flow.
         if str(episode.get("production_mode") or "flow").strip().lower() == "code":
             return self._run_mode_b_video(episode, job)
-
+        if self._is_mode_c(episode):
+            return self._mode_c_guard(self._run_mode_c_video, episode, job)
         # D-17/D-24: the automatic path has no approval gate. What the video stage needs is a
         # real starting frame per scene — an invariant (§2.1) — not a human approval (policy).
         # Missing frames are generated here; a scene that cannot get one blocks the episode.
@@ -1294,6 +2001,31 @@ class JobRunner:
                 f"(scenes: {missing}). Render all video clips before publishing."
             )
 
+        if os.environ.get("NIGHTMARE_YOUTUBE_AUTO_PUBLISH", "").strip().lower() in {"1", "true", "yes"}:
+            from .youtube_publisher import prepare_episode_youtube_package, publish_episode_to_youtube
+
+            out_dir = self.repository.database_path.parent / "outputs" / episode["id"]
+            if not (out_dir / "youtube_package.json").is_file() or not (out_dir / "thumbnail_a.jpg").is_file():
+                prepare_episode_youtube_package(
+                    episode,
+                    out_dir,
+                    repository=self.repository,
+                    evidence_path=self.repository.database_path.parent / "youtube_seo_evidence.json",
+                )
+            receipt = publish_episode_to_youtube(
+                episode_id=episode["id"],
+                output_dir=out_dir,
+                repository=self.repository,
+                privacy="private",
+                schedule_vn_hour=17,
+            )
+            self.repository.transition_episode(
+                episode["id"],
+                EpisodeStatus.PUBLISHED,
+                note=f"Scheduled on YouTube ({receipt.get('youtube_video_id')}) for {receipt.get('publish_at')}",
+            )
+            return {"publication": "scheduled", "provider": "youtube", **receipt}
+
         self.repository.transition_episode(
             episode["id"], EpisodeStatus.PUBLISHED, note="Marked published; connect a YouTube provider to upload"
         )
@@ -1375,7 +2107,6 @@ def _fallback_storyboard_scenes(script: str, client: SystemOneClient | None = No
                 "number": index + 1,
                 "narration": chunk_text,
                 "story_beat": chunk_text,
-                "negative_prompt": NANOBANANA_NEGATIVE_PROMPT,
                 "asset_status": "pending",
             }
         )
@@ -1457,17 +2188,24 @@ def build_storyboard_scenes(
             "narration": text,
             "story_beat": text,
             "visual_description": descriptions.get(index, ""),
-            "negative_prompt": NANOBANANA_NEGATIVE_PROMPT,
             "asset_status": "pending",
         }
         for index, text in enumerate(scene_texts, start=1)
     ]
 
-    # Pace first, then build the image prompt: the director's shot_type decides
-    # whether the protagonist is in frame, and the prompt builder must know it.
+    # Pace first, then author full image prompts via LLM (zero code-gluing when
+    # a real LLM is available; deterministic fallback only when offline/missing).
+    from .nanobanana_prompt_rules import author_scene_image_prompts
+
     scenes = apply_director_pacing(scenes, script, client=client)
     for scene in scenes:
         scene["shot"] = _SHOT_BY_TYPE.get(str(scene.get("shot_type") or ""), "Cinematic horror medium shot")
-        scene["prompt"] = build_victor_kane_image_prompt(scene)
+    try:
+        authored_prompts = author_scene_image_prompts(scenes, llm_provider)
+    except (ValueError, IndexError, RuntimeError):
+        authored_prompts = {}
+    for scene in scenes:
+        scene_num = int(scene.get("number") or 0)
+        scene["prompt"] = authored_prompts.get(scene_num) or build_victor_kane_image_prompt(scene)
         scene["motion_prompt"] = build_motion_prompt(scene)
     return scenes

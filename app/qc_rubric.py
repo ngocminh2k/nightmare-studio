@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any
+from typing import Any, Mapping
 
 PASS_THRESHOLD: float = 8.0
 
@@ -105,10 +105,7 @@ AXES: tuple[Axis, ...] = (
     Axis(
         key="pacing",
         name="Nhịp (pacing)",
-        question=(
-            "Có nhịp thở không? "
-            "Có cảnh tĩnh lặng cần thiết không, hay tất cả đều ồn ào?"
-        ),
+        question=("Có nhịp thở không? Có cảnh tĩnh lặng cần thiết không, hay tất cả đều ồn ào?"),
         anchors={
             10: "nhịp đúng, có khoảng lặng đúng chỗ, không cảnh nào bị cắt vội",
             7: "nhịp ổn nhưng đều đều",
@@ -134,6 +131,82 @@ AXES: tuple[Axis, ...] = (
 )
 
 AXIS_KEYS: tuple[str, ...] = tuple(axis.key for axis in AXES)
+
+# ---------------------------------------------------------------------------
+# Rubric THEO PROJECT (D-149)
+# ---------------------------------------------------------------------------
+#
+# PO chốt 2026-12-17: *"Rubric chấm lại bài đã viết cũng theo project luôn"*.
+# Rubric mặc định ở trên là **phần mềm**; mỗi project có thể đổi câu hỏi và
+# mốc neo của từng trục (kênh khác nhau thì tiêu chí khác nhau).
+#
+# Nơi lưu: `project_strategy.strategy_json.qc_rubric` — cùng chỗ với
+# `art_direction` (một project = một bộ tiêu chí).
+#
+# ```json
+# {"qc_rubric": {"axes": {"hook": {"question": "...", "anchors": {"10": "..."}}}}}
+# ```
+#
+# Quy tắc: trục không khai báo ⇒ lấy trục mặc định. Không khai báo trục lạ ⇒
+# báo lỗi (không âm thầm bỏ qua — cùng nguyên tắc với rules engine).
+
+
+def project_axes(strategy: Mapping[str, Any] | None) -> tuple[Axis, ...]:
+    """Rubric của project: ghi đè trục nào có khai báo, còn lại lấy mặc định.
+
+    Raises:
+        ValueError: khi khai báo trục không có trong rubric mặc định.
+    """
+    if not isinstance(strategy, Mapping):
+        return AXES
+    override = strategy.get("qc_rubric")
+    if not isinstance(override, Mapping):
+        return AXES
+    axes_block = override.get("axes")
+    if not isinstance(axes_block, Mapping):
+        return AXES
+
+    default_by_key = {axis.key: axis for axis in AXES}
+    unknown = [key for key in axes_block if key not in default_by_key]
+    if unknown:
+        raise ValueError(
+            f"qc_rubric của project khai báo trục không có: {sorted(unknown)}. Trục hợp lệ: {sorted(default_by_key)}."
+        )
+
+    resolved: list[Axis] = []
+    for axis in AXES:
+        block = axes_block.get(axis.key)
+        if not isinstance(block, Mapping):
+            resolved.append(axis)
+            continue
+        anchors_raw = block.get("anchors")
+        anchors = dict(axis.anchors)
+        if isinstance(anchors_raw, Mapping):
+            for score, text in anchors_raw.items():
+                try:
+                    anchors[int(score)] = str(text)
+                except (TypeError, ValueError):
+                    continue
+        resolved.append(
+            Axis(
+                key=axis.key,
+                name=str(block.get("name") or axis.name),
+                question=str(block.get("question") or axis.question),
+                anchors=anchors,
+            )
+        )
+    return tuple(resolved)
+
+
+def project_axis_keys(strategy: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """Tên các trục của rubric project (dùng để validate verdict)."""
+    return tuple(axis.key for axis in project_axes(strategy))
+
+
+def project_axis_anchors(strategy: Mapping[str, Any] | None) -> dict[str, dict[int, str]]:
+    """Mốc neo của từng trục trong rubric project."""
+    return {axis.key: dict(axis.anchors) for axis in project_axes(strategy)}
+
 
 # ---------------------------------------------------------------------------
 # Routing (qc.md §4.5, D-90) — the single source of truth.
@@ -171,9 +244,7 @@ def route_for_dimension(dimension: str) -> str:
     """
     role = DIMENSION_ROUTES.get(dimension)
     if role is None:
-        raise ValueError(
-            f"unknown dimension {dimension!r}; expected one of {sorted(DIMENSION_ROUTES)}"
-        )
+        raise ValueError(f"unknown dimension {dimension!r}; expected one of {sorted(DIMENSION_ROUTES)}")
     return role
 
 
@@ -188,17 +259,26 @@ def _is_half_step(value: float) -> bool:
     return abs(doubled - round(doubled)) < 1e-9
 
 
-def overall_score(scores: dict[str, float]) -> float:
+def overall_score(
+    scores: dict[str, float],
+    *,
+    axis_keys: tuple[str, ...] | None = None,
+) -> float:
     """Return the plain average of the five axes, rounded to 2 decimals.
 
+    Args:
+        scores: điểm từng trục.
+        axis_keys: trục áp dụng — mặc định rubric phần mềm (D-149).
+
     Raises:
-        ValueError: if one of the five rubric axes is missing from ``scores``.
+        ValueError: if one of the rubric axes is missing from ``scores``.
     """
-    missing = [key for key in AXIS_KEYS if key not in scores]
+    keys = tuple(axis_keys) if axis_keys else AXIS_KEYS
+    missing = [key for key in keys if key not in scores]
     if missing:
         raise ValueError(f"missing axis score(s): {', '.join(missing)}")
-    total = sum(float(scores[key]) for key in AXIS_KEYS)
-    return round(total / len(AXIS_KEYS), 2)
+    total = sum(float(scores[key]) for key in keys)
+    return round(total / len(keys), 2)
 
 
 def _evidence_by_axis(evidence: list[str]) -> tuple[list[str], dict[str, list[str]]]:
@@ -219,9 +299,7 @@ def _evidence_by_axis(evidence: list[str]) -> tuple[list[str], dict[str, list[st
     return untagged, tagged
 
 
-def missing_evidence_requirements(
-    scores: dict[str, float], evidence: list[str]
-) -> list[str]:
+def missing_evidence_requirements(scores: dict[str, float], evidence: list[str]) -> list[str]:
     """Return the axes scoring below 8 that have no supporting evidence.
 
     Implements the mandatory Evidence Rule of qc.md §4.3: "no evidence ⇒ the
@@ -307,13 +385,9 @@ class RubricVerdict:
         """
         violations = validate_verdict(payload)
         if violations:
-            raise ValueError(
-                "invalid QC verdict: " + "; ".join(violations)
-            )
+            raise ValueError("invalid QC verdict: " + "; ".join(violations))
         scores = {key: float(payload["scores"][key]) for key in AXIS_KEYS}
-        scenes = tuple(
-            FailingScene.from_dict(item) for item in payload.get("failing_scenes") or []
-        )
+        scenes = tuple(FailingScene.from_dict(item) for item in payload.get("failing_scenes") or [])
         return cls(
             episode_id=str(payload["episode_id"]),
             scores=scores,
@@ -324,9 +398,23 @@ class RubricVerdict:
         )
 
 
-def validate_verdict(payload: dict[str, Any]) -> list[str]:
-    """Return the list of rubric violations of a verdict payload (empty == valid)."""
+def validate_verdict(
+    payload: dict[str, Any],
+    *,
+    axis_keys: tuple[str, ...] | None = None,
+    anchors: Mapping[str, Mapping[int, str]] | None = None,
+) -> list[str]:
+    """Return the list of rubric violations of a verdict payload (empty == valid).
+
+    Args:
+        payload: verdict cần kiểm.
+        axis_keys: trục áp dụng — mặc định rubric phần mềm. Truyền
+            `qc_rubric.project_axis_keys(strategy)` để chấm theo rubric của
+            project (D-149).
+        anchors: mốc neo theo trục (dùng để kiểm evidence).
+    """
     violations: list[str] = []
+    keys = tuple(axis_keys) if axis_keys else AXIS_KEYS
 
     if not isinstance(payload, dict):
         return ["verdict payload must be a JSON object"]
@@ -341,16 +429,14 @@ def validate_verdict(payload: dict[str, Any]) -> list[str]:
         scores = {}
 
     for key in scores:
-        if key not in AXIS_KEYS:
-            violations.append(
-                f"unknown axis {key!r}; expected one of {', '.join(AXIS_KEYS)}"
-            )
-    for key in AXIS_KEYS:
+        if key not in keys:
+            violations.append(f"unknown axis {key!r}; expected one of {', '.join(keys)}")
+    for key in keys:
         if key not in scores:
             violations.append(f"missing axis {key!r} in scores")
 
     usable_scores: dict[str, float] = {}
-    for key in AXIS_KEYS:
+    for key in keys:
         if key not in scores:
             continue
         value = scores[key]
@@ -360,30 +446,21 @@ def validate_verdict(payload: dict[str, Any]) -> list[str]:
         score = float(value)
         usable_scores[key] = score
         if score < MIN_SCORE or score > MAX_SCORE:
-            violations.append(
-                f"score for axis {key!r} must be within {MIN_SCORE:g}-{MAX_SCORE:g}"
-            )
+            violations.append(f"score for axis {key!r} must be within {MIN_SCORE:g}-{MAX_SCORE:g}")
         elif not _is_half_step(score):
-            violations.append(
-                f"score for axis {key!r} must be an integer or a multiple of 0.5"
-            )
+            violations.append(f"score for axis {key!r} must be an integer or a multiple of 0.5")
 
     overall = payload.get("overall")
     if not _is_number(overall):
         violations.append("overall is required and must be a number")
-    elif len(usable_scores) == len(AXIS_KEYS):
-        expected = overall_score(usable_scores)
+    elif len(usable_scores) == len(keys):
+        expected = overall_score(usable_scores, axis_keys=keys)
         if abs(round(float(overall), 2) - expected) > 1e-9:
-            violations.append(
-                f"overall {float(overall):g} does not match the average "
-                f"of the 5 axes ({expected:g})"
-            )
+            violations.append(f"overall {float(overall):g} does not match the average of the 5 axes ({expected:g})")
 
     verdict = payload.get("verdict")
     if not isinstance(verdict, str) or verdict not in {item.value for item in Verdict}:
-        violations.append(
-            f"verdict must be one of {', '.join(item.value for item in Verdict)}"
-        )
+        violations.append(f"verdict must be one of {', '.join(item.value for item in Verdict)}")
     elif _is_number(overall):
         expected_verdict = Verdict.PASS if float(overall) >= PASS_THRESHOLD else Verdict.FAIL
         if verdict != expected_verdict.value:
@@ -402,48 +479,34 @@ def validate_verdict(payload: dict[str, Any]) -> list[str]:
             violations.append(f"failing_scenes[{index}] must be an object")
             continue
         dimension = scene.get("dimension")
-        if not isinstance(dimension, str) or dimension not in AXIS_KEYS:
-            violations.append(
-                f"failing_scenes[{index}].dimension {dimension!r} is not one of the 5 rubric axes"
-            )
+        if not isinstance(dimension, str) or dimension not in keys:
+            violations.append(f"failing_scenes[{index}].dimension {dimension!r} is not one of the 5 rubric axes")
         route_to = scene.get("route_to")
         if not isinstance(route_to, str) or route_to not in ROUTE_ROLES:
-            violations.append(
-                f"failing_scenes[{index}].route_to {route_to!r} must be one of "
-                f"{', '.join(ROUTE_ROLES)}"
-            )
+            violations.append(f"failing_scenes[{index}].route_to {route_to!r} must be one of {', '.join(ROUTE_ROLES)}")
         if not _is_number(scene.get("score")):
             violations.append(f"failing_scenes[{index}].score must be a number")
-        if not isinstance(scene.get("scene_number"), int) or isinstance(
-            scene.get("scene_number"), bool
-        ):
+        if not isinstance(scene.get("scene_number"), int) or isinstance(scene.get("scene_number"), bool):
             violations.append(f"failing_scenes[{index}].scene_number must be an integer")
         if not isinstance(scene.get("reason"), str) or not scene.get("reason", "").strip():
             violations.append(f"failing_scenes[{index}].reason is required")
 
     evidence = payload.get("evidence")
-    if not isinstance(evidence, list) or any(
-        not isinstance(item, str) for item in evidence
-    ):
+    if not isinstance(evidence, list) or any(not isinstance(item, str) for item in evidence):
         violations.append("evidence is required and must be a list of strings")
         evidence = []
 
     for key in missing_evidence_requirements(usable_scores, list(evidence)):
-        violations.append(
-            f"axis {key!r} is scored below {EVIDENCE_THRESHOLD:g} but has no supporting evidence"
-        )
+        violations.append(f"axis {key!r} is scored below {EVIDENCE_THRESHOLD:g} but has no supporting evidence")
 
     if verdict == Verdict.FAIL.value and not failing_scenes:
-        violations.append(
-            "a 'fail' verdict must name at least one failing scene in failing_scenes"
-        )
+        violations.append("a 'fail' verdict must name at least one failing scene in failing_scenes")
     if verdict == Verdict.PASS.value:
         for index, scene in enumerate(failing_scenes):
             if isinstance(scene, dict) and _is_number(scene.get("score")):
                 if float(scene["score"]) < EVIDENCE_THRESHOLD:
                     violations.append(
-                        f"a 'pass' verdict must not list failing_scenes[{index}] "
-                        f"scored below {EVIDENCE_THRESHOLD:g}"
+                        f"a 'pass' verdict must not list failing_scenes[{index}] scored below {EVIDENCE_THRESHOLD:g}"
                     )
 
     return violations

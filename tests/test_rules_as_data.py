@@ -205,10 +205,7 @@ def test_image_prompt_rules_come_from_the_config(repo_rules: RuleSet):
 
 
 def test_image_prompt_rules_are_silent_for_a_compliant_prompt(repo_rules: RuleSet):
-    prompt = (
-        "16:9 frame. STYLE LOCK: 2.5D dark comic-book illustration. "
-        "Lighting: moonlight. Color palette: charcoal."
-    )
+    prompt = "16:9 frame. STYLE LOCK: 2.5D dark comic-book illustration. Lighting: moonlight. Color palette: charcoal."
     assert repo_rules.evaluate("image_prompt", {"prompt": prompt}) == []
 
 
@@ -265,10 +262,7 @@ def test_validate_motion_prompt_still_fails_on_the_length_limit():
     errors = validate_motion_prompt(prompt)
     # The wording is the original one from app/validation.py, with the measured
     # length interpolated from the evidence instead of baked into the message.
-    assert any(
-        f"Motion prompt length ({len(prompt)}) exceeds maximum 650 characters." in error
-        for error in errors
-    )
+    assert any(f"Motion prompt length ({len(prompt)}) exceeds maximum 650 characters." in error for error in errors)
 
 
 def test_validate_motion_prompt_rejects_an_empty_prompt():
@@ -329,7 +323,11 @@ def test_quality_gate_result_keeps_its_shape(tmp_path: Path):
     conn.execute("INSERT INTO projects VALUES ('p1','t','','','2024-01-01','2024-01-01')")
     conn.execute(
         "INSERT INTO episodes VALUES ('e1','p1','Test','','','scripted','','',?,'0','','2024-01-01','2024-01-01')",
-        (json.dumps([{"narration": "People say it was empty.", "story_beat": "memory", "visual_description": "short"}]),),
+        (
+            json.dumps(
+                [{"narration": "People say it was empty.", "story_beat": "memory", "visual_description": "short"}]
+            ),
+        ),
     )
     conn.commit()
     conn.close()

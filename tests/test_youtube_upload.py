@@ -74,6 +74,8 @@ def test_next_daily_vn_publish_iso_targets_17_00_gmt7() -> None:
 
 
 def test_compose_thumbnail_with_hook_outputs_1280x720_under_2mb(tmp_path: Path) -> None:
+    import numpy as np
+
     src = tmp_path / "raw.png"
     Image.new("RGB", (1920, 1080), (14, 24, 38)).save(src, "PNG")
     out = tmp_path / "thumb.jpg"
@@ -84,6 +86,12 @@ def test_compose_thumbnail_with_hook_outputs_1280x720_under_2mb(tmp_path: Path) 
     assert out.stat().st_size < 2 * 1024 * 1024
     with Image.open(out) as im:
         assert im.size == (1280, 720)
+        arr = np.array(im)
+        # Left-Text -> Right-Subject: bright typography pixels appear on the LEFT half, not the right half
+        left_bright = int((arr[:, :640].max(axis=2) > 180).sum())
+        right_bright = int((arr[:, 720:].max(axis=2) > 180).sum())
+        assert left_bright > 1000
+        assert right_bright == 0
 
 
 def test_upload_video_resumable_performs_init_and_put(tmp_path: Path) -> None:

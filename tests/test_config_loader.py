@@ -140,6 +140,7 @@ def test_resources_match_platform_architecture_5_3(config):
         "flow.image",
         "tts.gpu",
         "code.render",
+        "gemini.api",
         "ffmpeg.mix",
         "sqlite.write",
         "publish",
@@ -151,6 +152,9 @@ def test_resources_match_platform_architecture_5_3(config):
     assert config.resources["ffmpeg.mix"].concurrency == 2
     assert config.resources["sqlite.write"].concurrency == 1
     assert config.resources["publish"].concurrency == 1
+    # D-138: Gemini API là nút thắt RPM của Mode C — 1 lời gọi tại 1 thời điểm.
+    assert config.resources["gemini.api"].concurrency == 1
+    assert config.resources["gemini.api"].cooldown_s == 2
     # Fairness (§5.4): a flow.render job must give the resource back after a batch.
     assert config.resources["flow.render"].batch_size == 20
     assert config.resources["flow.image"].shared_lease_with == ("flow.render",)
@@ -159,7 +163,7 @@ def test_resources_match_platform_architecture_5_3(config):
 
 
 def test_providers_declare_flowkit_and_voicestudio(config):
-    assert set(config.providers) == {"flowkit", "voicestudio"}
+    assert set(config.providers) == {"flowkit", "voicestudio", "gemini", "router_text"}
 
     flowkit = config.providers["flowkit"]
     assert flowkit.kind in ADAPTER_KINDS
@@ -701,7 +705,9 @@ def test_command_kind_requires_argv(config_copy: Path):
 
 
 def test_invalid_expiry_raises(config_copy: Path):
-    _rewrite(config_copy / "rules" / "quality.yaml", "    scope: episode", "    scope: episode\n    expires_at: '31/12/2026'")
+    _rewrite(
+        config_copy / "rules" / "quality.yaml", "    scope: episode", "    scope: episode\n    expires_at: '31/12/2026'"
+    )
     with pytest.raises(ConfigError) as excinfo:
         load_config(config_copy)
     assert "expires_at" in str(excinfo.value)

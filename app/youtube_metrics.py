@@ -142,9 +142,7 @@ def _parse_iso8601_duration(value: Any) -> int | None:
     if not match:
         return None
     days, hours, minutes, seconds = match.groups()
-    return (
-        int(days or 0) * 86400 + int(hours or 0) * 3600 + int(minutes or 0) * 60 + int(seconds or 0)
-    )
+    return int(days or 0) * 86400 + int(hours or 0) * 3600 + int(minutes or 0) * 60 + int(seconds or 0)
 
 
 def _chunks(values: list[str], size: int) -> list[list[str]]:
@@ -235,9 +233,7 @@ class YouTubeMetricsClient:
     # --- HTTP ---------------------------------------------------------------
 
     def _build_url(self, path: str, params: dict[str, str]) -> str:
-        query = "&".join(
-            f"{key}={urllib.parse.quote(str(value), safe=',')}" for key, value in params.items()
-        )
+        query = "&".join(f"{key}={urllib.parse.quote(str(value), safe=',')}" for key, value in params.items())
         return f"{self.settings.api_base.rstrip('/')}/{path}?{query}"
 
     def _get(self, path: str, params: dict[str, str], resource: str) -> dict[str, Any]:
@@ -299,8 +295,7 @@ class YouTubeMetricsClient:
         target = (channel_id or self.settings.channel_id or "").strip()
         if not target:
             raise YouTubeMetricsError(
-                "YouTube channel is not configured: set NIGHTMARE_YOUTUBE_CHANNEL_ID before fetching "
-                "channel metrics."
+                "YouTube channel is not configured: set NIGHTMARE_YOUTUBE_CHANNEL_ID before fetching channel metrics."
             )
         payload = self._get("channels", {"part": "statistics,snippet", "id": target}, "channels")
         items = payload["items"]
@@ -345,9 +340,7 @@ class YouTubeMetricsClient:
             )
         return entries
 
-    def fetch_video_list(
-        self, *, published_after: str | None = None, max_results: int = 50
-    ) -> list[dict[str, Any]]:
+    def fetch_video_list(self, *, published_after: str | None = None, max_results: int = 50) -> list[dict[str, Any]]:
         """Return the channel's videos, newest first."""
 
         channel_id = (self.settings.channel_id or "").strip()

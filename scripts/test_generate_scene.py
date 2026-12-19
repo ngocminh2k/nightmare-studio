@@ -2,10 +2,15 @@
 Test generate 1 scene thật qua flowkit pipeline.
 Run: python scripts/test_generate_scene.py
 """
-import sys, os, json, urllib.request, urllib.error
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
 sys.path.insert(0, '.')
 
-from app.nanobanana_prompt_rules import build_nanobanana_image_prompt, build_nanobanana_negative_prompt
+from app.nanobanana_prompt_rules import build_nanobanana_image_prompt
 from app.media import build_motion_prompt
 
 # Scene test — có đủ story_beat, narration, visual
@@ -21,7 +26,6 @@ SCENE = {
 
 # 1) Build prompts
 img_prompt = build_nanobanana_image_prompt(SCENE)
-neg_prompt = build_nanobanana_negative_prompt()
 motion_ctx = build_motion_prompt(SCENE)
 
 print("=" * 70)
@@ -32,7 +36,6 @@ for part in img_prompt.split(". "):
     if part:
         print(f"  → {part}.")
 
-print(f"\nNEGATIVE: {neg_prompt[:100]}...")
 print(f"\nMOTION CONTEXT (for LLM):\n{motion_ctx[:400]}...")
 
 # 2) Generate image via flowkit
@@ -46,7 +49,6 @@ print("=" * 70)
 
 payload = json.dumps({
     "prompt": img_prompt,
-    "negative_prompt": neg_prompt,
     "model": "NANO_BANANA_2",
     "aspect_ratio": "16:9",
 }).encode()
@@ -81,7 +83,7 @@ if not fife_url:
     print(f"No URL in response: {json.dumps(img_item)[:200]}")
     sys.exit(1)
 
-print(f"Downloading from signed URL...")
+print("Downloading from signed URL...")
 with urllib.request.urlopen(fife_url, timeout=30) as r:
     img_data = r.read()
 

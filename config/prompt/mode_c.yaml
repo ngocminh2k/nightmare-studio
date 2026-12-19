@@ -1,0 +1,145 @@
+# config/prompt/mode_c.yaml — Prompt của Mode C (D-132, D-96)
+#
+# Mode C gọi Gemini API **trực tiếp** (không qua 9router) và thay phần việc của
+# AI Agent bằng **code + LLM**. Luật phải là **dữ liệu**: code chỉ là evaluator.
+#
+# Mỗi bước trong chuỗi 8 bước có:
+#   - `system`   → thành `systemInstruction` của Gemini
+#   - `template` → prompt người dùng, format `{placeholder}` (giống template HTML
+#                  của Mode B: placeholder = tên biến, giá trị thay bằng `.format()`)
+#
+# Lưu ý: file này KHÔNG chứa từ khoá nội dung cứng — cảnh báo điều kiện vi phạm
+# nằm ở `config/rules/*.yaml` (D-96). Ở đây chỉ có **vai trò sáng tạo**.
+version: 1
+
+system:
+  common: >-
+    Bạn là bộ phận sáng tạo của Nightmare Studio. Trả về JSON đúng theo schema
+    được yêu cầu, không thêm chú thích, không bọc markdown.
+
+steps:
+  extract_beats:
+    system: >-
+      Nén nguồn truyện thành các beat căng thẳng tăng dần. Giữ nguyên chi tiết
+      bằng chứng và mốc thời gian. Bỏ phần rải nhàm chán.
+    template: |-
+      Tiêu đề: {title}
+
+      Nguồn truyện:
+      {source}
+
+      Hãy nén thành các beat căng thẳng tăng dần, mỗi beat một câu ngắn.
+
+  write_script:
+    # Guide GỐC của kênh được nối vào `system_instruction` bởi
+    # `app/mode_c_pipeline.write_script` (khối 3 — bản đầy đủ có 4 bước rewrite).
+    # Phần ở đây chỉ là phần "việc cần làm" cho lần gọi đó.
+    system: >-
+      Viết một chương của Victor Kane theo đúng hướng dẫn đã cung cấp.
+    template: |-
+      Tiêu đề: {title}
+      Độ dài bắt buộc: {length} (tiếng Anh). Đây là yêu cầu cứng — không được
+      ngắn hơn, không được dài hơn.
+      Bible thương hiệu: {brand_bible}
+
+      Beats đã rút từ truyện gốc:
+      {beats}
+
+      Viết chương. Trả về DUY NHẤT phần văn xuôi của chương — một khối văn bản liên
+      tục, không tiêu đề, không chú thích, không mô tả cảnh từ bên ngoài.
+
+  build_storyboard:
+    # Scene đã được CHIA BẰNG CODE trước đó (như Mode B). LLM chỉ trang trí.
+    system: >-
+      Viết mô tả hình ảnh cho TỪNG scene đã có sẵn. Không thay đổi lời kể, không
+      thêm bớt scene, không thêm nhân vật không có trong lời. Mô tả phải cụ thể:
+      ánh sáng, vật liệt, góc máy, biểu cảm, hành động thể xác.
+      Bắt buộc điền "subject" (tên nhân vật có mặt trong khung — chuỗi rỗng nếu
+      không có ai) và "environment" (nơi chốn) — bước dựng ảnh cần hai cái này để
+      gán nền và nhân vật, thiếu thì scene ra nền trống.
+      QUAN TRỌNG — "environment" là **TÊN NƠI CHỐN NGẮN BẰNG TIẾNG ANH** (1-3 từ,
+      chữ thường: "tunnel", "road", "inside car", "forest", "bridge", "living room"),
+      KHÔNG trộn tiếng Việt/Anh giữa các lô và KHÔNG phải mô tả dài. Nơi chốn giống
+      nhau phải dùng **đúng một cụm tiếng Anh giống hệt nhau** — đó là cách studio gom
+      các scene về chung một ảnh nền. Viết mô tả chi tiết ở "visual_description" (nơi
+      mô tả hình thật), để "environment" ngắn gọn và nhất quán.
+    template: |-
+      Tiêu đề: {title}
+
+      Các scene (đã chia sẵn — giữ nguyên số thứ tự và lời kể):
+      {scenes}
+
+      Trả về JSON: {{"scenes": [{{"number": <số scene>, "visual_description": "...",
+      "shot_type": "...", "subject": "<tên nhân vật có mặt, rỗng nếu không ai>",
+      "environment": "<SHORT ENGLISH PLACE NAME, 1-3 words>", "target_duration_seconds": <số>}}]}}
+      — đúng một mục cho mỗi scene, theo đúng số thứ tự trên.
+
+  direct_acting:
+    system: >-
+      Chỉ đạo diễn xuất + camera/không khí theo config/prompt/acting_direction.yaml:
+      nhân vật người mặc định không rig hoặc cử động nhẹ; thực thể kinh dị thì rig
+      khớp bất thường được khuyến khích. Nền/camera mặc định đứng yên (static) để
+      không lặp zoom giật cục — chỉ dùng slow_drift / slow_push / handheld_shake / jolt
+      khi chuyển bối cảnh hoặc cao trào thực sự cần. Các trường enum PHẢI lấy đúng
+      trong danh sách được nêu — không tự bịa giá trị khác.
+    template: |-
+      Tiêu đề: {title}
+
+      Các scene:
+      {scenes}
+
+      subject_type hợp lệ (chỉ dùng các giá trị này): {subject_types}
+      rig_mode hợp lệ (chỉ dùng các giá trị này): {rig_modes}
+      active_joints hợp lệ (chỉ dùng các giá trị này): {joints}
+      camera_motion hợp lệ (mặc định static): {camera_motions}
+      tension_level hợp lệ: {tension_levels}
+
+      Hãy chỉ đạo diễn xuất, camera_motion, tension_level và voice_direction
+      (1 câu tiếng Anh ngắn gọn chỉ đạo cảm xúc đọc cho CosyVoice 3, vd "Speak in a hushed, chilling horror whisper...") cho từng scene.
+
+  make_art_set:
+    system: >-
+      Viết prompt ảnh cho TỪNG mục trong danh sách được cho. Không thêm mục nào, không
+      bỏ mục nào. Mỗi prompt phải tự chứa (không dựa vào mục khác), và mô tả đúng
+      không gian theo gợi ý đi kèm.
+    template: |-
+      Dự án: {title}
+      Bible: {brand_bible}
+
+      Nhân vật:
+      {roster}
+
+      Danh sách ảnh CẦN sinh (viết prompt cho đúng các mục này):
+      {wanted}
+
+      Trả về JSON: {{"assets": [{{"kind": "<background|character|prop>", "label": "<đúng label>",
+      "prompt": "<prompt ảnh tự chứa>"}}]}} — đúng một mục cho mỗi dòng trong danh sách trên.
+
+  make_scene_specs:
+    system: >-
+      Sinh scene spec cho template 2.5D. Nền và nhân vật đã được CODE gán sẵn
+      — chỉ cần chọn **đúng tên khoá** trong danh sách "Asset có sẵn" cho các
+      layer phụ (ví dụ biến thể nhân vật). KHÔNG viết mô tả văn xuôi vào chỗ
+      tên asset — chỉ dán đúng tên khoá.
+    template: |-
+      Scene {scene_number}
+      Lời: {narration}
+      Mô tả hình: {visual_description}
+      Shot: {shot}
+
+      Asset có sẵn (chỉ dùng đúng tên khoá ở đây):
+      {available_assets}
+
+      Template khả dụng: {templates}
+
+      Hãy sinh scene spec.
+
+  make_edl:
+    system: >-
+      Lập kế hoạch cắt dựng: giữ đủ mọi scene, chỉ dùng transition kiểu cắt, và
+      thời lượng hiển thị không vượt quá thời lượng mục tiêu của scene.
+    template: |-
+      Các scene (nguồn → mục tiêu):
+      {scenes}
+
+      Hãy lập edit decision list.

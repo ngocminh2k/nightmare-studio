@@ -13,7 +13,7 @@ from typing import Any, Iterator
 
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .agent_roles import ROLE_ORDER
 from .audio import AudioSettings, configured_audio_provider
@@ -21,13 +21,44 @@ from .domain import EpisodeStatus, transitions
 from .discovery import RedditSourceProvider
 from .jobs import JobRunner, apply_director_pacing
 from .media import CanvasCDPSettings, configured_media_provider, public_media_status
+from .platform.config_loader import mask_secrets
 from .production import EpisodeProductionService
 from .providers import ProviderSettings, configured_llm_provider, public_provider_status
-from .repository import StudioRepository, utc_now
+from .repository import PRODUCTION_MODES, StudioRepository, utc_now
 
 
 _VIDEO_CONTAINERS = (b"\x1aE\xdf\xa3", b"ftyp", b"qt  ")  # EBML (WebM/MKV), MP4, QuickTime
 _EPISODE_WRITE_LOCKS: dict[str, threading.Lock] = {}
+
+#: Key do chính row `project_strategy` sinh ra — không phải setting của operator.
+_STRATEGY_ROW_KEYS = frozenset({"id", "project_id", "rationale", "evidence", "updated_at", "created_at"})
+
+#: Setting mà bảng `project_strategy` lưu. Dùng để biết payload setting nằm ở
+#: cột `strategy_json` (dạng lồng) hay đã bị ghi thẳng vào cùng cột (dạng phẳng).
+_STRATEGY_SETTING_KEYS = frozenset(
+    {
+        "default_production_mode",
+        "mode_b_gpu",
+        "mode_a_video_model",
+        "mode_a_image_model",
+        "mode_a_video_duration",
+        "bgm_volume",
+    }
+)
+
+#: Mode sản xuất hợp lệ (D-142): `gemini` là Mode C, tên khớp model.
+_PRODUCTION_MODE_LABELS = {
+    "flow": "Mode A (Google Flow)",
+    "code": "Mode B (HyperFrames)",
+    "gemini": "Mode C (Gemini API)",
+}
+
+#: Khoá nằm trong URL/tham số của thông báo lỗi — `mask_secrets` không bắt được
+#: vì nó chỉ soi **key** của object, không soi text.
+_URL_CREDENTIAL_PATTERN = re.compile(
+    r"([?&](?:key|api[_-]?key|apikey|access[_-]?token|token)=)[^&\s\"']+",
+    re.IGNORECASE,
+)
 
 #: How often the SSE stream re-reads `job_events` and the `jobs` table. Two seconds is
 #: well under the 5s polling the UI spec (§4) accepts, and cheap: the tables are tiny.
@@ -151,9 +182,10 @@ def job_stream_snapshot(
     repository: StudioRepository, *, episode_id: str | None = None, limit: int = 200
 ) -> list[dict[str, Any]]:
     """Lean job rows for the SSE `jobs` event (no `result` payloads)."""
-    return [{field: job.get(field) for field in _JOB_STREAM_FIELDS} for job in collect_jobs(
-        repository, episode_id=episode_id, limit=limit
-    )]
+    return [
+        {field: job.get(field) for field in _JOB_STREAM_FIELDS}
+        for job in collect_jobs(repository, episode_id=episode_id, limit=limit)
+    ]
 
 
 def _snapshot_digest(jobs: list[dict[str, Any]]) -> str:
@@ -232,7 +264,6 @@ def event_stream(
         time.sleep(poll)
 
 
-
 @contextmanager
 def _episode_write_lock(episode_id: str) -> Iterator[None]:
     """Serialize read-modify-write on storyboard_json.
@@ -254,7 +285,7 @@ def _probe_video_file(path: Path) -> None:
     if not ffprobe:
         return
     result = subprocess.run(
-        [ffprobe, "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],
         capture_output=True,
         text=True,
         timeout=30,
@@ -262,6 +293,63 @@ def _probe_video_file(path: Path) -> None:
     )
     if result.returncode != 0 or "video" not in result.stdout:
         raise HTTPException(status_code=422, detail="Uploaded file is not a playable MP4/MOV/WebM video")
+
+
+def _masked_trace_payload(raw: Any) -> str:
+    """Mask bí mật trong 1 cột payload của `llm_call_traces` rồi trả về chuỗi JSON.
+
+    Cột payload lưu **chuỗi JSON** trong SQLite. PO đọc qua API nên phải thấy
+    JSON hợp lệ (web parse bằng `JSON.parse`), đồng thời không được thấy khoá
+    API. Chuỗi rỗng/hỏng trả về chuỗi rỗng — UI đã xử lý được.
+    """
+    text = raw if isinstance(raw, str) else ("" if raw is None else json.dumps(raw, ensure_ascii=False, default=str))
+    if not text.strip():
+        return ""
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        # Không parse được ⇒ không có cấu trúc để mask, nên không trả nguyên văn.
+        return ""
+    if isinstance(parsed, (dict, list)):
+        return json.dumps(mask_secrets(parsed), ensure_ascii=False, default=str)
+    return text
+
+
+def _masked_trace_error(error: Any) -> str:
+    """Bỏ khoá nằm trong URL của thông báo lỗi trước khi trả ra ngoài.
+
+    Provider hay đính cả endpoint vào message (`?key=...`, `x-goog-api-key=...`).
+    `mask_secrets` chỉ mask theo **key** của object nên không bắt được dạng này.
+    """
+    text = str(error or "")
+    if not text:
+        return ""
+    return _URL_CREDENTIAL_PATTERN.sub(r"\1***", text)
+
+
+def _strategy_settings(strategy: Any) -> dict[str, Any]:
+    """Lấy payload setting của 1 project từ row `project_strategy`.
+
+    `update_strategy` ghi payload vào cột `strategy_json`, còn `get_strategy` trả
+    về 1 row có key `strategy` chứa payload đó. Vài đường ghi cũ lưu thẳng key
+    phẳng vào cùng cột ⇒ đọc cả 2 nguồn, ưu tiên bản lồng cho key biết.
+    """
+    if not isinstance(strategy, dict):
+        return {}
+    nested = strategy.get("strategy")
+    nested = nested if isinstance(nested, dict) else {}
+    merged: dict[str, Any] = {}
+    for key, value in strategy.items():
+        if key in _STRATEGY_ROW_KEYS or key == "strategy":
+            continue
+        merged[key] = value
+    for key, value in nested.items():
+        merged[key] = value
+    # Bản phẳng có thể là bản cũ đã lỗi thời — chỉ dùng khi bản lồng thiếu key.
+    for key in _STRATEGY_SETTING_KEYS:
+        if key not in nested and key in strategy:
+            merged[key] = strategy[key]
+    return merged
 
 
 async def _store_scene_video(video: UploadFile, destination: Path, scene_number: int) -> None:
@@ -306,6 +394,22 @@ class EpisodeInput(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     source_url: str = Field(default="", max_length=2000)
     source_text: str = Field(default="", max_length=100000)
+    production_mode: str = Field(default="flow")
+
+    @field_validator("production_mode")
+    @classmethod
+    def _known_production_mode(cls, value: str) -> str:
+        """Chặn mode lạ ngay tại HTTP, không đợi tới repository (D-142).
+
+        Thông điệp phải nêu đủ 3 mode để PO biết chọn cái nào.
+        """
+        mode = str(value or "flow").strip().lower()
+        if mode not in PRODUCTION_MODES:
+            raise ValueError(
+                f"production_mode must be one of {', '.join(PRODUCTION_MODES)} "
+                "(flow = Mode A Google Flow, code = Mode B HyperFrames, gemini = Mode C Gemini API)"
+            )
+        return mode
 
 
 class ReviewInput(BaseModel):
@@ -690,6 +794,29 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         episode_or_404(episode_id)
         return repository.list_jobs(episode_id)
 
+    @app.get("/api/episodes/{episode_id}/llm-calls")
+    def llm_calls(
+        episode_id: str,
+        limit: int = Query(default=200, ge=1, le=1000),
+    ) -> list[dict[str, Any]]:
+        """Các lời gọi LLM của tập (Mode C) — PO xem được gửi gì / nhận về gì (D-134).
+
+        Bí mật phải mask **trước khi** ra khỏi server: payload lưu trong DB là
+        raw, nhưng endpoint này là bề mặt đọc dành cho con người.
+        """
+        episode_or_404(episode_id)
+        rows = repository.list_llm_calls(episode_id)[:limit]
+        return [
+            {
+                **row,
+                "request_json": _masked_trace_payload(row.get("request_json")),
+                "response_json": _masked_trace_payload(row.get("response_json")),
+                "parsed_json": _masked_trace_payload(row.get("parsed_json")),
+                "error": _masked_trace_error(row.get("error")),
+            }
+            for row in rows
+        ]
+
     @app.post("/api/episodes/{episode_id}/jobs/{kind}", status_code=201)
     def queue_job(episode_id: str, kind: str) -> dict[str, Any]:
         try:
@@ -831,7 +958,9 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         cadence = policy.get("daily_publish_schedule") or {}
         tpl_root = mode_b.DEFAULT_TEMPLATES_DIR
         all_tpls = list(tpl_root.glob("*.html")) if tpl_root.is_dir() else []
-        yt_published = [e for e in episodes if (e.get("youtube") or {}).get("youtube_video_id") or e["status"] == "published"]
+        yt_published = [
+            e for e in episodes if (e.get("youtube") or {}).get("youtube_video_id") or e["status"] == "published"
+        ]
         with_master = [e for e in episodes if e.get("master_video_url")]
         return {
             "generated_at": utc_now(),
@@ -908,24 +1037,49 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         }
 
     def _episode_media_summary(episode_id: str) -> dict[str, Any]:
-        out_dir = db_path.parent / "outputs" / episode_id
+        from .youtube_publisher import safe_episode_output_dir
+
+        empty_summary: dict[str, Any] = {
+            "master_video_url": None,
+            "thumbnail_url": None,
+            "backup_thumbnail_url": None,
+            "qc_frames": [],
+            "youtube": None,
+            "scene_count": 0,
+            "duration_seconds": None,
+            "size_mb": None,
+        }
+        try:
+            out_dir = safe_episode_output_dir(db_path.parent / "outputs", episode_id)
+        except ValueError:
+            return empty_summary
         if not out_dir.is_dir():
-            return {
-                "master_video_url": None,
-                "thumbnail_url": None,
-                "backup_thumbnail_url": None,
-                "qc_frames": [],
-                "youtube": None,
-                "scene_count": 0,
-                "duration_seconds": None,
-                "size_mb": None,
-            }
-        master = out_dir / "final_master_with_voiceover.mp4"
-        thumb = next(
-            (p for name in ("thumbnail_v2_dread.jpg", "thumbnail_youtube.jpg") if (p := out_dir / name).is_file()),
+            return empty_summary
+        master = next(
+            (
+                p
+                for name in (
+                    "final_master_with_voiceover_story.mp4",
+                    "final_master_with_voiceover.mp4",
+                    "final_no_voiceover.mp4",
+                )
+                if (p := out_dir / name).is_file() and p.stat().st_size > 0
+            ),
             None,
         )
-        backup_thumb = out_dir / "thumbnail_v2_backup_cctv.jpg"
+        thumb = next(
+            (
+                p
+                for name in ("thumbnail_a.jpg", "thumbnail_v2_dread.jpg", "thumbnail_youtube.jpg")
+                if (p := out_dir / name).is_file()
+            ),
+            None,
+        )
+        backup_thumb = next(
+            (p for name in ("thumbnail_b.jpg", "thumbnail_v2_backup_cctv.jpg") if (p := out_dir / name).is_file()),
+            None,
+        )
+        srt_file = out_dir / "subtitles.srt"
         qc_dir = out_dir / "qc_frames"
         qc_frames = (
             [f"/api/media/episode/{episode_id}/qc_frames/{p.name}" for p in sorted(qc_dir.glob("*.png"))]
@@ -939,38 +1093,61 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
                 yt_meta = json.loads(yt_file.read_text(encoding="utf-8"))
             except Exception:
                 yt_meta = None
+        yt_pkg = None
+        yt_pkg_file = out_dir / "youtube_package.json"
+        if yt_pkg_file.is_file():
+            try:
+                yt_pkg = json.loads(yt_pkg_file.read_text(encoding="utf-8"))
+            except Exception:
+                yt_pkg = None
         scene_count = 0
         duration_s = None
-        tl_file = out_dir / "timeline.json"
-        if tl_file.is_file():
+        align_file = out_dir / "story_alignment.json"
+        if align_file.is_file():
             try:
-                tl = json.loads(tl_file.read_text(encoding="utf-8"))
-                if isinstance(tl, list) and tl:
-                    scene_count = len(tl)
-                    duration_s = round(float(tl[-1].get("end_time", 0.0) or 0.0), 2)
+                al = json.loads(align_file.read_text(encoding="utf-8"))
+                al_scenes = al.get("scenes") if isinstance(al, dict) else []
+                if isinstance(al_scenes, list) and al_scenes:
+                    scene_count = len(al_scenes)
+                    duration_s = round(float(al_scenes[-1].get("end_time", 0.0) or 0.0), 2)
             except Exception:
                 pass
+        if duration_s is None:
+            tl_file = out_dir / "timeline.json"
+            if tl_file.is_file():
+                try:
+                    tl = json.loads(tl_file.read_text(encoding="utf-8"))
+                    if isinstance(tl, list) and tl:
+                        scene_count = len(tl)
+                        duration_s = round(float(tl[-1].get("end_time", 0.0) or 0.0), 2)
+                except Exception:
+                    pass
         return {
-            "master_video_url": f"/api/media/episode/{episode_id}/{master.name}" if master.is_file() else None,
+            "master_video_url": f"/api/media/episode/{episode_id}/{master.name}" if master else None,
             "thumbnail_url": f"/api/media/episode/{episode_id}/{thumb.name}" if thumb else None,
-            "backup_thumbnail_url": (
-                f"/api/media/episode/{episode_id}/{backup_thumb.name}" if backup_thumb.is_file() else None
-            ),
+            "backup_thumbnail_url": (f"/api/media/episode/{episode_id}/{backup_thumb.name}" if backup_thumb else None),
+            "subtitles_url": f"/api/media/episode/{episode_id}/{srt_file.name}" if srt_file.is_file() else None,
             "qc_frames": qc_frames,
             "youtube": yt_meta,
+            "youtube_package": yt_pkg,
             "scene_count": scene_count,
             "duration_seconds": duration_s,
-            "size_mb": round(master.stat().st_size / (1024 * 1024), 1) if master.is_file() else None,
+            "size_mb": round(master.stat().st_size / (1024 * 1024), 1) if master else None,
         }
 
     @app.get("/api/media/episode/{episode_id}/{rel_path:path}")
     def stream_episode_media(episode_id: str, rel_path: str) -> FileResponse:
-        base_dir = (db_path.parent / "outputs" / episode_id).resolve()
-        target = (base_dir / rel_path).resolve()
+        from .youtube_publisher import safe_episode_output_dir
+
         try:
-            target.relative_to(base_dir)
+            base_dir = safe_episode_output_dir(db_path.parent / "outputs", episode_id)
         except ValueError as exc:
-            raise HTTPException(status_code=403, detail="Invalid media path") from exc
+            raise HTTPException(status_code=403, detail="Invalid episode id") from exc
+        base_norm = os.path.normpath(str(base_dir))
+        target_norm = os.path.normpath(os.path.join(base_norm, rel_path))
+        if not target_norm.startswith(base_norm + os.sep):
+            raise HTTPException(status_code=403, detail="Invalid media path")
+        target = Path(target_norm)
         if not target.is_file():
             raise HTTPException(status_code=404, detail="Media file not found")
         return FileResponse(target)
@@ -1070,9 +1247,7 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         note = payload.note.strip()
         if not note:
             raise HTTPException(status_code=422, detail="Feedback note must not be empty")
-        review = repository.add_review(
-            episode_id, gate="operator_feedback", decision="changes_requested", note=note
-        )
+        review = repository.add_review(episode_id, gate="operator_feedback", decision="changes_requested", note=note)
         task = repository.create_task(
             "orchestrator",
             "operator_feedback",
@@ -1118,22 +1293,26 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             if not assets_dir.is_dir():
                 continue
             for p in sorted(assets_dir.glob("bg_*.png")):
-                locations.append({
-                    "name": p.stem.replace("bg_", "").replace("_", " ").title(),
-                    "file": p.name,
-                    "episode_id": str(ep["id"]),
-                    "episode_title": str(ep["title"]),
-                    "image_url": f"/api/media/episode/{ep['id']}/assets/{p.name}",
-                })
-            for pat in ("prop_*.png", "door_*.png", "victor_torch_arm.png"):
-                for p in sorted(assets_dir.glob(pat)):
-                    props.append({
-                        "name": p.stem.replace("prop_", "").replace("_", " ").title(),
+                locations.append(
+                    {
+                        "name": p.stem.replace("bg_", "").replace("_", " ").title(),
                         "file": p.name,
                         "episode_id": str(ep["id"]),
                         "episode_title": str(ep["title"]),
                         "image_url": f"/api/media/episode/{ep['id']}/assets/{p.name}",
-                    })
+                    }
+                )
+            for pat in ("prop_*.png", "door_*.png", "victor_torch_arm.png"):
+                for p in sorted(assets_dir.glob(pat)):
+                    props.append(
+                        {
+                            "name": p.stem.replace("prop_", "").replace("_", " ").title(),
+                            "file": p.name,
+                            "episode_id": str(ep["id"]),
+                            "episode_title": str(ep["title"]),
+                            "image_url": f"/api/media/episode/{ep['id']}/assets/{p.name}",
+                        }
+                    )
 
         # Read real Art Direction from YAML config files (D-96)
         cfg_root = Path(__file__).resolve().parents[1] / "config" / "prompt"
@@ -1207,12 +1386,14 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         if tpl_root.is_dir():
             for p in sorted(tpl_root.glob("*.html")):
                 ph = mode_b.extract_template_placeholders(p.read_text(encoding="utf-8"))
-                templates.append({
-                    "template": p.name,
-                    "is_action": p.name.startswith("action_"),
-                    "asset_placeholders": ph["assets"],
-                    "variable_placeholders": ph["variables"],
-                })
+                templates.append(
+                    {
+                        "template": p.name,
+                        "is_action": p.name.startswith("action_"),
+                        "asset_placeholders": ph["assets"],
+                        "variable_placeholders": ph["variables"],
+                    }
+                )
         music_tracks = [
             {
                 "name": p.name,
@@ -1225,13 +1406,15 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         for ep in repository.list_episodes():
             media = _episode_media_summary(ep["id"])
             if media["master_video_url"] or media["thumbnail_url"] or media["qc_frames"]:
-                rendered_episodes.append({
-                    "id": ep["id"],
-                    "title": ep["title"],
-                    "status": ep["status"],
-                    "updated_at": ep["updated_at"],
-                    **media,
-                })
+                rendered_episodes.append(
+                    {
+                        "id": ep["id"],
+                        "title": ep["title"],
+                        "status": ep["status"],
+                        "updated_at": ep["updated_at"],
+                        **media,
+                    }
+                )
         return {
             "state": "ok",
             "generated_at": utc_now(),
@@ -1240,6 +1423,8 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             "rendered_episodes": rendered_episodes,
             "music_dir": str(bgm.DEFAULT_BGM_DIR),
         }
+
+    youtube_tasks: dict[str, dict[str, Any]] = {}
 
     @app.get("/api/schedule")
     def schedule() -> dict[str, Any]:
@@ -1250,12 +1435,15 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         episodes = repository.list_episodes()
         published = []
         queued = []
+        ready = []
         for episode in episodes:
             media = _episode_media_summary(episode["id"])
             yt = media.get("youtube") or {}
+            pkg = media.get("youtube_package") or None
             item = {
                 "id": episode["id"],
-                "title": yt.get("title") or episode["title"],
+                "title": yt.get("title") or (pkg.get("title_a") if isinstance(pkg, dict) else None) or episode["title"],
+                "original_title": episode["title"],
                 "status": episode["status"],
                 "updated_at": episode["updated_at"],
                 "youtube_video_id": yt.get("youtube_video_id"),
@@ -1264,14 +1452,43 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
                 "privacy": yt.get("privacy"),
                 "publish_at": yt.get("publish_at"),
                 "thumbnail_url": media.get("thumbnail_url"),
+                "backup_thumbnail_url": media.get("backup_thumbnail_url"),
+                "master_video_url": media.get("master_video_url"),
+                "subtitles_url": media.get("subtitles_url"),
+                "duration_seconds": media.get("duration_seconds"),
+                "size_mb": media.get("size_mb"),
+                "youtube_package": pkg,
+                "active_task": youtube_tasks.get(episode["id"]),
             }
             if yt.get("publish_at"):
                 queued.append(item)
             elif yt.get("youtube_video_id") or episode["status"] == "published":
                 published.append(item)
+            elif media.get("master_video_url"):
+                ready.append(item)
+
+        queued.sort(key=lambda row: str(row.get("publish_at") or ""))
+
+        from .youtube_publisher import summarize_seo_evidence_meta
+
+        ev_path = db_path.parent / "youtube_seo_evidence.json"
+        seo_meta: dict[str, Any] = {"available": False, "generated_at": None, "videos_analyzed": 0, "top_tags_count": 0}
+        if ev_path.is_file():
+            try:
+                ev = json.loads(ev_path.read_text(encoding="utf-8"))
+                seo_meta = summarize_seo_evidence_meta(ev)
+            except Exception:
+                pass
+
         return {
             "generated_at": utc_now(),
             "cadence": cadence,
+            "seo_evidence": seo_meta,
+            "ready": {
+                "state": "ok" if ready else "empty",
+                "items": ready,
+                "detail": "Các tập đã dựng xong master video, sẵn sàng tạo gói SEO + Thumbnail A/B và lên lịch đăng YouTube.",
+            },
             "due": {
                 "state": "ok" if queued else "empty",
                 "items": queued,
@@ -1292,6 +1509,115 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             },
         }
 
+    @app.post("/api/youtube/seo-evidence/refresh")
+    def refresh_seo_evidence() -> dict[str, Any]:
+        from .youtube_publisher import harvest_youtube_seo_evidence
+
+        ev_path = db_path.parent / "youtube_seo_evidence.json"
+        try:
+            evidence = harvest_youtube_seo_evidence(out_path=ev_path)
+            return {
+                "status": "ok",
+                "generated_at": evidence.get("generated_at"),
+                "videos_analyzed": evidence.get("videos_analyzed", 0),
+                "top_tags_count": len(evidence.get("top_tags") or []),
+            }
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Không thu thập được bằng chứng SEO: {exc}") from exc
+
+    @app.post("/api/episodes/{episode_id}/youtube/prepare")
+    def prepare_youtube_package(
+        episode_id: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        from .youtube_publisher import prepare_episode_youtube_package, safe_episode_output_dir
+
+        episode = episode_or_404(episode_id)
+        opts = payload or {}
+        try:
+            out_dir = safe_episode_output_dir(db_path.parent / "outputs", episode_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid episode id") from exc
+        try:
+            result = prepare_episode_youtube_package(
+                episode,
+                out_dir,
+                repository=repository,
+                evidence_path=db_path.parent / "youtube_seo_evidence.json",
+                schedule_vn_hour=int(opts.get("schedule_vn_hour", 17)),
+                refresh_seo=bool(opts.get("refresh_seo", False)),
+                overwrite_thumbnails=bool(opts.get("overwrite_thumbnails", False)),
+            )
+            return {"status": "ok", **result}
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/episodes/{episode_id}/youtube/publish", status_code=202)
+    def publish_youtube_episode(
+        episode_id: str,
+        background_tasks: BackgroundTasks,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        from .youtube_publisher import publish_episode_to_youtube, resolve_master_video_path, safe_episode_output_dir
+
+        episode_or_404(episode_id)
+        try:
+            out_dir = safe_episode_output_dir(db_path.parent / "outputs", episode_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid episode id") from exc
+        if resolve_master_video_path(out_dir) is None:
+            raise HTTPException(status_code=409, detail="Chưa có video master hoàn chỉnh để đăng YouTube")
+        if (youtube_tasks.get(episode_id) or {}).get("state") == "running":
+            raise HTTPException(status_code=409, detail="Tập này đang được upload lên YouTube")
+
+        opts = payload or {}
+        thumb_var = str(opts.get("thumbnail_variant", "a")).lower()
+        title_var = str(opts.get("title_variant", "a")).lower()
+        privacy = str(opts.get("privacy", "private")).lower()
+        if privacy not in {"private", "unlisted", "public"}:
+            raise HTTPException(status_code=422, detail="privacy phải là private, unlisted hoặc public")
+        publish_at = str(opts.get("publish_at") or "").strip() or None
+        schedule_hour = None if privacy == "unlisted" else int(opts.get("schedule_vn_hour", 17))
+
+        youtube_tasks[episode_id] = {"state": "running", "started_at": utc_now(), "error": ""}
+
+        def _bg_upload() -> None:
+            try:
+                receipt = publish_episode_to_youtube(
+                    episode_id=episode_id,
+                    output_dir=out_dir,
+                    repository=repository,
+                    thumbnail_variant=thumb_var,
+                    title_variant=title_var,
+                    privacy=privacy,
+                    publish_at=publish_at,
+                    schedule_vn_hour=schedule_hour,
+                )
+                youtube_tasks[episode_id] = {
+                    "state": "completed",
+                    "finished_at": utc_now(),
+                    "youtube_video_id": receipt.get("youtube_video_id"),
+                    "studio_url": receipt.get("studio_url"),
+                    "publish_at": receipt.get("publish_at"),
+                }
+            except Exception as exc:
+                youtube_tasks[episode_id] = {
+                    "state": "failed",
+                    "finished_at": utc_now(),
+                    "error": str(exc),
+                }
+
+        background_tasks.add_task(_bg_upload)
+        return {"status": "accepted", "episode_id": episode_id, "task": youtube_tasks[episode_id]}
+
+    watchdog_state: dict[str, Any] = {
+        "auto_enabled": os.environ.get("NIGHTMARE_WATCHDOG_ENABLED", "0").strip().lower() in {"1", "true", "yes"},
+        "interval_minutes": 60,
+        "last_scan_at": None,
+        "last_checked_count": 0,
+        "last_error": "",
+    }
+
     @app.get("/api/analytics")
     def analytics() -> dict[str, Any]:
         from .channel_manager import load_channel_manager_policy
@@ -1303,20 +1629,75 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         packaging_reviews: list[dict[str, Any]] = []
         published_videos: list[dict[str, Any]] = []
         for ep in repository.list_episodes():
-            checkpoints.extend(repository.list_video_checkpoints(ep["id"]))
+            ep_cps = repository.list_video_checkpoints(ep["id"])
+            for cp in ep_cps:
+                checkpoints.append({"episode_title": ep["title"], **cp})
             pr = repository.get_packaging_review(ep["id"])
             if pr:
                 packaging_reviews.append({"episode_title": ep["title"], **pr})
             media = _episode_media_summary(ep["id"])
             if media.get("youtube"):
-                published_videos.append({
-                    "episode_id": ep["id"],
-                    "episode_title": ep["title"],
-                    "thumbnail_url": media.get("thumbnail_url"),
-                    **media["youtube"],
-                })
+                published_videos.append(
+                    {
+                        "episode_id": ep["id"],
+                        "episode_title": ep["title"],
+                        "thumbnail_url": media.get("thumbnail_url"),
+                        **media["youtube"],
+                    }
+                )
         projects = repository.list_projects()
-        strategy = repository.get_strategy(str(projects[0]["id"])) if projects else None
+        pref_pid = _preferred_project_id(projects, None)
+        strategy_row = repository.get_strategy(pref_pid) if pref_pid else None
+        strategy_dict = (
+            strategy_row.get("strategy")
+            if isinstance(strategy_row, dict) and isinstance(strategy_row.get("strategy"), dict)
+            else strategy_row
+        )
+        if not (isinstance(strategy_dict, dict) and strategy_dict.get("retention_feedback")) and projects:
+            for p in projects:
+                cand_row = repository.get_strategy(str(p["id"]))
+                cand_dict = (
+                    cand_row.get("strategy")
+                    if isinstance(cand_row, dict) and isinstance(cand_row.get("strategy"), dict)
+                    else cand_row
+                )
+                if isinstance(cand_dict, dict) and cand_dict.get("retention_feedback"):
+                    strategy_row = cand_row
+                    strategy_dict = cand_dict
+                    break
+        retention_fb = strategy_dict.get("retention_feedback") if isinstance(strategy_dict, dict) else None
+
+        policy_benchmarks = list(policy.get("benchmark_channels") or [])
+        bench_file = db_path.parent / "youtube_benchmarks.json"
+        live_by_handle: dict[str, dict[str, Any]] = {}
+        benchmarks_generated_at = None
+        if bench_file.is_file():
+            try:
+                raw_b = json.loads(bench_file.read_text(encoding="utf-8"))
+                benchmarks_generated_at = raw_b.get("generated_at")
+                for ch in raw_b.get("channels") or []:
+                    if isinstance(ch, dict) and ch.get("handle"):
+                        live_by_handle[str(ch["handle"]).strip().lower()] = ch
+            except Exception:
+                pass
+
+        merged_benchmarks: list[dict[str, Any]] = []
+        for item in policy_benchmarks:
+            handle = str(item.get("handle") or "").strip()
+            live = live_by_handle.get(handle.lower()) or {}
+            merged_benchmarks.append(
+                {
+                    "handle": handle,
+                    "focus": str(item.get("focus") or ""),
+                    "channel_url": live.get("channel_url") or f"https://www.youtube.com/{handle}",
+                    "title": live.get("title") or handle,
+                    "subscribers": int(live.get("subscribers") or 0),
+                    "total_views": int(live.get("total_views") or 0),
+                    "video_count": int(live.get("video_count") or 0),
+                    "top_videos": live.get("top_videos") or [],
+                }
+            )
+
         return {
             "generated_at": utc_now(),
             "metrics": metrics,
@@ -1325,20 +1706,81 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             "checkpoints": checkpoints,
             "learnings": learnings,
             "packaging_reviews": packaging_reviews,
-            "strategy": strategy,
-            "benchmarks": policy.get("benchmark_channels") or [],
+            "strategy": strategy_row,
+            "strategy_loop_wired": True,
+            "watchdog": watchdog_state,
+            "benchmarks": merged_benchmarks,
+            "benchmarks_generated_at": benchmarks_generated_at,
             "retention": {
-                "state": "ok" if (strategy and strategy.get("retention_feedback")) else "monitoring",
-                "feedback": (strategy or {}).get("retention_feedback"),
-                "detail": "Biểu đồ retention sẽ tự đổ về ở mốc 24h / 48h qua monitor_youtube_checkpoints.py.",
+                "state": "ok" if retention_fb else "monitoring",
+                "feedback": retention_fb,
+                "detail": "Đã nối khép kín vào prompt kịch bản Mode C (D-127). YouTube Analytics trả biểu đồ audienceWatchRatio sau ~24h Public.",
             },
             "competitors": {
                 "state": "ok",
-                "channels": policy.get("benchmark_channels") or [],
+                "channels": merged_benchmarks,
             },
             "decisions": repository.list_decisions(limit=50),
             "youtube": public_provider_status(provider_settings)["youtube"],
         }
+
+    @app.post("/api/analytics/watchdog/run")
+    def run_analytics_watchdog(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        from .analytics_watchdog import sync_all_video_checkpoints
+
+        opts = payload or {}
+        ep_id = str(opts.get("episode_id") or "").strip() or None
+        cp_hours_raw = opts.get("checkpoint_hours")
+        cp_hours = int(cp_hours_raw) if cp_hours_raw in (12, 24, 48, "12", "24", "48") else None
+        imp_raw = opts.get("impressions")
+        impressions = int(imp_raw) if imp_raw not in (None, "") else None
+        ctr_raw = opts.get("ctr_pct")
+        ctr_pct = float(ctr_raw) if ctr_raw not in (None, "") else None
+        try:
+            report = sync_all_video_checkpoints(
+                repo=repository,
+                outputs_root=db_path.parent / "outputs",
+                episode_id=ep_id,
+                checkpoint_hours=cp_hours,
+                impressions=impressions,
+                ctr_pct=ctr_pct,
+                include_scheduled=bool(opts.get("include_scheduled", True)),
+            )
+            watchdog_state["last_scan_at"] = report["scanned_at"]
+            watchdog_state["last_checked_count"] = report["checked_count"]
+            watchdog_state["last_error"] = ""
+            return {"status": "ok", **report}
+        except Exception as exc:
+            watchdog_state["last_error"] = str(exc)
+            raise HTTPException(status_code=502, detail=f"Watchdog lỗi: {exc}") from exc
+
+    @app.post("/api/analytics/benchmarks/refresh")
+    def refresh_benchmark_channels() -> dict[str, Any]:
+        from .analytics_watchdog import fetch_live_benchmark_channels
+
+        try:
+            data = fetch_live_benchmark_channels(out_path=db_path.parent / "youtube_benchmarks.json")
+            return {"status": "ok", **data}
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Không quét được đối thủ YouTube: {exc}") from exc
+
+    @app.post("/api/analytics/learnings", status_code=201)
+    def create_channel_learning(payload: dict[str, Any]) -> dict[str, Any]:
+        lesson = str(payload.get("lesson") or "").strip()
+        if not lesson:
+            raise HTTPException(status_code=422, detail="Nội dung bài học không được để trống")
+        projects = repository.list_projects()
+        project_id = str(payload.get("project_id") or "").strip() or _preferred_project_id(projects, None)
+        if not project_id:
+            raise HTTPException(status_code=404, detail="Không tìm thấy project trong database")
+        created = repository.add_channel_learning(
+            project_id=project_id,
+            category=str(payload.get("category") or "strategy").strip() or "strategy",
+            lesson=lesson,
+            episode_id=str(payload.get("episode_id") or "").strip() or None,
+            evidence={"source": "studio_ui"},
+        )
+        return {"status": "ok", "learning": created}
 
     def _preferred_project_id(projects: list[dict[str, Any]], requested: str | None) -> str:
         if requested:
@@ -1357,12 +1799,14 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             accounts = []
             for idx, acc in enumerate(raw.get("accounts") or [], start=1):
                 if isinstance(acc, dict):
-                    accounts.append({
-                        "index": acc.get("index", acc.get("id", idx)),
-                        "label": acc.get("label") or acc.get("name") or f"Account {idx}",
-                        "project_id": acc.get("project_id", ""),
-                        "status": acc.get("status", "ready"),
-                    })
+                    accounts.append(
+                        {
+                            "index": acc.get("index", acc.get("id", idx)),
+                            "label": acc.get("label") or acc.get("name") or f"Account {idx}",
+                            "project_id": acc.get("project_id", ""),
+                            "status": acc.get("status", "ready"),
+                        }
+                    )
             return {
                 "state": "ok",
                 "active_account": raw.get("active_account"),
@@ -1384,7 +1828,7 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         cm_policy = load_channel_manager_policy()
         cadence = cm_policy.get("daily_publish_schedule") or {}
         thresh = cm_policy.get("diagnostic_thresholds") or {}
-        strat_dict = strategy if isinstance(strategy, dict) else {}
+        strat_dict = _strategy_settings(strategy)
 
         audio_status: dict[str, Any] = {
             "mode": audio_settings.audio_mode,
@@ -1489,13 +1933,17 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             encoding="utf-8",
         )
 
-        # 2. Update project_strategy in studio.db (Mode A/B selection, GPU, BGM volume)
+        # 2. Update project_strategy in studio.db (Mode A/B/C selection, GPU, BGM volume)
         current_strat = repository.get_strategy(project_id)
-        merged = dict(current_strat) if isinstance(current_strat, dict) else {}
+        merged = _strategy_settings(current_strat)
         if "default_production_mode" in payload:
             mode_val = str(payload["default_production_mode"]).strip().lower()
-            if mode_val not in {"flow", "code"}:
-                raise HTTPException(status_code=422, detail="default_production_mode must be 'flow' (Mode A) or 'code' (Mode B)")
+            if mode_val not in _PRODUCTION_MODE_LABELS:
+                allowed = ", ".join(f"'{mode}' ({label})" for mode, label in _PRODUCTION_MODE_LABELS.items())
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"default_production_mode must be one of {allowed}",
+                )
             merged["default_production_mode"] = mode_val
         if "mode_b_gpu" in payload:
             merged["mode_b_gpu"] = bool(payload["mode_b_gpu"])
@@ -1553,6 +2001,88 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
     def kill_switch_state() -> dict[str, Any]:
         """Trạng thái kill switch hiện tại."""
         return {"generated_at": utc_now(), **repository.get_kill_switch()}
+
+    @app.get("/api/batches")
+    def list_batches(
+        project_id: str | None = Query(default=None), limit: int = Query(default=20, ge=1, le=100)
+    ) -> dict[str, Any]:
+        items = repository.list_episode_batches(project_id=project_id, limit=limit)
+        return {"batches": items, "total": len(items)}
+
+    @app.get("/api/episodes/{episode_id}/mode-b-overview")
+    def mode_b_overview(episode_id: str) -> dict[str, Any]:
+        ep = repository.get_episode(episode_id)
+        if not ep:
+            raise HTTPException(status_code=404, detail="Episode not found")
+        assets = repository.list_assets(episode_id)
+        specs = repository.list_specs(episode_id)
+        acting = repository.get_acting_direction(episode_id)
+        cast = repository.get_episode_cast(episode_id)
+        package = repository.get_episode_package(episode_id)
+        qc = repository.get_qc_verdict(episode_id)
+        packaging = repository.get_packaging_review(episode_id)
+        jobs = repository.list_jobs(episode_id)
+        tasks = [t for t in repository.list_pending_tasks(limit=100) if t.get("episode_id") == episode_id]
+        scenes = list(ep.get("storyboard") or [])
+        clips_ready = sum(1 for s in scenes if s.get("video_path"))
+        return {
+            "episode": {
+                "id": ep["id"],
+                "project_id": ep["project_id"],
+                "title": ep["title"],
+                "status": ep["status"],
+                "production_mode": ep.get("production_mode", "flow"),
+                "blocked_reason": ep.get("blocked_reason", ""),
+                "has_beats": bool(ep.get("script_draft")),
+                "has_script": bool(ep.get("script_final")),
+                "scene_count": len(scenes),
+                "clips_ready": clips_ready,
+                "output_path": ep.get("output_path", ""),
+            },
+            "cast": cast,
+            "acting": acting or {"scenes": [], "summary": ""},
+            "assets": assets,
+            "specs_count": len(specs),
+            "specs_sample": specs[:30],
+            "package": package,
+            "packaging_review": packaging,
+            "qc_verdict": qc,
+            "jobs": jobs,
+            "pending_tasks": tasks,
+        }
+
+    # ACP UI Host (local interactive Orchestrator workspace, strictly isolated from Studio Core).
+    from .acp import AcpSessionManager, create_acp_router
+
+    acp_manager = AcpSessionManager(repository)
+    app.state.acp_manager = acp_manager
+    app.include_router(create_acp_router(lambda: app.state.acp_manager))
+
+    watchdog_stop = threading.Event()
+    if watchdog_state["auto_enabled"]:
+
+        def _watchdog_loop() -> None:
+            from .analytics_watchdog import sync_all_video_checkpoints
+
+            while not watchdog_stop.wait(timeout=float(watchdog_state["interval_minutes"]) * 60.0):
+                try:
+                    rep = sync_all_video_checkpoints(
+                        repo=repository,
+                        outputs_root=db_path.parent / "outputs",
+                        include_scheduled=False,
+                    )
+                    watchdog_state["last_scan_at"] = rep["scanned_at"]
+                    watchdog_state["last_checked_count"] = rep["checked_count"]
+                    watchdog_state["last_error"] = ""
+                except Exception as exc:
+                    watchdog_state["last_error"] = str(exc)
+
+        threading.Thread(target=_watchdog_loop, name="youtube-watchdog", daemon=True).start()
+
+    @app.on_event("shutdown")
+    async def _shutdown_acp() -> None:
+        watchdog_stop.set()
+        await app.state.acp_manager.shutdown_all()
 
     return app
 

@@ -1,0 +1,586 @@
+{
+ "schema_version": 2,
+ "diagram_type": "workflow",
+ "meta": {
+  "title": "Mode C — LLM nạp gì vào mỗi bước (đo từ llm_call_traces thật)",
+  "subtitle": "Nightmare Studio · tập v3 8c9eff4a · 2026-12-17 · 4 lỗi kiến trúc lộ ra",
+  "output": ".archify/modec-context-20260922/modec-context.html",
+  "animation": "trace",
+  "visual_preset": "signal-flow",
+  "quality_profile": "showcase",
+  "repository": {
+   "url": "https://github.com/ngocminh2k/nightmare-studio.git",
+   "provider": "github",
+   "revision": "91ec867038d613c398adb426b8cd0189b474f9a3"
+  },
+  "views": [
+   {
+    "id": "steps",
+    "label": "6 bước — nạp gì",
+    "focus": [
+     "s1",
+     "s2",
+     "s3",
+     "s4",
+     "s5",
+     "s6"
+    ],
+    "note": "Mỗi bước: LLM nạp system + prompt + schema bao nhiêu ký tự, và NẠP GÌ."
+   },
+   {
+    "id": "context",
+    "label": "Nguồn sự thật",
+    "focus": [
+     "s2",
+     "s4",
+     "s5",
+     "c_guide",
+     "c_rules",
+     "c_acting"
+    ],
+    "note": "5 nguồn config — chỉ 1 nguồn (guide gốc) được nạp đúng chỗ."
+   },
+   {
+    "id": "bugs",
+    "label": "4 lỗi kiến trúc",
+    "focus": [
+     "s3",
+     "s4",
+     "s5",
+     "b1",
+     "b2",
+     "b3",
+     "b4"
+    ],
+    "note": "Ảnh sai style, guide chỉ 1 bước, spec sai khoá, rò model."
+   }
+  ],
+  "legend": {
+   "mode": "all",
+   "entries": {
+    "backend": {
+     "label": "Bước của Mode C",
+     "visible": true
+    },
+    "database": {
+     "label": "Nguồn sự thật (config)",
+     "visible": true
+    },
+    "cloud": {
+     "label": "Model LLM phục vụ",
+     "visible": true
+    },
+    "security": {
+     "label": "Lỗi kiến trúc",
+     "visible": true
+    },
+    "frontend": {
+     "label": "Không dùng",
+     "visible": false
+    },
+    "messagebus": {
+     "label": "Không dùng",
+     "visible": false
+    },
+    "external": {
+     "label": "Không dùng",
+     "visible": false
+    }
+   }
+  }
+ },
+ "lanes": [
+  {
+   "id": "studio",
+   "label": "Studio — 6 bước Mode C"
+  },
+  {
+   "id": "config",
+   "label": "Nguồn sự thật (config/)"
+  },
+  {
+   "id": "llm",
+   "label": "Model LLM thực sự phục vụ"
+  },
+  {
+   "id": "bug",
+   "label": "Lỗi kiến trúc đã lộ ra"
+  }
+ ],
+ "phases": [
+  {
+   "id": "ph_llm",
+   "label": "LLM viết + trang trí + chỉ đạo",
+   "fromCol": 0,
+   "toCol": 3
+  },
+  {
+   "id": "ph_out",
+   "label": "Ảnh + spec + dựng video",
+   "fromCol": 4,
+   "toCol": 5
+  }
+ ],
+ "groups": [
+  {
+   "id": "grp_llm",
+   "label": "Bước gọi LLM",
+   "lane": "studio",
+   "fromCol": 0,
+   "toCol": 3,
+   "variant": "emphasis"
+  },
+  {
+   "id": "grp_out",
+   "label": "Ảnh + spec + dựng",
+   "lane": "studio",
+   "fromCol": 4,
+   "toCol": 5,
+   "variant": "emphasis"
+  },
+  {
+   "id": "grp_cfg",
+   "label": "Config — nguồn sự thật",
+   "lane": "config",
+   "fromCol": 0,
+   "toCol": 3,
+   "variant": "default"
+  },
+  {
+   "id": "grp_bug",
+   "label": "Lỗi",
+   "lane": "bug",
+   "fromCol": 0,
+   "toCol": 3,
+   "variant": "security"
+  }
+ ],
+ "mainPath": [
+  "s1",
+  "s2",
+  "s3",
+  "s4",
+  "s5",
+  "s6"
+ ],
+ "nodes": [
+  {
+   "id": "s1",
+   "lane": "studio",
+   "col": 0,
+   "type": "backend",
+   "width": 150,
+   "label": "1 · Nén nguồn",
+   "sublabel": "extract_beats",
+   "explanation": "Nén source_text thành beats. NẠP VÀO LLM: toàn bộ truyện gốc (11.752 ký tự) + system generic 255 ký tự + JSON schema BEATS. KHÔNG nạp guide gốc, KHÔNG nạp brand_bible. Model: 9Router.",
+   "sources": [
+    {
+     "path": "app/mode_c_pipeline.py",
+     "line": 143,
+     "end_line": 158,
+     "label": "extract_beats"
+    }
+   ]
+  },
+  {
+   "id": "s2",
+   "lane": "studio",
+   "col": 1,
+   "type": "backend",
+   "width": 150,
+   "label": "2 · Viết chương",
+   "sublabel": "write_script",
+   "explanation": "Viết lời. NẠP VÀO LLM: system 34.650 ký tự = khối 2 (CORE MANDATE) + khối 3 (character file) + khối 1 (luật rút gọn) + brand_bible 2.237 ký tự. BƯỚC DUY NHẤT nạp guide gốc. Độ dài yêu cầu 8.000-10.000 KÝ TỰ (đo được 6.385). Model: 9Router.",
+   "sources": [
+    {
+     "path": "app/mode_c_pipeline.py",
+     "line": 138,
+     "end_line": 190,
+     "label": "write_script"
+    },
+    {
+     "path": "config/prompt/victor_kane_authoring_guide.md",
+     "line": 21,
+     "label": "4 khối prompt gốc"
+    }
+   ]
+  },
+  {
+   "id": "s3",
+   "lane": "studio",
+   "col": 2,
+   "type": "backend",
+   "width": 150,
+   "label": "3 · Chia scene",
+   "sublabel": "build_storyboard",
+   "explanation": "Số scene do CODE chia (102 scene, 16 từ/scene). LLM chỉ trang trí visual_description + shot_type. NẠP VÀO LLM: danh sách 96 scene đã chia (7.060 ký tự) + system generic 338 ký tự. KHÔNG nạp guide gốc. Model: Gemini (vì 9Router 503 ⇒ lùi).",
+   "sources": [
+    {
+     "path": "app/mode_c_pipeline.py",
+     "line": 235,
+     "end_line": 310,
+     "label": "build_storyboard"
+    }
+   ]
+  },
+  {
+   "id": "s4",
+   "lane": "studio",
+   "col": 3,
+   "type": "backend",
+   "width": 150,
+   "label": "4 · Chỉ đạo",
+   "sublabel": "direct_acting",
+   "explanation": "Rig + diễn xuất. NẠP VÀO LLM: 96 scene lời kể (7.290 ký tự) + system generic 395 ký tự + enum hợp lệ chèn trong prompt. KHÔNG nạp character file. MẪU DUY NHẤT LÀM ĐÚNG: enum lấy từ config, không hardcode. Model: Gemini.",
+   "sources": [
+    {
+     "path": "app/mode_c_pipeline.py",
+     "line": 426,
+     "end_line": 500,
+     "label": "direct_acting"
+    }
+   ]
+  },
+  {
+   "id": "s5",
+   "lane": "studio",
+   "col": 4,
+   "type": "backend",
+   "width": 150,
+   "label": "5+6 · Ảnh & spec",
+   "sublabel": "make_art_set → make_scene_specs",
+   "explanation": "Sinh 25 ảnh rồi dựng spec từng scene. LỖI ẢNH: prompt nền chỉ là 'hầm'/'đường' (2-5 ký tự) — KHÔNG STYLE LOCK, KHÔNG lighting, KHÔNG negative prompt; nhân vật dùng profile (198-305 ký tự) nhưng cũng không style lock; KHÔNG validate trước khi gửi. LỖI SPEC: LLM trả assets.background = MÔ TẢ HÌNH thay vì khoá asset ⇒ thiếu layer character ⇒ contract fail.",
+   "sources": [
+    {
+     "path": "app/mode_c_pipeline.py",
+     "line": 658,
+     "end_line": 730,
+     "label": "make_art_set"
+    },
+    {
+     "path": "app/mode_c_pipeline.py",
+     "line": 786,
+     "end_line": 840,
+     "label": "make_scene_specs"
+    }
+   ]
+  },
+  {
+   "id": "s6",
+   "lane": "studio",
+   "col": 5,
+   "type": "backend",
+   "width": 150,
+   "label": "7+8 · Dựng video",
+   "sublabel": "render_clips → assemble",
+   "explanation": "HyperFrames render clip (KHÔNG gọi LLM) rồi EDL + FFmpeg ghép master. Bước ⑧ gọi LLM 1 lần để chọn EDL: nạp bảng scene (nguồn→mục tiêu) + system generic; LLM không quyết định được thời lượng thật.",
+   "sources": [
+    {
+     "path": "app/mode_c_pipeline.py",
+     "line": 844,
+     "end_line": 900,
+     "label": "render_clips"
+    },
+    {
+     "path": "app/mode_c_pipeline.py",
+     "line": 909,
+     "end_line": 960,
+     "label": "build_edl"
+    }
+   ]
+  },
+  {
+   "id": "c_guide",
+   "lane": "config",
+   "col": 0,
+   "type": "database",
+   "width": 150,
+   "label": "Hướng dẫn gốc",
+   "sublabel": "victor_kane_authoring_guide.md",
+   "explanation": "4 khối prompt gốc của kênh (PO cung cấp 2026-12-17). NGUỒN SỰ THẬT về giọng Victor Kane. CHỈ bước ② nạp — bước ③④⑤⑥ không thấy ⇒ mỗi bước có thể trôi khỏi nhân vật.",
+   "sources": [
+    {
+     "path": "config/prompt/victor_kane_authoring_guide.md",
+     "line": 21,
+     "label": "khối 1-4"
+    }
+   ]
+  },
+  {
+   "id": "c_rules",
+   "lane": "config",
+   "col": 1,
+   "type": "database",
+   "width": 150,
+   "label": "Luật ảnh",
+   "sublabel": "image_rules.yaml",
+   "explanation": "STYLE LOCK 2.5D dark comic-book + negative prompt chặn photorealistic + character_spec. KHÔNG BƯỚC NÀO CỦA MODE C NẠP — đó là lý do ảnh ra photorealistic.",
+   "sources": [
+    {
+     "path": "config/prompt/image_rules.yaml",
+     "line": 25,
+     "end_line": 40,
+     "label": "style_lock / negative"
+    }
+   ]
+  },
+  {
+   "id": "c_yaml",
+   "lane": "config",
+   "col": 2,
+   "type": "database",
+   "width": 150,
+   "label": "YAML máy đọc",
+   "sublabel": "narrator_victor_kane.yaml",
+   "explanation": "Bản máy đọc của guide: 5 phần, 5 kỹ thuật, AI-Proofing, độ dài. Chỉ bước ② đọc (qua authoring_guide.py).",
+   "sources": [
+    {
+     "path": "config/prompt/narrator_victor_kane.yaml",
+     "line": 34,
+     "end_line": 60,
+     "label": "persona / flow"
+    }
+   ]
+  },
+  {
+   "id": "c_acting",
+   "lane": "config",
+   "col": 3,
+   "type": "database",
+   "width": 150,
+   "label": "Luật diễn xuất",
+   "sublabel": "acting_direction.yaml",
+   "explanation": "4 subject_type + 4 rig_mode + allowed_joints. Bước ④ đọc để validate + chèn enum vào prompt — mẫu DUY NHẤT trong Mode C làm đúng.",
+   "sources": [
+    {
+     "path": "config/prompt/acting_direction.yaml",
+     "line": 13,
+     "end_line": 60,
+     "label": "subject_types / rig_modes"
+    }
+   ]
+  },
+  {
+   "id": "m_router",
+   "lane": "llm",
+   "col": 0,
+   "type": "cloud",
+   "width": 150,
+   "label": "9Router",
+   "sublabel": "minh / laguna-xs-2.1",
+   "explanation": "Chat-completion, KHÔNG có responseSchema ⇒ JSON ép bằng prompt. Phục vụ ①②⑥. Khi upstream chết ⇒ 9Router trả 503 ⇒ lùi Gemini (đo được 10 phút/lần).",
+   "sources": [
+    {
+     "path": "app/platform/adapters/router_text.py",
+     "line": 60,
+     "end_line": 130,
+     "label": "RouterTextAdapter"
+    }
+   ]
+  },
+  {
+   "id": "m_gemini",
+   "lane": "llm",
+   "col": 1,
+   "type": "cloud",
+   "width": 150,
+   "label": "Gemini text",
+   "sublabel": "gemini-3.8-flash",
+   "explanation": "Interactions API, CÓ responseSchema ⇒ JSON chắc chắn. Phục vụ ③④ (và là đường lùi của ①②⑥). Nhanh và chuẩn hơn 9Router.",
+   "sources": [
+    {
+     "path": "app/platform/adapters/gemini.py",
+     "line": 78,
+     "end_line": 145,
+     "label": "GeminiAdapter.generate_json"
+    }
+   ]
+  },
+  {
+   "id": "m_image",
+   "lane": "llm",
+   "col": 2,
+   "type": "cloud",
+   "width": 150,
+   "label": "Gemini image",
+   "sublabel": "gemini-nano-banana-3",
+   "explanation": "Sinh ảnh. Mặc định PHOTOREALISTIC khi prompt không khoá style. 25 ảnh/tập, 18-21s/ảnh, 2K PNG ⇒ 196 MB. KHÔNG có negative prompt ⇒ không chặn được photorealistic.",
+   "sources": [
+    {
+     "path": "app/platform/adapters/gemini.py",
+     "line": 152,
+     "end_line": 200,
+     "label": "GeminiAdapter.generate_image"
+    }
+   ]
+  },
+  {
+   "id": "b1",
+   "lane": "bug",
+   "col": 0,
+   "type": "security",
+   "width": 150,
+   "label": "Ảnh sai style",
+   "sublabel": "prompt 2-5 ký tự",
+   "explanation": "BƯỚC ⑤ gửi prompt 'hầm' ⇒ Gemini ra ảnh chụp đường hầm hiện đại (xe cộ, đèn LED, biển báo giao thông). Luật image_prompt.yaml ĐÃ CẢNH BÁO 4 lỗi (validate_image_prompt) nhưng Mode C không gọi validate. Sửa: dùng build_nanobanana_image_prompt + negative + validate trước khi gửi.",
+   "sources": [
+    {
+     "path": "app/validation.py",
+     "line": 72,
+     "end_line": 100,
+     "label": "validate_image_prompt"
+    },
+    {
+     "path": "app/nanobanana_prompt_rules.py",
+     "line": 300,
+     "end_line": 352,
+     "label": "build_nanobanana_image_prompt"
+    }
+   ]
+  },
+  {
+   "id": "b2",
+   "lane": "bug",
+   "col": 1,
+   "type": "security",
+   "width": 150,
+   "label": "Guide chỉ 1 bước",
+   "sublabel": "② có, ③④⑤⑥ không",
+   "explanation": "Guide gốc định nghĩa giọng nhân vật — nhưng chỉ bước ② (viết lời) nạp. Bước ③ trang trí hình, ④ chỉ đạo, ⑤ sinh ảnh, ⑥ spec — đều không thấy guide.",
+   "sources": [
+    {
+     "path": "app/mode_c_pipeline.py",
+     "line": 138,
+     "end_line": 190,
+     "label": "chỉ write_script nạp guide"
+    }
+   ]
+  },
+  {
+   "id": "b3",
+   "lane": "bug",
+   "col": 2,
+   "type": "security",
+   "width": 150,
+   "label": "Spec sai khoá",
+   "sublabel": "assets = mô tả",
+   "explanation": "Bước ⑥ LLM trả assets.background = 'Toàn cảnh rừng Appalachia xanh thẫm...' thay vì khoá asset 'bg_05_rung' ⇒ thiếu layer character ⇒ contract fail, cả tập dừng.",
+   "sources": [
+    {
+     "path": "app/mode_c_pipeline.py",
+     "line": 786,
+     "end_line": 840,
+     "label": "make_scene_specs"
+    }
+   ]
+  },
+  {
+   "id": "b4",
+   "lane": "bug",
+   "col": 3,
+   "type": "security",
+   "width": 150,
+   "label": "Mô hình rò theo bước",
+   "sublabel": "5 model khác nhau",
+   "explanation": "Cùng 1 chuỗi nhưng mỗi bước rơi vào model khác nhau (9Router → Gemini → 9Router → Gemini...). Bước ② viết bằng minh, bước ③ trang trí bằng gemini ⇒ giọng mô tả hình lệch giọng lời.",
+   "sources": [
+    {
+     "path": "app/platform/adapters/router_text.py",
+     "line": 60,
+     "end_line": 130,
+     "label": "fallback Gemini khi router chết"
+    }
+   ]
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "s1",
+   "to": "s2",
+   "variant": "default"
+  },
+  {
+   "id": "e2",
+   "from": "s2",
+   "to": "s3",
+   "variant": "default"
+  },
+  {
+   "id": "e3",
+   "from": "s3",
+   "to": "s4",
+   "variant": "default"
+  },
+  {
+   "id": "e4",
+   "from": "s4",
+   "to": "s5",
+   "variant": "default"
+  },
+  {
+   "id": "e5",
+   "from": "s5",
+   "to": "s6",
+   "variant": "default"
+  },
+  {
+   "id": "ec1",
+   "from": "c_guide",
+   "to": "s2",
+   "variant": "emphasis"
+  },
+  {
+   "id": "ec4",
+   "from": "c_acting",
+   "to": "s4",
+   "variant": "emphasis"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "cyan",
+   "title": "Cấu trúc nạp thực tế (đo từ llm_call_traces)",
+   "items": [
+    "② Viết chương — system 34.650 ký tự (guide gốc + character file + brand_bible)",
+    "① Nén nguồn — toàn bộ truyện 11.752 ký tự, KHÔNG guide",
+    "③ Trang trí — 96 scene, KHÔNG guide",
+    "④ Chỉ đạo — enum lấy từ acting_direction.yaml (đúng)",
+    "⑤ Ảnh — prompt 2-5 ký tự, KHÔNG style lock",
+    "⑥ Spec — 1 scene/lần × 96 lần"
+   ]
+  },
+  {
+   "dot": "amber",
+   "title": "Vì sao ảnh sai phong cách",
+   "items": [
+    "Prompt gửi đi chỉ là 'hầm' / 'đường' (2-5 ký tự)",
+    "Gemini mặc định photorealistic khi không khoá style",
+    "image_rules.yaml ĐÃ có STYLE LOCK + negative chặn photorealistic",
+    "validate_image_prompt() ĐÃ cảnh báo đúng 4 lỗi — Mode C không gọi",
+    "Kết quả: nền photorealistic, nhân vật photorealistic — lệch 2.5D comic-book"
+   ]
+  },
+  {
+   "dot": "rose",
+   "title": "4 lỗi kiến trúc",
+   "items": [
+    "① Bước ⑤ không dùng luật ảnh của dự án",
+    "② Guide gốc chỉ 1 bước (②) nạp — ③④⑤⑥ không thấy nhân vật",
+    "③ Bước ⑥ LLM trả mô tả hình thay vì khoá asset ⇒ fail contract",
+    "④ Mỗi bước rơi vào model khác nhau (9Router/Gemini xen kẽ) ⇒ giọng không nhất quán"
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "Hướng sửa",
+   "items": [
+    "Ảnh: dùng build_nanobanana_image_prompt + negative + validate trước khi gửi",
+    "Nhân vật: ép cùng STYLE LOCK với nền (đồng bộ phong cách project)",
+    "Context: gom 1 'context pack' chung (guide + brand_bible + luật ảnh) cho mọi bước LLM",
+    "Model: chốt 1 model cho cả chuỗi để giọng nhất quán",
+    "Thư viện nền: ảnh lưu theo project, tên không dấu, tập sau tái dùng"
+   ]
+  }
+ ]
+}

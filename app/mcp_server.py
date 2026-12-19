@@ -12,10 +12,11 @@ import json
 import logging
 import os
 import traceback
+import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -30,6 +31,8 @@ app = FastAPI(title="Nightmare Studio MCP", version="1.0.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 _DB = Path(os.environ.get("NIGHTMARE_STUDIO_DB", Path(__file__).parents[1] / "data" / "studio.db"))
+_MCP_SESSIONS: set[str] = set()
+_MCP_PROTOCOL_VERSION = "2025-03-26"
 
 
 def _repo() -> StudioRepository:
@@ -157,6 +160,146 @@ async def call_tool(request: Request):
         # is reachable from other agents and stack traces leak internals.
         logging.getLogger("nightmare_studio.mcp").error("Tool %s failed: %s", name, traceback.format_exc())
         return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+# ── Standard MCP Streamable HTTP JSON-RPC 2.0 (/mcp) ─────────────────────────
+
+
+async def handle_mcp_jsonrpc(
+    message: dict[str, Any],
+    *,
+    session_id: str | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Process one MCP JSON-RPC 2.0 request/notification.
+
+    Returns ``(response_dict_or_none, session_id_to_emit)``. Notifications
+    (messages without an ``id`` key) return ``(None, session_id)``.
+    """
+    method = str(message.get("method") or "")
+    has_id = "id" in message and message.get("id") is not None
+    req_id = message.get("id")
+    params = message.get("params") if isinstance(message.get("params"), dict) else {}
+
+    if method == "initialize":
+        new_sid = session_id or uuid.uuid4().hex
+        _MCP_SESSIONS.add(new_sid)
+        client_ver = str(params.get("protocolVersion") or _MCP_PROTOCOL_VERSION)
+        return (
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": client_ver,
+                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": {"name": "nightmare-studio", "version": "2.0.0"},
+                },
+            },
+            new_sid,
+        )
+
+    if method == "notifications/initialized" or not has_id:
+        return None, session_id
+
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}, session_id
+
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}, session_id
+
+    if method == "tools/call":
+        tool_name = str(params.get("name") or "")
+        tool_args = params.get("arguments") or params.get("input") or {}
+        if not tool_name:
+            return (
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32602, "message": "Missing tool name"},
+                },
+                session_id,
+            )
+        try:
+            result = await _dispatch(tool_name, tool_args)
+            return (
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2)}],
+                        "isError": False,
+                    },
+                },
+                session_id,
+            )
+        except Exception as exc:
+            logging.getLogger("nightmare_studio.mcp").error("MCP tool %s failed: %s", tool_name, traceback.format_exc())
+            return (
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps({"error": str(exc)}, ensure_ascii=False)}],
+                        "isError": True,
+                    },
+                },
+                session_id,
+            )
+
+    return (
+        {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32601, "message": f"Method not found: {method}"},
+        },
+        session_id,
+    )
+
+
+@app.post("/mcp")
+async def mcp_streamable_http(request: Request):
+    """Standard MCP Streamable HTTP endpoint (JSON-RPC 2.0) for `agy` & ACP clients."""
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse(
+            status_code=400,
+            content={"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid JSON payload"}},
+        )
+    incoming_sid = request.headers.get("mcp-session-id")
+    if isinstance(payload, list):
+        replies: list[dict[str, Any]] = []
+        emit_sid = incoming_sid
+        for item in payload:
+            if not isinstance(item, dict):
+                continue
+            reply, sid = await handle_mcp_jsonrpc(item, session_id=emit_sid)
+            if sid:
+                emit_sid = sid
+            if reply is not None:
+                replies.append(reply)
+        headers = {"mcp-session-id": emit_sid} if emit_sid else {}
+        if not replies:
+            return Response(status_code=202, headers=headers)
+        return JSONResponse(content=replies, headers=headers)
+
+    if not isinstance(payload, dict):
+        return JSONResponse(
+            status_code=400,
+            content={"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}},
+        )
+    reply, emit_sid = await handle_mcp_jsonrpc(payload, session_id=incoming_sid)
+    headers = {"mcp-session-id": emit_sid} if emit_sid else {}
+    if reply is None:
+        return Response(status_code=202, headers=headers)
+    return JSONResponse(content=reply, headers=headers)
+
+
+@app.delete("/mcp")
+async def mcp_close_session(request: Request):
+    sid = request.headers.get("mcp-session-id")
+    if sid:
+        _MCP_SESSIONS.discard(sid)
+    return Response(status_code=204)
 
 
 async def _dispatch(name: str, args: dict[str, Any]) -> Any:

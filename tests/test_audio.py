@@ -131,3 +131,100 @@ def test_job_runner_run_audio_generates_narration_and_manifest(tmp_path):
     # Verify episode transition
     updated_episode = repo.get_episode(episode["id"])
     assert updated_episode["status"] == EpisodeStatus.AUDIO_READY.value
+
+
+def test_voice_studio_cosyvoice_sends_instruct_and_omits_omnivoice_knobs(tmp_path):
+    """CosyVoice 3 accepts `instruct` and rejects OmniVoice-only `num_step`/`guidance_scale`."""
+    settings = AudioSettings(
+        audio_mode="voice_studio",
+        voice_studio_url="http://127.0.0.1:3900",
+        default_voice="mrkane",
+        default_model="cosyvoice",
+        speed=0.88,
+    )
+    provider = VoiceStudioAudioProvider(settings)
+    mock_response = MagicMock()
+    mock_response.read.return_value = b"ID3-fake-cosyvoice-bytes"
+    mock_response.__enter__.return_value = mock_response
+    output_file = tmp_path / "cosy.mp3"
+
+    with (
+        patch("app.audio.urlopen", return_value=mock_response) as mock_urlopen,
+        patch.object(VoiceStudioAudioProvider, "_resolve_voice_id", return_value="ab36bbf3"),
+    ):
+        provider.generate_speech(
+            "[breath] Something moved behind the fence.",
+            output_file,
+            voice="mrkane",
+            instruct="Speak in a hushed, chilling horror whisper.",
+        )
+        req = mock_urlopen.call_args[0][0]
+        payload = json.loads(req.data.decode("utf-8"))
+        assert payload["model"] == "cosyvoice"
+        assert payload["instruct"] == "Speak in a hushed, chilling horror whisper."
+        assert "num_step" not in payload
+        assert "guidance_scale" not in payload
+
+
+def test_resolve_scene_voice_direction_reads_yaml_policy_and_explicit_override():
+    from app.audio import resolve_scene_voice_direction
+
+    dread_instruct, dread_speed = resolve_scene_voice_direction(
+        {"scene_number": 68, "tension_level": "dread", "rig_mode": "uncanny_horror_rig"}
+    )
+    calm_instruct, calm_speed = resolve_scene_voice_direction(
+        {"scene_number": 10, "tension_level": "calm", "rig_mode": "subtle_human"}
+    )
+    assert dread_instruct and calm_instruct
+    assert dread_instruct != calm_instruct
+    assert 0.75 <= dread_speed <= 1.05
+
+    custom_instruct, _ = resolve_scene_voice_direction(
+        {"scene_number": 74, "tension_level": "climax", "voice_direction": "Speak with clipped, cold fury."}
+    )
+    assert custom_instruct == "Speak with clipped, cold fury."
+
+
+def test_tts_yaml_loads_mrkane_cosyvoice_alongside_mrkane():
+    from app.platform.tts import VoiceRegistry
+
+    registry = VoiceRegistry()
+    omni = registry.voice("mrkane")
+    cosy = registry.voice("mrkane_cosyvoice")
+    assert omni.params["model"] == "omnivoice"
+    assert cosy.params["model"] == "cosyvoice"
+    cosy_adapter = registry.adapter_spec(cosy.adapter_id)
+    assert "num_step" not in (cosy_adapter.get("extra_body") or {})
+
+
+def test_parse_voicestudio_endpoint_extracts_pin_and_forwards_header(tmp_path):
+    from app.audio import parse_voicestudio_endpoint
+
+    base, headers = parse_voicestudio_endpoint("http://192.168.1.74:3901/?pin=123456")
+    assert base == "http://192.168.1.74:3901"
+    assert headers == {"X-OmniVoice-Pin": "123456"}
+
+    base2, headers2 = parse_voicestudio_endpoint("http://127.0.0.1:3900/")
+    assert base2 == "http://127.0.0.1:3900"
+    assert headers2 == {}
+
+    provider = VoiceStudioAudioProvider(
+        AudioSettings(
+            audio_mode="voice_studio",
+            voice_studio_url="http://192.168.1.74:3901/?pin=123456",
+            default_model="cosyvoice",
+        )
+    )
+    mock_response = MagicMock()
+    mock_response.read.return_value = b"ID3-lan-bytes"
+    mock_response.__enter__.return_value = mock_response
+    out = tmp_path / "lan.mp3"
+
+    with (
+        patch("app.audio.urlopen", return_value=mock_response) as mock_urlopen,
+        patch.object(VoiceStudioAudioProvider, "_resolve_voice_id", return_value="ae54746f"),
+    ):
+        provider.generate_speech("Hello over LAN.", out, voice="mrkane")
+        req = mock_urlopen.call_args[0][0]
+        assert req.full_url == "http://192.168.1.74:3901/v1/audio/speech"
+        assert req.get_header("X-omnivoice-pin") == "123456"

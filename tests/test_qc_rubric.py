@@ -193,9 +193,9 @@ def test_missing_evidence_requirements_lists_the_offending_axes():
     scores = {"hook": 7.5, "consistency": 7, "visual": 8, "pacing": 8, "retention": 8}
     assert missing_evidence_requirements(scores, []) == ["hook", "consistency"]
     assert missing_evidence_requirements(scores, ["scene 12 — abc"]) == []
-    assert missing_evidence_requirements(
-        {"hook": 8, "consistency": 8, "visual": 8, "pacing": 8, "retention": 8}, []
-    ) == []
+    assert (
+        missing_evidence_requirements({"hook": 8, "consistency": 8, "visual": 8, "pacing": 8, "retention": 8}, []) == []
+    )
 
 
 def test_evidence_tagged_for_another_axis_does_not_cover_a_different_axis():

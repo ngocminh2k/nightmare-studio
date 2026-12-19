@@ -144,9 +144,7 @@ def test_settings_read_an_access_token_from_a_secret_file(tmp_path) -> None:
 
 def test_settings_read_a_json_token_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     secret = tmp_path / "youtube-token.json"
-    secret.write_text(
-        json.dumps({"refresh_token": "json-refresh", "access_token": "json-access"}), encoding="utf-8"
-    )
+    secret.write_text(json.dumps({"refresh_token": "json-refresh", "access_token": "json-access"}), encoding="utf-8")
     monkeypatch.setenv("NIGHTMARE_YOUTUBE_TOKEN_FILE", str(secret))
 
     settings = YouTubeSettings.from_environment()
@@ -223,7 +221,11 @@ def test_a_static_access_token_skips_the_refresh_exchange() -> None:
 
 def test_refresh_failure_raises_a_helpful_error_without_leaking_the_secret() -> None:
     recorder = _Recorder(
-        [HTTPError("https://oauth2.googleapis.com/token", 400, "Bad Request", {}, io.BytesIO(b'{"error":"invalid_grant"}'))]
+        [
+            HTTPError(
+                "https://oauth2.googleapis.com/token", 400, "Bad Request", {}, io.BytesIO(b'{"error":"invalid_grant"}')
+            )
+        ]
     )
 
     client = YouTubeMetricsClient(_settings(), opener=recorder)
@@ -284,7 +286,12 @@ def test_fetch_video_metrics_normalizes_the_youtube_payload() -> None:
             {
                 "id": "vid1",
                 "snippet": {"title": "Episode One", "publishedAt": "2026-11-15T10:00:00Z"},
-                "statistics": {"viewCount": "1234", "likeCount": "56", "commentCount": "7", "averageViewDuration": "480"},
+                "statistics": {
+                    "viewCount": "1234",
+                    "likeCount": "56",
+                    "commentCount": "7",
+                    "averageViewDuration": "480",
+                },
                 "contentDetails": {"duration": "PT15M13S"},
             }
         ]
@@ -537,7 +544,9 @@ def test_fetch_video_list_normalizes_a_missing_video_id() -> None:
 
 
 def test_http_error_raises_with_an_actionable_message() -> None:
-    recorder = _Recorder([HTTPError("https://www.googleapis.com/youtube/v3/videos", 403, "Forbidden", {}, io.BytesIO(b""))])
+    recorder = _Recorder(
+        [HTTPError("https://www.googleapis.com/youtube/v3/videos", 403, "Forbidden", {}, io.BytesIO(b""))]
+    )
 
     client = YouTubeMetricsClient(_settings(access_token=ACCESS_TOKEN), opener=recorder)
 
@@ -589,9 +598,7 @@ def test_fetching_without_a_credential_names_the_missing_environment_variable() 
 
 
 def test_the_refreshed_token_is_reused_for_later_requests() -> None:
-    recorder = _Recorder(
-        [{"access_token": "fresh-token", "expires_in": 3600}, {"items": []}, {"items": []}]
-    )
+    recorder = _Recorder([{"access_token": "fresh-token", "expires_in": 3600}, {"items": []}, {"items": []}])
 
     client = YouTubeMetricsClient(_settings(), opener=recorder)
     client.fetch_video_list()

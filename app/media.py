@@ -303,31 +303,34 @@ def generate_starting_frame(
     - model: the model used (from provider settings)
     """
     from app.nanobanana_prompt_rules import build_nanobanana_image_prompt, character_present
-
-    # Build the prompt using the existing style-preserving function
-    prompt = build_nanobanana_image_prompt(scene)
+    from app.validation import validate_image_prompt
 
     # Determine if Victor should be in frame (shot_type authority, not narration)
     in_frame = character_present(scene)
 
-    # Ensure the prompt respects the in-frame decision
-    # If Victor is not in frame, the prompt should say "No person in frame"
-    # The build_nanobanana_image_prompt already handles this via character_present(),
-    # but we double-check and force the correct clause if needed
-    prompt_lower = prompt.lower()
-    if not in_frame and "no person in frame" not in prompt_lower:
-        # Strip Victor's name and force "No person in frame" clause
-        import re
-        name_re = re.compile(r"\b(?:victor\s+kane|victor|investigator)\b", re.IGNORECASE)
-        prompt = name_re.sub("the figure", prompt)
-        # Ensure the subject clause indicates no person
-        if "Subject:" in prompt:
-            prompt = prompt.replace("Subject:", "Subject and environment:")
-        if "No person in frame" not in prompt:
-            # Insert after style lock
-            sl_idx = prompt.rfind("STYLE LOCK:")
-            if sl_idx >= 0:
-                prompt = prompt[: sl_idx + 11] + " No person in frame. " + prompt[sl_idx + 11 :]
+    # Ưu tiên giữ NGUYÊN VĂN prompt ảnh do LLM viết trên scene nếu hợp lệ
+    # (PO 2026-12-18: không cắt ghép/ghi đè bằng template cứng). Chỉ fallback
+    # sang `build_nanobanana_image_prompt` khi scene chưa có prompt hợp lệ.
+    existing_prompt = str(scene.get("prompt") or "").strip()
+    if existing_prompt and not validate_image_prompt(existing_prompt):
+        prompt = existing_prompt
+    else:
+        prompt = build_nanobanana_image_prompt(scene)
+
+        # Ensure the prompt respects the in-frame decision
+        # If Victor is not in frame, the prompt should say "No person in frame"
+        prompt_lower = prompt.lower()
+        if not in_frame and "no person in frame" not in prompt_lower:
+            import re
+
+            name_re = re.compile(r"\b(?:victor\s+kane|victor|investigator)\b", re.IGNORECASE)
+            prompt = name_re.sub("the figure", prompt)
+            if "Subject:" in prompt:
+                prompt = prompt.replace("Subject:", "Subject and environment:")
+            if "No person in frame" not in prompt:
+                sl_idx = prompt.rfind("STYLE LOCK:")
+                if sl_idx >= 0:
+                    prompt = prompt[: sl_idx + 11] + " No person in frame. " + prompt[sl_idx + 11 :]
             else:
                 prompt = prompt + " No person in frame."
 
@@ -1666,10 +1669,7 @@ class GoogleFlowKitMediaProvider:
         free = [i for i in order if self._blocked_accounts.get(accounts[i].get("id"), 0) <= now]
         # A trusted account renders a burst before Google blocks it, so go back
         # to the one that last produced a clip instead of a cold account.
-        trusted = [
-            i for i in free
-            if accounts[i].get("id") == self._last_good_account
-        ]
+        trusted = [i for i in free if accounts[i].get("id") == self._last_good_account]
         if trusted:
             free = trusted + [i for i in free if i not in trusted]
         if free:

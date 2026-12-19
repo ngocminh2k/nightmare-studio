@@ -1,0 +1,751 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Mode C — Code + LLM tự gọi Gemini API trực tiếp",
+    "subtitle": "Nightmare Studio · thiết kế 2026-12-17 · chưa sửa code",
+    "output": ".archify/workflow-mode-c-20261217-063721/mode-c.html",
+    "animation": "trace",
+    "visual_preset": "signal-flow",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/ngocminh2k/nightmare-studio.git",
+      "provider": "github",
+      "revision": "ea032ab5edff5868f2bf808a2bcabf7f62023994"
+    },
+    "views": [
+      {
+        "id": "steps",
+        "label": "8 bước của Mode C",
+        "focus": [
+          "s1",
+          "s2",
+          "s3",
+          "s4",
+          "s5",
+          "s6",
+          "s7",
+          "s8"
+        ],
+        "note": "Chuỗi 8 bước: 6 bước gọi LLM, 2 bước dựng video."
+      },
+      {
+        "id": "gemini",
+        "label": "Gọi Gemini trực tiếp",
+        "focus": [
+          "s2",
+          "s4",
+          "s5",
+          "s6",
+          "g_beat",
+          "g_text",
+          "g_img",
+          "g_spec"
+        ],
+        "note": "Code studio tự gọi generativelanguage.googleapis.com — không qua 9router."
+      },
+      {
+        "id": "transparent",
+        "label": "Minh bạch cho PO",
+        "focus": [
+          "g_text",
+          "d_trace",
+          "u_view"
+        ],
+        "note": "Mọi lời gọi đều ghi request + response vào llm_call_traces, xem được trên web."
+      },
+      {
+        "id": "failure",
+        "label": "Lỗi & quota",
+        "focus": [
+          "s2",
+          "p_block"
+        ],
+        "note": "Lỗi Gemini không fallback im lặng: ghi blocked_reason rồi resume."
+      }
+    ],
+    "legend": {
+      "mode": "all",
+      "entries": {
+        "backend": {
+          "label": "Studio code (Mode C)",
+          "visible": true
+        },
+        "cloud": {
+          "label": "Gemini API",
+          "visible": true
+        },
+        "database": {
+          "label": "SQLite — artifact",
+          "visible": true
+        },
+        "frontend": {
+          "label": "Dashboard (web)",
+          "visible": true
+        },
+        "security": {
+          "label": "Quota / lỗi",
+          "visible": true
+        },
+        "messagebus": {
+          "label": "Không dùng",
+          "visible": false
+        },
+        "external": {
+          "label": "Không dùng",
+          "visible": false
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "studio",
+      "label": "Studio — 8 bước của Mode C"
+    },
+    {
+      "id": "gemini",
+      "label": "Gemini API — studio gọi trực tiếp"
+    },
+    {
+      "id": "db",
+      "label": "SQLite — artifact ghi ra"
+    },
+    {
+      "id": "ui",
+      "label": "Dashboard — PO xem minh bạch"
+    },
+    {
+      "id": "policy",
+      "label": "Quota / lỗi / resume",
+      "variant": "exception"
+    }
+  ],
+  "phases": [
+    {
+      "id": "ph_llm",
+      "label": "Code viết (LLM)",
+      "fromCol": 0,
+      "toCol": 2
+    },
+    {
+      "id": "ph_art",
+      "label": "Sinh ảnh + dựng spec",
+      "fromCol": 3,
+      "toCol": 4
+    },
+    {
+      "id": "ph_out",
+      "label": "Render + xuất",
+      "fromCol": 5,
+      "toCol": 5
+    }
+  ],
+  "groups": [
+    {
+      "id": "grp_llm",
+      "label": "Bước gọi LLM",
+      "lane": "studio",
+      "fromCol": 0,
+      "toCol": 2,
+      "variant": "emphasis"
+    },
+    {
+      "id": "grp_art",
+      "label": "Bước sinh ảnh",
+      "lane": "studio",
+      "fromCol": 3,
+      "toCol": 3,
+      "variant": "dashed"
+    }
+  ],
+  "mainPath": [
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5",
+    "s6",
+    "s7",
+    "s8"
+  ],
+  "nodes": [
+    {
+      "id": "s1",
+      "lane": "studio",
+      "col": 0,
+      "type": "backend",
+      "width": 132,
+      "label": "1 · Nén nguồn",
+      "sublabel": "extract_beats",
+      "explanation": "Bước 1 — nén source_text dài thành beats (tái dùng extract_source_beats, chunk 4000 ký tự). Ghi vào episodes.script_draft. Gọi Gemini text.",
+      "sources": [
+        {
+          "path": "app/jobs.py",
+          "line": 57,
+          "end_line": 76,
+          "label": "extract_source_beats"
+        }
+      ]
+    },
+    {
+      "id": "s2",
+      "lane": "studio",
+      "col": 1,
+      "type": "backend",
+      "width": 132,
+      "label": "2 · Viết lời",
+      "sublabel": "write_script",
+      "explanation": "Bước 2 — viết lời ngôi thứ nhất 6 bước của Victor Kane. Ghi vào episodes.script_final. Gọi Gemini text với responseSchema JSON.",
+      "sources": [
+        {
+          "path": "app/jobs.py",
+          "line": 121,
+          "end_line": 140,
+          "label": "build_legacy_narrative_prompt"
+        },
+        {
+          "path": "config/prompt/narrator_victor_kane.yaml",
+          "line": 1,
+          "end_line": 59,
+          "label": "prompt dạng dữ liệu"
+        }
+      ]
+    },
+    {
+      "id": "s3",
+      "lane": "studio",
+      "col": 2,
+      "type": "backend",
+      "width": 132,
+      "label": "3 · Storyboard",
+      "sublabel": "build_storyboard",
+      "explanation": "Bước 3 — dựng danh sách scene (beat + camera) từ lời. Ghi vào episodes.storyboard_json. Tái dùng build_storyboard_scenes + apply_director_pacing.",
+      "sources": [
+        {
+          "path": "app/jobs.py",
+          "line": 1432,
+          "end_line": 1460,
+          "label": "build_storyboard_scenes"
+        },
+        {
+          "path": "app/jobs.py",
+          "line": 210,
+          "end_line": 232,
+          "label": "apply_director_pacing"
+        }
+      ]
+    },
+    {
+      "id": "s4",
+      "lane": "studio",
+      "col": 2,
+      "yOffset": 84,
+      "type": "backend",
+      "width": 132,
+      "label": "4 · Chỉ đạo diễn",
+      "sublabel": "direct_acting",
+      "explanation": "Bước 4 — chỉ đạo diễn xuất + rig cho từng scene. Ghi vào bảng acting_directions (cần bảng mới). Gọi Gemini text với JSON schema.",
+      "sources": [
+        {
+          "path": "app/agent_roles.py",
+          "line": 766,
+          "end_line": 790,
+          "label": "save_acting_direction"
+        },
+        {
+          "path": "app/acting_direction.py",
+          "line": 77,
+          "end_line": 100,
+          "label": "validate_scene_acting"
+        }
+      ]
+    },
+    {
+      "id": "s5",
+      "lane": "studio",
+      "col": 3,
+      "yOffset": 84,
+      "type": "backend",
+      "width": 132,
+      "label": "5 · Bộ ảnh",
+      "sublabel": "make_art_set",
+      "explanation": "Bước 5 — phần MỚI duy nhất: tự sinh 12 nhân vật + bộ nền (PNG nền trong suốt) bằng Gemini image, lưu vào bảng assets (hiện chưa ai ghi) và characters.image_asset_id.",
+      "sources": [
+        {
+          "path": "app/repository.py",
+          "line": 109,
+          "end_line": 120,
+          "label": "bảng assets (chết)"
+        },
+        {
+          "path": "app/quality_gate.py",
+          "line": 86,
+          "end_line": 96,
+          "label": "quality gate đọc assets"
+        }
+      ]
+    },
+    {
+      "id": "s6",
+      "lane": "studio",
+      "col": 4,
+      "yOffset": 84,
+      "type": "backend",
+      "width": 132,
+      "label": "6 · Scene spec",
+      "sublabel": "make_scene_specs",
+      "explanation": "Bước 6 — dựng scene_specs (template + asset + biến camera) cho từng scene. Gọi Gemini text với JSON schema. Tái dùng build_dynamic_scene_spec và upsert_spec.",
+      "sources": [
+        {
+          "path": "app/repository.py",
+          "line": 679,
+          "end_line": 700,
+          "label": "upsert_spec"
+        },
+        {
+          "path": "app/mode_b.py",
+          "line": 1113,
+          "end_line": 1153,
+          "label": "build_dynamic_scene_spec"
+        }
+      ]
+    },
+    {
+      "id": "s7",
+      "lane": "studio",
+      "col": 5,
+      "type": "backend",
+      "width": 132,
+      "label": "7 · Render clip",
+      "sublabel": "HyperFrames ≤ 10s",
+      "explanation": "Bước 7 — không gọi LLM. Render từng clip mp4 bằng HyperFrames (Mode B contract), tối đa 10s/clip.",
+      "sources": [
+        {
+          "path": "app/jobs.py",
+          "line": 1033,
+          "end_line": 1060,
+          "label": "_run_mode_b_video"
+        },
+        {
+          "path": "app/mode_b.py",
+          "line": 986,
+          "end_line": 1010,
+          "label": "render_clip"
+        }
+      ]
+    },
+    {
+      "id": "s8",
+      "lane": "studio",
+      "col": 5,
+      "yOffset": 84,
+      "type": "backend",
+      "width": 132,
+      "label": "8 · Ghép master",
+      "sublabel": "final_no_voiceover.mp4",
+      "explanation": "Bước 8 — ghép EDL thành master. Mode B hiện nhảy thẳng VIDEO_READY → AWAITING_FINAL_REVIEW nên bỏ qua bước này; Mode C phải assemble tường minh.",
+      "sources": [
+        {
+          "path": "app/jobs.py",
+          "line": 598,
+          "end_line": 620,
+          "label": "_run_assemble"
+        }
+      ]
+    },
+    {
+      "id": "g_beat",
+      "lane": "gemini",
+      "col": 0,
+      "type": "cloud",
+      "width": 132,
+      "label": "Gemini · text",
+      "sublabel": "beats",
+      "explanation": "Gemini text (generateContent + responseSchema JSON). Endpoint: POST generativelanguage.googleapis.com/v1beta/models/{model}:generateContent.",
+      "sources": [
+        {
+          "path": "app/media.py",
+          "line": 364,
+          "end_line": 372,
+          "label": "đọc GEMINI_API_KEY"
+        }
+      ]
+    },
+    {
+      "id": "g_text",
+      "lane": "gemini",
+      "col": 2,
+      "type": "cloud",
+      "width": 132,
+      "label": "Gemini · text",
+      "sublabel": "JSON schema",
+      "explanation": "Cùng một hàm gọi cho các bước 2, 3, 4 — chỉ khác systemInstruction và responseSchema. Chưa có adapter nào diễn đạt được envelope Gemini nên cần adapter kind 'gemini' mới.",
+      "sources": [
+        {
+          "path": "app/platform/adapters/base.py",
+          "line": 151,
+          "end_line": 172,
+          "label": "http_post_json (stdlib)"
+        },
+        {
+          "path": "app/platform/config_loader.py",
+          "line": 36,
+          "end_line": 38,
+          "label": "ADAPTER_KINDS"
+        }
+      ]
+    },
+    {
+      "id": "g_img",
+      "lane": "gemini",
+      "col": 3,
+      "type": "cloud",
+      "width": 132,
+      "label": "Gemini · image",
+      "sublabel": "nano-banana-3",
+      "explanation": "Gemini image: POST v1beta/interactions, x-goog-api-key header, response_format image/png 2K 1:1 nền trong suốt; bytes nằm ở steps[].content[].data (base64).",
+      "sources": [
+        {
+          "path": "app/platform/adapters/base.py",
+          "line": 105,
+          "end_line": 120,
+          "label": "build_auth_headers"
+        }
+      ]
+    },
+    {
+      "id": "g_spec",
+      "lane": "gemini",
+      "col": 4,
+      "type": "cloud",
+      "width": 132,
+      "label": "Gemini · text",
+      "sublabel": "spec JSON",
+      "explanation": "Cùng endpoint text, payload khác: scene_specs. Response parse 2 lần (JSON string trong candidates[0].content.parts[0].text).",
+      "sources": [
+        {
+          "path": "app/providers.py",
+          "line": 203,
+          "end_line": 208,
+          "label": "configured_llm_provider"
+        }
+      ]
+    },
+    {
+      "id": "d_beat",
+      "lane": "db",
+      "col": 0,
+      "type": "database",
+      "width": 132,
+      "label": "beats",
+      "sublabel": "episodes.script_draft",
+      "explanation": "Nháp beats nén từ nguồn dài, ghi vào episodes.script_draft.",
+      "sources": [
+        {
+          "path": "app/repository.py",
+          "line": 20,
+          "end_line": 26,
+          "label": "PRODUCTION_MODES"
+        }
+      ]
+    },
+    {
+      "id": "d_trace",
+      "lane": "db",
+      "col": 2,
+      "type": "database",
+      "width": 132,
+      "tag": "PO xem được",
+      "label": "llm_call_traces",
+      "sublabel": "request + response",
+      "explanation": "Bảng mới: request_json (payload gửi), response_json (raw chưa parse), parsed_json, error, duration_ms — mỗi lời gọi Gemini đều ghi 1 dòng.",
+      "sources": [
+        {
+          "path": "app/repository.py",
+          "line": 109,
+          "end_line": 120,
+          "label": "nơi khai bảng mới"
+        }
+      ]
+    },
+    {
+      "id": "d_asset",
+      "lane": "db",
+      "col": 3,
+      "type": "database",
+      "width": 132,
+      "label": "assets",
+      "sublabel": "12 nhân vật + nền",
+      "explanation": "Bộ ảnh tái dùng theo Project (D-68/D-79/D-80): nhân vật + nền, file PNG nền trong suốt.",
+      "sources": [
+        {
+          "path": "app/repository.py",
+          "line": 109,
+          "end_line": 120,
+          "label": "bảng assets"
+        }
+      ]
+    },
+    {
+      "id": "d_spec",
+      "lane": "db",
+      "col": 4,
+      "type": "database",
+      "width": 132,
+      "label": "scene_specs",
+      "sublabel": "spec_json · 4 điều kiện",
+      "explanation": "Mỗi scene một spec_json: background + ≥1 character, mọi layer có data-start/data-duration/z-index, root có data-composition-id + data-width + data-height (Mode B contract giữ nguyên).",
+      "sources": [
+        {
+          "path": "app/repository.py",
+          "line": 679,
+          "end_line": 700,
+          "label": "upsert_spec"
+        }
+      ]
+    },
+    {
+      "id": "d_out",
+      "lane": "db",
+      "col": 5,
+      "type": "database",
+      "width": 132,
+      "label": "outputs/",
+      "sublabel": "clips + master mp4",
+      "explanation": "data/outputs/<episode_id>/: clips/scene-001..mp4 và final_no_voiceover.mp4.",
+      "sources": [
+        {
+          "path": "app/jobs.py",
+          "line": 598,
+          "end_line": 620,
+          "label": "_run_assemble"
+        }
+      ]
+    },
+    {
+      "id": "u_view",
+      "lane": "ui",
+      "col": 2,
+      "type": "frontend",
+      "width": 132,
+      "tag": "web",
+      "label": "Trace Viewer",
+      "sublabel": "prompt gửi · LLM trả về",
+      "explanation": "Bảng tra cứu trên web: xem đúng payload gửi đi và response thô nhận về, đã mask secret. Đây là yêu cầu số 4 của PO.",
+      "sources": [
+        {
+          "path": "web/src/lib/types.ts",
+          "line": 378,
+          "end_line": 400,
+          "label": "type production_mode"
+        }
+      ]
+    },
+    {
+      "id": "p_block",
+      "lane": "policy",
+      "col": 1,
+      "type": "security",
+      "width": 132,
+      "tag": "resume được",
+      "label": "Bị chặn quota",
+      "sublabel": "429 → blocked_reason",
+      "explanation": "Lỗi Gemini (429 quota, 403) không được fallback im lặng: ghi blocked_reason + error vào trace, dừng bước, cho resume. Không retry liên tục.",
+      "sources": [
+        {
+          "path": "app/platform/scheduler.py",
+          "line": 44,
+          "end_line": 56,
+          "label": "STAGE_RESOURCES"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "from": "s1",
+      "to": "s2",
+      "variant": "default"
+    },
+    {
+      "id": "e2",
+      "from": "s2",
+      "to": "s3",
+      "variant": "default"
+    },
+    {
+      "id": "e3",
+      "from": "s3",
+      "to": "s4",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "e4",
+      "from": "s4",
+      "to": "s5",
+      "variant": "default"
+    },
+    {
+      "id": "e5",
+      "from": "s5",
+      "to": "s6",
+      "variant": "default"
+    },
+    {
+      "id": "e6",
+      "from": "s6",
+      "to": "s7",
+      "variant": "default"
+    },
+    {
+      "id": "e7",
+      "from": "s7",
+      "to": "s8",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "e8",
+      "from": "s1",
+      "to": "g_beat",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "e9",
+      "from": "s2",
+      "to": "g_text",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "left"
+    },
+    {
+      "id": "e10",
+      "from": "s4",
+      "to": "g_text",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "e11",
+      "from": "s5",
+      "to": "g_img",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "e12",
+      "from": "s6",
+      "to": "g_spec",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "e13",
+      "from": "g_beat",
+      "to": "d_beat",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "e14",
+      "from": "g_text",
+      "to": "d_trace",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "e15",
+      "from": "g_img",
+      "to": "d_asset",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "e16",
+      "from": "g_spec",
+      "to": "d_spec",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "e17",
+      "from": "s8",
+      "to": "d_out",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "e18",
+      "from": "d_trace",
+      "to": "u_view",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "e19",
+      "from": "s2",
+      "to": "p_block",
+      "variant": "security",
+      "role": "error",
+      "fromSide": "left",
+      "toSide": "left"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Hợp đồng gọi Gemini",
+      "items": [
+        "1 hàm gọi duy nhất phục vụ 6 bước LLM",
+        "HTTP thật tới generativelanguage.googleapis.com",
+        "Không qua OpenRouter / 9router",
+        "Key lấy từ GEMINI_API_KEY, không commit"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Minh bạch cho PO",
+      "items": [
+        "llm_call_traces: request_json + response_json",
+        "Trace Viewer trên web: xem prompt gửi, response nhận",
+        "mask_secrets trước khi hiển thị",
+        "Tài nguyên: gemini.api concurrency 1, cooldown 2s"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Cần sửa code",
+      "items": [
+        "Adapter kind 'gemini' mới (1 class, 2 method)",
+        "Bảng mới: llm_call_traces, assets, acting_directions",
+        "assemble phải chạy sau video_ready",
+        "PRODUCTION_MODES: flow | code | gemini"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Rủi ro / blocker",
+      "items": [
+        "3 key có trên máy đều 403 với Generative Language API",
+        "Cần key AI Studio / Vertex AI riêng",
+        "Bước 5 tốn ~5-6 phút cho tập đầu, ~0 cho tập sau"
+      ]
+    }
+  ]
+}

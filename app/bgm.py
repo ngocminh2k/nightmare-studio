@@ -20,10 +20,7 @@ def discover_bgm_tracks(bgm_dir: Path = DEFAULT_BGM_DIR) -> list[Path]:
     """Return sorted reusable horror BGM audio files in ``bgm_dir``."""
     if not bgm_dir.is_dir():
         return []
-    return sorted(
-        p for p in bgm_dir.iterdir()
-        if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS
-    )
+    return sorted(p for p in bgm_dir.iterdir() if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS)
 
 
 def select_bgm_track(bgm_dir: Path = DEFAULT_BGM_DIR, *, index: int = 0) -> Path | None:
@@ -43,6 +40,8 @@ def build_bgm_ducking_filtergraph(
     release_ms: float = 350.0,
     fade_out_start: float | None = None,
     fade_out_duration: float = 4.0,
+    lowpass_hz: int = 3600,
+    normalize_bgm: bool = False,
 ) -> str:
     """Build an FFmpeg filtergraph that loops BGM and ducks it smoothly under voiceover.
 
@@ -57,10 +56,11 @@ def build_bgm_ducking_filtergraph(
         if fade_out_start is not None and fade_out_start > 0
         else ""
     )
+    norm_clause = "loudnorm=I=-18:TP=-1.5:LRA=11," if normalize_bgm else ""
     return (
         "[0:a]aformat=sample_rates=48000:channel_layouts=stereo,asplit=2[vo_main][vo_sc];"
         f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,"
-        f"highpass=f=45,lowpass=f=3600,volume={bgm_volume:.3f}{fade_clause}[bgm_shaped];"
+        f"{norm_clause}highpass=f=45,lowpass=f={int(lowpass_hz)},volume={bgm_volume:.3f}{fade_clause}[bgm_shaped];"
         f"[bgm_shaped][vo_sc]sidechaincompress=threshold={duck_threshold}:ratio={duck_ratio}"
         f":attack={attack_ms}:release={release_ms}:makeup=1[bgm_ducked];"
         "[vo_main][bgm_ducked]amix=inputs=2:duration=first:normalize=0,"
@@ -78,7 +78,9 @@ def apply_bgm_to_video(
     """Mix a looped horror BGM track under ``input_mp4`` with ``-c:v copy`` (fast, lossless video)."""
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(input_mp4)],
-        capture_output=True, text=True, check=True,
+        capture_output=True,
+        text=True,
+        check=True,
     )
     dur = float(probe.stdout.strip())
     fg = build_bgm_ducking_filtergraph(
@@ -89,14 +91,33 @@ def apply_bgm_to_video(
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [
-            "ffmpeg", "-y",
-            "-i", str(input_mp4),
-            "-stream_loop", "-1", "-i", str(bgm_track),
-            "-filter_complex", fg,
-            "-map", "0:v:0", "-map", "[mix]",
-            "-c:v", "copy",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-            "-shortest", "-movflags", "+faststart",
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(input_mp4),
+            "-stream_loop",
+            "-1",
+            "-i",
+            str(bgm_track),
+            "-filter_complex",
+            fg,
+            "-map",
+            "0:v:0",
+            "-map",
+            "[mix]",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-shortest",
+            "-movflags",
+            "+faststart",
             str(output_mp4),
         ],
         capture_output=True,
@@ -118,7 +139,23 @@ def generate_starter_dark_drone(out_mp3: Path, *, duration_s: float = 90.0) -> P
         f"lowpass=f=1800,afade=t=in:d=3.0,afade=t=out:st={max(1.0, duration_s - 3.0):.2f}:d=3.0[out]"
     )
     subprocess.run(
-        ["ffmpeg", "-y", "-filter_complex", fc, "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "192k", "-ar", "48000", "-ac", "2", str(out_mp3)],
+        [
+            "ffmpeg",
+            "-y",
+            "-filter_complex",
+            fc,
+            "-map",
+            "[out]",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "192k",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            str(out_mp3),
+        ],
         capture_output=True,
         check=True,
     )

@@ -257,9 +257,7 @@ def test_mode_b_resume_from_assets_ready_runs_audio_then_code_video(
     assert (ep_out / "video_manifest.json").is_file()
 
 
-def test_mode_b_skips_already_rendered_clips_on_resume(
-    repo: StudioRepository, mode_b_episode: dict[str, Any]
-) -> None:
+def test_mode_b_skips_already_rendered_clips_on_resume(repo: StudioRepository, mode_b_episode: dict[str, Any]) -> None:
     _advance_to(repo, mode_b_episode["id"], EpisodeStatus.AUDIO_READY)
     for num in (1, 2):
         repo.upsert_spec(
@@ -325,7 +323,9 @@ def test_end_to_end_mcp_to_mode_b_pipeline_with_real_composition_and_contract(
 
         ihdr = struct.pack(">IIBBBBB", 16, 9, 8, 6, 0, 0, 0)
         idat = zlib.compress((b"\x00" + bytes((10, 12, 16, 255)) * 16) * 9)
-        return base64.b64encode(b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")).decode("ascii")
+        return base64.b64encode(
+            b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
+        ).decode("ascii")
 
     # 1. Agent opens Mode B episode, submits script, storyboard, PNG frame, and scene spec via MCP
     ep = _call("create_episode", {"project_id": project["id"], "title": "Mode B E2E", "production_mode": "code"})
@@ -401,5 +401,3 @@ def test_end_to_end_mcp_to_mode_b_pipeline_with_real_composition_and_contract(
     assert len(invoked_argvs) == 1
     assert invoked_argvs[0][:2] == ["hyperframes", "render"]
     assert "--format" in invoked_argvs[0] and "mp4" in invoked_argvs[0]
-
-

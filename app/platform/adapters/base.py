@@ -121,9 +121,7 @@ def build_auth_headers(auth: Any) -> dict[str, str]:
         name = str(auth.get("name", ""))
         value = str(auth.get("value", ""))
         return {name: value} if name else {}
-    raise ProviderError(
-        f"auth.type {auth_type!r} không hợp lệ. Cách sửa: dùng `bearer` hoặc `header`."
-    )
+    raise ProviderError(f"auth.type {auth_type!r} không hợp lệ. Cách sửa: dùng `bearer` hoặc `header`.")
 
 
 def classify_http_error(exc: HTTPError, *, provider_id: str = "", endpoint: str = "") -> ProviderError:
@@ -167,9 +165,7 @@ def http_post_json(
     except HTTPError as exc:
         raise classify_http_error(exc, provider_id=provider_id, endpoint=url) from exc
     except (URLError, TimeoutError, OSError) as exc:
-        raise ProviderUnavailable(
-            f"Không kết nối được {url}: {exc}", provider_id=provider_id
-        ) from exc
+        raise ProviderUnavailable(f"Không kết nối được {url}: {exc}", provider_id=provider_id) from exc
 
 
 def http_get(
@@ -187,9 +183,7 @@ def http_get(
     except HTTPError as exc:
         raise classify_http_error(exc, provider_id=provider_id, endpoint=url) from exc
     except (URLError, TimeoutError, OSError) as exc:
-        raise ProviderUnavailable(
-            f"Không kết nối được {url}: {exc}", provider_id=provider_id
-        ) from exc
+        raise ProviderUnavailable(f"Không kết nối được {url}: {exc}", provider_id=provider_id) from exc
 
 
 def adapter_kwargs(
@@ -237,6 +231,36 @@ def adapter_kwargs(
             {
                 "argv": tuple(spec.get("argv") or ()),
                 "stdin": spec.get("stdin"),
+                "response": dict(spec.get("response") or {}),
+                "limits": limits,
+            }
+        )
+    elif kind == "gemini":
+        common.update(
+            {
+                "base_url": str(spec.get("base_url", "")),
+                "text_path": str(spec.get("text_path", "/v1beta/interactions")),
+                "image_path": str(spec.get("image_path", "/v1beta/interactions")),
+                "fallback_text_path": str(spec.get("fallback_text_path", "/v1beta/models/{model}:generateContent")),
+                "auth": spec.get("auth", "none"),
+                "text_model": str(spec.get("text_model", "")),
+                "image_model": str(spec.get("image_model", "")),
+                "api_revision": str(spec.get("api_revision", "2026-05-20")),
+                "response": dict(spec.get("response") or {}),
+                "limits": limits,
+            }
+        )
+    elif kind == "router_text":
+        common.update(
+            {
+                "base_url": str(spec.get("base_url", "")),
+                "path": str(spec.get("path", "/chat/completions")),
+                "auth": spec.get("auth", "none"),
+                "text_model": str(spec.get("text_model", "")),
+                "fallback_model": str(spec.get("fallback_model", "")),
+                "max_tokens": int(spec.get("max_tokens", 0) or 0),
+                "max_retries": int(spec.get("max_retries", 3) or 3),
+                "retry_delay_seconds": float(spec.get("retry_delay_seconds", 15.0) or 15.0),
                 "response": dict(spec.get("response") or {}),
                 "limits": limits,
             }

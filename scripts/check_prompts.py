@@ -2,7 +2,7 @@
 import sys
 sys.path.insert(0, ".")
 
-from app.nanobanana_prompt_rules import build_nanobanana_image_prompt, build_nanobanana_negative_prompt
+from app.nanobanana_prompt_rules import build_nanobanana_image_prompt
 from app.media import build_motion_prompt
 
 SCENES = [
@@ -80,7 +80,7 @@ for s in SCENES:
     print(f"  Beat detected : {beat}")
     print(f"  Env-only      : {env_only} | Has Victor: {has_victor}")
     print(f"  Chars         : {len(p)}")
-    print(f"  PROMPT:")
+    print("  PROMPT:")
     for part in p.split(". "):
         part = part.strip()
         if part:
@@ -93,13 +93,12 @@ print(sep)
 for s in SCENES:
     m = build_motion_prompt(s)
     print(f"\nScene {s['number']} | {s['shot']}")
-    print(f"  MOTION CONTEXT:")
+    print("  MOTION CONTEXT:")
     for line in m.split("\n"):
         if line.strip():
             print(f"    {line}")
 
 print()
 print(sep)
-print("NEGATIVE PROMPT")
+print("No negative prompt: Nano Banana has no negative field (D-150).")
 print(sep)
-print(build_nanobanana_negative_prompt())

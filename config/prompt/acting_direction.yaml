@@ -16,6 +16,43 @@ subject_types:
   - prop_pov
   - environment
 
+# Điều khiển nền / camera (PO 2026-12-18):
+# Mặc định nền đứng yên (`static`) để KHÔNG bị lặp hiệu ứng zoom giật cục giữa các cảnh.
+# Chỉ chọn chuyển động khác khi có lý do diễn xuất rõ ràng (mở bối cảnh mới, dồn nén, rượt đuổi, giật mình).
+camera_motions:
+  static: "Nền đứng yên hoàn toàn (mặc định cho cảnh hội thoại, quan sát tĩnh, hoặc các cảnh liên tiếp cùng nền)."
+  slow_drift: "Lia ngang rất chậm không zoom (dùng cho cảnh mở bối cảnh rộng hoặc chuyển sang địa điểm mới)."
+  slow_push: "Đẩy máy vào thật nhẹ (tối đa ~3.5%, chỉ dùng khi dồn nén tâm lý hoặc tiến vào không gian nguy hiểm mới)."
+  handheld_shake: "Rung máy cầm tay nhẹ đến vừa (dùng cho cảnh rượt đuổi, đối đầu vũ khí, hoảng loạn, thực thể áp sát)."
+  jolt: "Khung hình đứng yên rồi giật mạnh ngắn ở nhịp bất ngờ (phát hiện mối đe dọa, đèn pin quét trúng thực thể)."
+
+# Mức độ căng thẳng / không khí điều khiển ánh sáng, vignette và sương tiền cảnh.
+tension_levels:
+  - calm
+  - uneasy
+  - dread
+  - climax
+
+# Chỉ đạo giọng đọc mặc định cho CosyVoice 3 (inference_instruct2) theo mức căng thẳng.
+# Bước ④ có thể ghi đè trực tiếp bằng trường `voice_direction` (tiếng Anh ngắn gọn).
+voice_directions:
+  calm:
+    instruct: "Speak in a cold, composed, low-pitched narrator voice with subtle arrogance and unhurried pauses."
+    speed: 0.88
+    breath_prefix: false
+  uneasy:
+    instruct: "Speak softly with quiet suspicion and creeping unease, dropping pitch slightly at the end of phrases."
+    speed: 0.87
+    breath_prefix: false
+  dread:
+    instruct: "Speak in a hushed, chilling horror whisper, slow and tense, with creeping dread as if something is listening nearby."
+    speed: 0.84
+    breath_prefix: true
+  climax:
+    instruct: "Speak with urgent, tight, breathless intensity and sharp emphasis, holding back panic under extreme pressure."
+    speed: 0.94
+    breath_prefix: true
+
 rig_modes:
   none:
     description: "Không gắn rig khớp chân tay (light_novel_style, POV, prop insert, note reveal, static atmosphere)."
@@ -37,6 +74,9 @@ rig_modes:
     requires_action_asset: true
     allowed_subjects: [human, entity, prop_pov]
     allowed_joints: [arm_left, arm_right, wrist_prop, prop_beam, head, mouth, eyes, door_leaf, hands]
+    # D-154: joint dùng khi LLM không chỉ định (hoặc chỉ định sai) — không có
+    # mặc định thì validate fail ⇒ vứt cả lời gọi 5 phút.
+    default_joints: [arm_left, arm_right, wrist_prop]
     forbidden_motions_for_human: [walk, full_body_walk, leg_stride, twisted_limbs]
 
   uncanny_horror_rig:

@@ -65,6 +65,22 @@ TOOL_NAMES = {
     "save_canon_entries",
     "save_character_digest",
     "log_decision",
+    "save_beats",
+    "save_episode_cast",
+    "get_art_set_plan",
+    "upsert_project_asset",
+    "build_scene_specs_auto",
+    "trigger_mode_b_pipeline",
+    "submit_package_metadata",
+    "schedule_publish",
+    "create_episode_batch",
+    "get_batch_progress",
+    "list_sfx_catalog",
+    "save_sfx_plan",
+    "save_story_tts_markup",
+    "save_edl",
+    "get_youtube_seo_evidence",
+    "compose_thumbnail_ab",
 }
 
 VALID_PROMPT = (

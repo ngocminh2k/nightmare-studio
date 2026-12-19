@@ -264,9 +264,7 @@ def _chain(repo):
     tasks["artist"] = repo.create_task(
         role="artist", kind="paint", payload={}, parent_task_id=tasks["acting_director"]["id"]
     )
-    tasks["qc"] = repo.create_task(
-        role="qc", kind="review", payload={}, parent_task_id=tasks["artist"]["id"]
-    )
+    tasks["qc"] = repo.create_task(role="qc", kind="review", payload={}, parent_task_id=tasks["artist"]["id"])
     tasks["channel_manager"] = repo.create_task(
         role="channel_manager", kind="packaging_review", payload={}, parent_task_id=tasks["qc"]["id"]
     )
@@ -478,12 +476,8 @@ def test_qc_verdict_rejects_an_unknown_episode(repo):
 
 
 def test_a_second_qc_verdict_replaces_the_first(repo, episode):
-    repo.save_qc_verdict(
-        episode["id"], {"scores": {"hook": 5}, "overall": 5.0, "verdict": "fail"}, role="qc"
-    )
-    updated = repo.save_qc_verdict(
-        episode["id"], {"scores": {"hook": 9}, "overall": 9.0, "verdict": "pass"}, role="qc"
-    )
+    repo.save_qc_verdict(episode["id"], {"scores": {"hook": 5}, "overall": 5.0, "verdict": "fail"}, role="qc")
+    updated = repo.save_qc_verdict(episode["id"], {"scores": {"hook": 9}, "overall": 9.0, "verdict": "pass"}, role="qc")
 
     assert updated["verdict"] == "pass"
     assert updated["overall"] == 9.0
@@ -581,10 +575,7 @@ def test_migrate_agent_tables_is_idempotent(repo):
     with repo._connection() as conn:
         repo.migrate_agent_tables(conn)
         repo.migrate_agent_tables(conn)
-        tables = {
-            row["name"]
-            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
-        }
+        tables = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
 
     for table in ("agent_tasks", "agent_decisions", "quality_reports", "project_strategy", "video_metrics"):
         assert table in tables

@@ -27,7 +27,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 import shutil
 import subprocess
@@ -36,14 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from .contracts import (
-    ProviderBadOutput,
-    ProviderError,
-    ProviderInvalidInput,
-    ProviderQuotaExceeded,
-    ProviderThrottled,
-    ProviderUnavailable,
-)
+from .contracts import ProviderError
 from .config_loader import ConfigError, StudioConfig, default_config_root, load_config
 
 LOGGER = logging.getLogger("nightmare_studio.tts")
@@ -311,9 +303,7 @@ class VoiceRegistry:
             )
         for name, block in chains.items():
             if not isinstance(block, Mapping):
-                raise ConfigError(
-                    f"{self.root / 'tts.yaml'}: `dsp_chains.{name}` phải là mapping."
-                )
+                raise ConfigError(f"{self.root / 'tts.yaml'}: `dsp_chains.{name}` phải là mapping.")
             filters = block.get("filters") or []
             if isinstance(filters, str):
                 filters = [filters]
@@ -681,8 +671,8 @@ class TtsService:
         adapter_factory: Callable[[VoiceSpec], Any] | None = None,
     ) -> None:
         self.registry = registry or VoiceRegistry()
-        self.cache = cache if cache is not None else TtsCache(
-            self.registry.cache_dir(), enabled=self.registry.cache_enabled()
+        self.cache = (
+            cache if cache is not None else TtsCache(self.registry.cache_dir(), enabled=self.registry.cache_enabled())
         )
         self._sleep = sleeper
         self.max_retries = max(1, int(max_retries))
@@ -762,7 +752,7 @@ class TtsService:
             return target
 
         target = raw_dir / f"chunk-{index:03d}.{suffix}"
-        payload = self._call_adapter(voice, chunk, request, target)
+        self._call_adapter(voice, chunk, request, target)
         self.cache.store(cache_key, target, suffix)
         return target
 

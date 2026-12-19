@@ -17,7 +17,6 @@ from app.nanobanana_prompt_rules import (
     _is_environment_only,
     _strip_character_names,
     build_nanobanana_image_prompt,
-    build_nanobanana_negative_prompt,
     character_present,
 )
 
@@ -164,7 +163,8 @@ def test_build_prompt_for_a_character_scene():
     assert f"Lighting: {_BEAT_LIGHTING['revelation'][0]}." in prompt
     assert f"Color palette: {_BEAT_LIGHTING['revelation'][1]}." in prompt
     assert f"STYLE LOCK: {NANOBANANA_STYLE_LOCK}." in prompt
-    assert "Never photorealistic, anime, 3D render, or comic panel grid." in prompt
+    # D-150: không có negative dán vào text; STYLE LOCK chỉ mô tả phong cách.
+    assert "Never photorealistic" not in prompt
 
 
 def test_build_prompt_for_an_environment_only_scene():
@@ -223,11 +223,19 @@ def test_build_prompt_emits_the_safety_clause_for_a_named_character():
     assert "reference image" in prompt.lower()
 
 
-def test_negative_prompt_contains_the_rejection_list():
-    negative = build_nanobanana_negative_prompt()
-    assert "watermark" in negative
-    assert "collage" in negative
-    assert negative == rules.NANOBANANA_NEGATIVE_PROMPT
+def test_image_prompt_has_no_negative_framing():
+    """D-150: prompt dương không chứa negative prompt.
+
+    Nano Banana không có field negative prompt, và viết "no X" vào prompt khiến
+    model vẫn ĐỌC THẤY "X" ⇒ dễ ra ảnh có watermark hoặc bị kéo về
+    photorealistic. Ràng buộc "tránh" phải diễn đạt bằng positive framing.
+    """
+    prompt = build_nanobanana_image_prompt({"shot_type": "wide_establishing", "visual_description": "a wet tunnel"})
+    lowered = prompt.lower()
+    assert "never photorealistic" not in lowered
+    assert "negative prompt" not in lowered
+    for banned in ("watermark", "collage", "no text"):
+        assert banned not in lowered
 
 
 def test_module_self_check_block_runs_cleanly(capsys):

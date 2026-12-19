@@ -3,6 +3,24 @@
 **Status:** Draft for Product Owner review · 2026-12-13
 **Traceability:** D-13, D-19, D-20, D-21, D-30, D-31, D-32, D-39, D-40, D-41, D-43…D-47 · R-MODA-xx, R-MODB-xx, R-SF-xx, R-BUD-xx
 
+> ⚠️ **TÀI LIỆU NÀY ĐÃ CŨ Ở PHẦN "2 MODE" (D-141, 2026-12-17).**
+> Repo nay có **3 mode**: `flow` (Mode A), `code` (Mode B), `gemini` (Mode C).
+> Mode C là đường thứ ba **tự trị** — code studio gọi Gemini API trực tiếp và
+> thay phần việc của AI Agent. Tài liệu chuẩn cho Mode C:
+> [`MODE_C_ARCHITECTURE.md`](MODE_C_ARCHITECTURE.md).
+> Các phần còn lại của file này (contract chung, Mode A, Mode B, đường dẫn ảnh
+> D-57) **vẫn đúng** — Mode C tái dùng chúng.
+> Dòng cũ khẳng định *"hiện tại chỉ có 2 mode thật … một `if mode == "flow" / "code"`
+> là đủ"* ở §2 **không còn đúng**: nay có 3 nhánh.
+>
+> **Cập nhật 2026-12-19 — Mode B v2 + ACP Workspace:** Workflow Mode B (`code`) đã được
+> chuẩn hoá lại theo toàn bộ các bước thực chiến từ Mode C (`beats`, `episode_cast` +
+> `role="entity"`, `acting_direction`, `art_set_plan` gom cụm nền + biến thể hành động +
+> tái dùng `asset_library`, `build_scene_specs_auto` + override `action_*.html`, khép kín
+> `assemble`) và tích hợp **ACP Split-View Workspace (`/studio`)** điều khiển `agy acp`
+> qua MCP `:8200`. Tài liệu chuẩn cho Mode B v2:
+> [`MODE_B_ACP_ARCHITECTURE.md`](MODE_B_ACP_ARCHITECTURE.md).
+
 ---
 
 ## 1. Vì sao hai mode
@@ -43,7 +61,12 @@ class ProductionMode(Protocol):
 > **Sau D-57:** `generate_starting_frame` **không còn thuộc contract của studio** — ảnh do agent nộp qua MCP
 > (`upsert_starting_frame`) vào cả hai mode. Studio chỉ nhận & lưu.
 
-Đây là **điểm mở rộng duy nhất** — không phải interface có nhiều implementation giả. Hiện tại chỉ có 2 mode thật, và Mode B chưa tồn tại, nên không nên tạo registry/factory phức tạp; một `if mode == "flow" / "code"` trong `JobRunner` là đủ (YAGNI).
+Đây là **điểm mở rộng duy nhất** — không phải interface có nhiều implementation giả. ~~Hiện tại chỉ có 2 mode thật, và Mode B chưa tồn tại, nên không nên tạo registry/factory phức tạp; một `if mode == "flow" / "code"` trong `JobRunner` là đủ (YAGNI).~~
+
+> **Cập nhật D-141 (2026-12-17):** câu trên **đã lỗi thời**. Nay có **3 mode thật**
+> (`flow` / `code` / `gemini`) và Mode C **đã tồn tại**. Vẫn đúng nguyên tắc
+> "không tạo registry/factory phức tạp" — `JobRunner` nay có **3 nhánh mode**,
+> mỗi nhánh là 1 hàm. Chi tiết: [`MODE_C_ARCHITECTURE.md`](MODE_C_ARCHITECTURE.md).
 
 ## 3. Mode A — Google Flow
 
@@ -159,22 +182,29 @@ template.html
 
 > Bằng chứng để tránh "slideshow/zoom": v1 phải có **≥2 lớp chuyển động độc lập** + camera move. Chỉ zoom 1 ảnh là fail.
 
-### 4.4 Spec format
-Agent sinh `spec.json` cho mỗi scene (hoặc cả tập — quyết định khi implement):
+### 4.4 Spec format & Hybrid Scene Spec Generation (cập nhật Mode B v2 — D-153)
+
+Thay vì bắt Agent phải tự viết tay 180–250 file `spec.json` (dễ sinh khoá asset ma và tốn context), **Mode B v2 áp dụng mô hình Hybrid thừa hưởng từ Mode C ([`MODE_B_ACP_ARCHITECTURE.md`](MODE_B_ACP_ARCHITECTURE.md) §6)**:
+
+1. **Baseline tự động bằng code (`build_scene_specs_auto`)**: gọi `build_scene_assets` + `build_scene_spec_direct` (0 LLM call) để gán đúng cụm nền + nhân vật chính/phụ (ưu tiên biến thể hành động từ `acting_directions`), dịch toàn bộ `rig_mode`/`camera_motion`/`tension_level`/`active_joints` thành biến CSS/data cho `comic_scene_v2.html` và chống giật nền liên tiếp.
+2. **Agent override có chủ đích (`upsert_spec`)**: Artist / Acting Director chỉ override các scene đặc biệt (chuyển sang `action_*.html` tự đẻ theo D-128, chỉnh biến camera/FX ở cú hù climax) — đảm bảo 100% khoá asset đều tồn tại thật trong `assets`.
+
+Ví dụ 1 scene spec cơ bản (`comic_scene_v2.html` hoặc `action_*.html`):
 
 ```json
 {
   "scene_number": 42,
+  "template": "comic_scene_v2.html",
   "duration_seconds": 4.2,
-  "frame": { "path": ".../scene-042.png" },
-  "camera": { "type": "push_in", "from": 1.0, "to": 1.12, "easing": "power2.inOut" },
-  "layers": [
-    { "kind": "background", "path": "...", "motion": { "parallax": 0.0 } },
-    { "kind": "subject",   "path": "...", "motion": { "parallax": 0.15, "sway": { "amp_px": 6, "period_s": 3.2 } } },
-    { "kind": "fx",        "kind": "haze", "params": { "opacity": 0.18, "drift_px": 24 } }
-  ],
-  "text": { "caption": null, "sfx_text": "..." },
-  "style": { "ink": "#0b0b0d", "paper": "#d8cdb8", "cel_shading": true, "grain": 0.08 }
+  "assets": {
+    "background": "bg_attic_stairwell",
+    "character": "char_victor_kane__flashlight"
+  },
+  "variables": {
+    "camera_motion": "slow_push",
+    "tension_level": "dread",
+    "rig_mode": "purposeful_prop_action"
+  }
 }
 ```
 

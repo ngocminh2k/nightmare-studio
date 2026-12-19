@@ -75,7 +75,10 @@ class EpisodeProductionService:
 
         episode = self._episode(episode_id)
         if episode["status"] == EpisodeStatus.SELECTED.value:
-            self._run_job(episode_id, "rewrite")
+            if not self._run_job(episode_id, "rewrite"):
+                episode = self._episode(episode_id)
+                if episode.get("blocked_reason"):
+                    return episode  # bị chặn (D-135) ⇒ chờ provider, resume sau
         if not approve_all:
             return self._episode(episode_id)
         episode = self._episode(episode_id)
@@ -83,13 +86,19 @@ class EpisodeProductionService:
             self.repository.add_review(episode_id, "script", "approved", "CLI demo approval")
         episode = self._episode(episode_id)
         if episode["status"] == EpisodeStatus.SCRIPT_APPROVED.value:
-            self._run_job(episode_id, "storyboard")
+            if not self._run_job(episode_id, "storyboard"):
+                episode = self._episode(episode_id)
+                if episode.get("blocked_reason"):
+                    return episode
         episode = self._episode(episode_id)
         if episode["status"] == EpisodeStatus.AWAITING_ASSET_REVIEW.value:
             self.repository.add_review(episode_id, "assets", "approved", "CLI demo approval")
         episode = self._episode(episode_id)
         if episode["status"] == EpisodeStatus.ASSETS_APPROVED.value:
-            self._run_job(episode_id, "assets")
+            if not self._run_job(episode_id, "assets"):
+                episode = self._episode(episode_id)
+                if episode.get("blocked_reason"):
+                    return episode
         episode = self._episode(episode_id)
         production_mode = str(episode.get("production_mode") or "flow").strip().lower()
         if episode["status"] == EpisodeStatus.ASSETS_READY.value:
@@ -103,6 +112,16 @@ class EpisodeProductionService:
                     "workflow",
                     f"Mode B (code): {len(frames)}/{len(scenes)} agent asset(s), "
                     f"{len(specs)}/{len(scenes)} scene spec(s) ready (D-32: mode fixed to code).",
+                )
+            elif production_mode == "gemini":
+                art_assets = self.repository.list_assets(episode_id)
+                specs = self.repository.list_specs(episode_id)
+                self.repository.add_activity(
+                    episode_id,
+                    "workflow",
+                    f"Mode C (gemini): {len(art_assets)} art asset(s), "
+                    f"{len(specs)}/{len(scenes)} scene spec(s) ready "
+                    "(D-132: code + LLM, không dùng Google Flow credit).",
                 )
             else:
                 self.repository.add_activity(
@@ -125,6 +144,12 @@ class EpisodeProductionService:
                 return episode
             self.repository.update_episode(episode_id, blocked_reason="")
         episode = self._episode(episode_id)
+        if episode["status"] == EpisodeStatus.VIDEO_READY.value:
+            # D-136: Mode C phải chạy `assemble` tường minh — Mode B nhảy thẳng
+            # VIDEO_READY → AWAITING_FINAL_REVIEW nên bỏ qua bước ghép master.
+            if str(episode.get("production_mode") or "flow").strip().lower() == "gemini":
+                self._run_job(episode_id, "assemble")
+            episode = self._episode(episode_id)
         if episode["status"] == EpisodeStatus.VIDEO_READY.value:
             self._run_quality_gate(episode_id)
         episode = self._episode(episode_id)
@@ -254,8 +279,24 @@ class EpisodeProductionService:
         if not self._resource_free(kind, production_mode=mode):
             self._defer(episode_id, kind, stage_resource(kind, production_mode=mode))
             return False
+        # Bắt đầu chạy lại ⇒ xoá `blocked_reason` cũ (nếu không thì `resume()`
+        # sẽ dừng ngay ở lần gọi kế tiếp).
+        if episode.get("blocked_reason"):
+            self.repository.update_episode(episode_id, blocked_reason="")
         completed = self.runner.run(job["id"])
         if completed["status"] == "failed":
+            # D-135: lỗi **hạ tầng** của provider (9Router / Gemini) ⇒ `blocked`
+            # + `resume()` được, KHÔNG phải crash. `JobRunner.run` ghi
+            # `blocked_reason` vào job result khi exception mang nó (Mode C guard).
+            blocked_reason = str((completed.get("result") or {}).get("blocked_reason") or "")
+            if blocked_reason:
+                self.repository.update_episode(episode_id, blocked_reason=blocked_reason)
+                self.repository.add_activity(
+                    episode_id,
+                    "workflow",
+                    f"Mode C bị chặn ở stage {kind} ({blocked_reason}) — resume được khi provider sống lại.",
+                )
+                return False
             raise RuntimeError(f"{kind} job failed: {completed['error']}")
         return True
 

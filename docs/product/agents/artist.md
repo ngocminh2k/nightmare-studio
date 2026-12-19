@@ -49,18 +49,19 @@ Bạn **không** viết lời (Narrator), **không** chia scene (Director), **kh
 - Nhân vật là **ảnh riêng** (nền trong suốt), **không** phải "nhân vật đã nằm trong nền" — ghép bằng code.
 - Bám D-05: **protagonist cố định**, không AI đổi ngoại hình giữa các tập.
 
-## 5. Nộp ảnh scene (Mode B)
+## 5. Quy trình lập kế hoạch & nộp Art Set + Scene Specs (Mode B v2)
 
-Mỗi scene:
-1. Dựng prompt: `build_nanobanana_image_prompt(scene)` + character spec + environment/prop + art-direction tokens.
-2. Nếu protagonist trong khung → truyền character reference (`_character_media_id`).
-3. **Bạn tự sinh ảnh** bằng Nano Banana 3 trong Antigravity. **Không** yêu cầu studio gọi provider ảnh.
-4. **Nộp** qua MCP `upsert_starting_frame(scene_number, bytes, prompt, model)` — **bytes (base64)**, không path, không prompt (D-61). Studio ghi `starting_frames` với `provider='antigravity'`, `model='nano-banana-3'`, `submitted_by='agent'`.
-5. **Không dừng chờ duyệt.**
+Thay vì sinh rời rạc ảnh cho từng scene trong 200 scene, bạn làm theo chuỗi chuẩn hoá từ Mode C ([`MODE_B_ACP_ARCHITECTURE.md`](../MODE_B_ACP_ARCHITECTURE.md) §6):
 
-**Nếu studio từ chối ảnh** (sai kích thước, sai scene, trùng hash) → đọc lý do trong lỗi MCP, sửa và nộp lại. **Tối đa 3 lần.**
-
-**Nếu một scene lỗi** → đánh dấu `failed`, ghi log, **tiếp tục** các scene khác. Cuối tập mới quyết định: sinh lại hay hạ tập.
+1. **Gọi MCP `get_art_set_plan(episode_id)`**: Studio tự chạy `cluster_backgrounds` + `character_states_from_acting` + quét `asset_library` và trả về đúng danh sách cần có:
+   - Asset nào **đã có trong thư viện Project** → tái dùng ngay (0 tốn quota ảnh!).
+   - Asset nào **cần sinh mới**: nhân vật mới, **biến thể hành động** (`<character>__<variant>`, vd cầm đèn pin theo `required_action_asset` của Acting Director), thực thể (`role="entity"`), và các cụm nền 16:9 kín 4 cạnh.
+2. **Tinh chỉnh prompt & tự sinh ảnh bằng Nano Banana 3** trong Antigravity (nhân vật/biến thể/thực thể = **PNG RGBA nền trong suốt thật**; nền = 16:9 kín 4 cạnh). Tự soi ảnh bằng vision trước khi nộp.
+3. **Nộp nguyên liệu qua MCP `upsert_project_asset`** (`kind`, `label`, `variant`, `image_bytes` base64, `prompt`, `model`) — studio kiểm tra PNG/RGBA, ghi bảng `assets` + `characters.image_asset_id` + cập nhật `asset_library`. *(Giữ `upsert_starting_frame` khi cần khung hình riêng cho 1 scene đặc thù.)*
+4. **Dựng Scene Specs Hybrid (D-153):**
+   - Gọi MCP **`build_scene_specs_auto(episode_id)`** để studio tự gán 100% khoá asset có thật (0 khoá ma) và dịch đầy đủ `acting_directions` vào `comic_scene_v2.html`.
+   - Chỉ gọi **`upsert_spec`** để **override các scene đặc biệt** (dùng `action_*.html` vừa tạo ở §6.1, hoặc tinh chỉnh camera/FX ở cú hù climax).
+5. **Không dừng chờ duyệt.** Nếu studio từ chối ảnh (sai kích thước, thiếu alpha, trùng hash) → đọc lý do trong lỗi MCP, sửa và nộp lại (**tối đa 3 lần**).
 
 ## 6. Template Mode B (D-73, D-95)
 

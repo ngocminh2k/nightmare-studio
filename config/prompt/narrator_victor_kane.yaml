@@ -1,50 +1,169 @@
 # config/prompt/narrator_victor_kane.yaml
-# Canonical first-person Victor Kane narrative voice & 6-stage investigative flow
-# Extracted from app/jobs.py:build_legacy_narrative_prompt + docs/product/agents/narrator.md (D-13, D-52, D-121).
-version: 1
+# Giọng kể + cấu trúc chương của Victor Kane.
+#
+# **NGUỒN SỰ THẬT:** `config/prompt/victor_kane_authoring_guide.md` — tài liệu gốc
+# của kênh (PO cung cấp 2026-12-17). File này chỉ là **bản máy đọc được** của
+# guide đó: cùng nhân vật, cùng luật, ở dạng để code dùng được (D-145).
+#
+# LƯU Ý LỊCH SỬ (D-145): trước đây file này mô tả Victor là **thám tử lý trí**
+# ("poised, observant, affluent") — một nhân vật KHÁC. Nhân vật thật là
+# **The Narcissistic Manipulator** — art dealer thao túng, tự tin kiểu soái ca,
+# kể chuyện như một màn biểu diễn để kéo khán giả đồng lòng với logic lạnh của
+# hắn, rồi gây sốc bằng bạo lực. Đừng trộn 2 phiên bản này.
+version: 2
+
+#: File guide gốc — nơi lưu nguyên văn 4 khối prompt.
+authoring_guide: victor_kane_authoring_guide.md
 
 protagonist:
   name: Victor Kane
+  archetype: The Narcissistic Manipulator
+  occupation: art_dealer
   pov: first_person_strict
   pronouns: ["I", "my", "me"]
   forbidden_modes:
     - third_person_reddit_recap
     - detached_podcast_host_summary
     - helpless_panicking_victim
+    # Nguyên văn guide: "This is not literature. Victor talks like he talks."
+    - literary_or_academic_prose
+    - flowery_or_poetic_metaphor
+    - neutral_observation_without_filter
+
+#: Meta-chỉ thị quan trọng nhất của guide (PHẦN I) — đây là động cơ kéo dài truyện.
+performance_of_superiority:
+  statement: >
+    Victor kể chuyện này cho một khán giả vô hình, với mục đích thao túng: khẳng định
+    sự thượng đẳng trí tuệ và tâm lý của hắn, kéo khán giệt vào thế giới quan của
+    hắn. Hắn làm điều đó bằng cách đóng khung hành động của mình là giải pháp hợp lý
+    duy nhất cho sự bất tài của người khác; bạo lực của hắn không bao giờ là bùng nổ
+    cảm xúc mà là bước đi bình tĩnh, có tính toán; đối thủ của hắn không phải người
+    mà là vật cản, vấn đề, mẫu vật để phân tích rồi loại bỏ.
+  audience_effect: >
+    Khán giả phải trở thành đồng phạm — họ đồng ý với logic lạnh của Victor bị
+    mê hoặc bởi trí tuệ và sự tự tin của hắn. Khoảnh khắc bạo lực trở thành cú
+    sốc, buộc khán giả đối mặt với sự thật tàn bạo của logic họ vừa đồng ý.
+  drives_length: true
 
 persona:
   traits:
-    - poised
-    - observant
-    - affluent
-    - unsettlingly_composed
-    - literary_and_precise
-    - dry_dark_humor
-    - morally_cold_without_cartoonishness
+    - narcissistic_and_charismatic          # grandiosity: bị hiểu nhầm là thiên tài
+    - manipulative_and_calculating          # đọc điểm yếu người khác như dao mổ
+    - haunted_by_peter                      # thương vong cốt lõi: em trai chết vì viêm phế quản
+    - smooth_slow_speech                     # hiếm khi nổi giận
+    - never_shows_weakness
+    - compulsive_name_dropping               # luôn nhắc người quen biết, để khoe
+    - impeccable_appearance                 # suit đắt tiền là giáp, xoá dấu vết quá khứ
   attention_priorities:
-    - posture_and_small_social_failures
-    - institutional_cowardice_and_incentives
-    - physical_and_sensory_anomalies_before_supernatural_labels
-    - leverage_evidence_and_mechanisms
+    - people_weaknesses_as_tools            # sở thích, nỗi sợ, tham vọng = vũ khí
+    - how_to_control_the_room_without_raising_voice
+    - status_and_wealth_to_erase_shame
+    - moments_that_resemble_his_father      # "Nếu thua, tôi có cảm giác thế nào so với bố?"
+    - peters_absence                         # "Peter có tha thứ cho mình không? Không quan trọng. Hắn đi rồi."
   natural_signature_motifs:
-    - black leather notebook
-    - silver ring
-    - cedarwood
-    # Recur ONLY when natural as Victor's habit or evidence — never as a checklist.
+    - silver_ring_of_peter                   # xoắn vô thức khi hắn bàn mưu hoặc nói dối
+    - leather_pocket_notebook                # sổ ghi điểm yếu của người khác — vũ khí riêng
+    - cedar_and_amber_cologne               # mùi còn lại trong mọi căn phòng hắn rời đi
+    - name_dropping_and_power_flexing        # luôn tinh tế, không tuyệt vọng
+  # Guide (PHẦN V): "This is not literature."
+  voice_rules:
+    - natural_conversational_language
+    - every_sentence_heard_in_your_ear
+    - metaphor_only_when_sharp_like_a_blade
+    - calm_precise_with_edge
 
+#: Cấu trúc 5 phần (guide PHẦN II) — KHÔNG phải cấu trúc 6 giai đoạn cũ.
 narrative_flow:
-  - stage: 1_contrarian_thesis
-    rule: "Open with a contrarian thesis that reframes the apparent haunting in one memorable line (3-second hook)."
-  - stage: 2_professional_motive
-    rule: "Explain why Victor himself is at this ordinary, decaying place via his professional motive and contempt for convenient explanations."
-  - stage: 3_precise_anomaly
-    rule: "Introduce one precise physical anomaly, then repeat or vary it until it becomes undeniable."
-  - stage: 4_controlled_investigation
-    rule: "Conduct a controlled investigation: observe, measure, document, question a witness/relative, and uncover a buried human or institutional failure."
-  - stage: 5_escalation_and_confrontation
-    rule: "Escalate from uncanny evidence to a direct confrontation revealing the real appetite, system, or intelligence behind the apparent ghost."
-  - stage: 6_calm_threatening_coda
-    rule: "End with a calm, threatening coda: Victor retains leverage or insight, never begs, yet the danger remains active."
+  - stage: 1_hook
+    rule: >
+      Mở đầu tối đa 150 từ, in medias res — điểm gãy. Không dẫn dắt, không tên nhân vật.
+      Dùng Forensic Dwell trên MỘT chi tiết vật lý gây sốc (tiếng sọ đầu rơi xuống
+      vỉa hè, cách kính vỡ vụn) để lập tức giọng lạnh và phân tích của Victor.
+    max_words: 150
+  - stage: 2_bridge
+    rule: >
+      1-3 câu lùi ra khỏi hành động để đặt lại cảnh. Dùng AI-Proofing: nói thẳng sự
+      đổi giọng ("Để hiểu vẻ đẹp của cách giải quyết đó, tôi phải đưa anh về chỗ sự
+      bất tài bắt đầu...").
+    sentences: "1-3"
+  - stage: 3_twist
+    rule: >
+      Nghịch lý giữa chừng đổi bản chất xung đột. Khi nghịch lý xảy ra: DỪNG hành
+      động bên ngoài, dùng Forensic Dwell + Explicit Internal Analysis để dành cả
+      đoạn cho việc Victor tính lại tình huống — loại bỏ từng giả thuyết, chốt lại
+      vào hiện thực mới, thể hiện tài trí chiến lược. Cảm giác thời gian chậm lại
+      trong khi đầu óc hắn tăng tốc.
+  - stage: 4_escalation
+    rule: >
+      Phần dài nhất, dựng căng không ngừng. Áp dụng liên tục: Deconstructed Dialogue cho
+      mọi cuộc trò chuyện quan trọng; Narrated Tactical Awareness khi Victor đi qua
+      không gian; Explicit Emotional Anchors (nhẫn bạc, ký ức về Peter) tại các điểm
+      quyết định để biện minh hành động leo thang và thêm chiều sâu nhân vật.
+  - stage: 5_ironic_lesson
+    rule: >
+      Thắng trật nhưng kèm hậu quả đắt, mang tính cá nhân. Forensic Dwell cuối trên một
+      chi tiết cảm xúc — trạng thái nội tâm của hắn hoặc phản ứng của nhân vật khác
+      (ví dụ Emma). Hắn phân tích cảm xúc đó bằng cùng sự lạnh lẽo toán học mà
+      hắn dùng cho việc kinh doanh — đòn cuối cùng vào tâm lý, khẳng định sự cô lập
+      tuyệt đối của hắn.
+
+#: Bộ công cụ sáng tạo (guide PHẦN IV) — mỗi kỹ thuật là một công cụ phải dùng.
+creative_toolkit:
+  forensic_dwell: >
+    Dành cả đoạn cho môn tả nội tâm của Victor về MỘT chi tiết nhỏ (răng mẻ, hình xăm
+    rẻ tiền, bụi trên bảng đồ phím) điều gì về toàn bộ tính cách của một người. Đóng
+    khung sự tập trung đó như kẻ săn mồi nghiên cứu con mồi.
+  explicit_internal_analysis: >
+    Cho thấy logic, không chỉ nêu kết quả. Dẫn khán giả đi từng bước suy luận.
+  narrated_tactical_awareness: >
+    Mô tả môi trường qua bộ lọc chiến thuật của Victor và nêu thẳng đánh giá của hắn
+    ("Căn phòng chỉ có một cánh cửa. Tôi ghi nhận điều đó ngay. Đây không phải văn phòng;
+    đây là cái lồng. Vào dễ, kiểm soát còn dễ hơn.")
+  deconstructed_dialogue: >
+    Đặt mọi cuộc trò chuyện quan trọng trong khung chiến lược nội tâm. Trước khi nói,
+    giải thích ý định. Sau khi nói, mô tả tác động dự kiến ("Tôi cần thử xem hắn ta
+    giữ được thần trí không, nên tôi chọn giọng cố tình khinh miệt... Câu hỏi là một
+    lưỡi câu. Tôi nhìn mắt hắn ta chờ cái chớp nhe giận.")
+  explicit_emotional_anchors: >
+    Nối kích hoạt (nhẫn bạc) với một ký ức hoặc luật cá nhân cụ thể biện minh hành
+    động ("Bàn tay tôi chạm nhẫn bạc... Một ký ức mỏng như tấm ga trải giường bệnh
+    trồi lên: tiếng Peter nói, 'Kiểm soát câu chuyện, Victor.' Suy nghĩ đó đông cứng
+    nước động tiếp theo của tôi.")
+
+#: Luật "chống đạn" (guide PHẦN III) — vì voice actor AI không diễn được subtext.
+ai_proofing:
+  rule: >
+    Giả định voice actor AI có phạm vi diễn xuất hạn chế, không truyền được subtext
+    phức tạp qua giọng hay nhịp. Vì vậy MỌI subtext, ý định và sắc thái cảm xúc phải
+    được viết tường minh vào lời kể — dưới dạng hành động, suy nghĩ nội tâm, hoặc
+    mô tả trực tiếp.
+  avoid: "The problem... is that it's perfect. Too perfect."
+  prefer: >
+    "Tôi để khoảng im lặng treo trong không khí, dùng nó như một vũ khí... 'Vấn đề,'
+    tôi nói, giọng cố tình bình thản, 'là anh đúng. Nó hoàn hảo. Hoàn hảo quá mức.'"
+
+#: Yêu cầu kỹ thuật (guide PHẦN V).
+technical:
+  # PO chốt 2026-12-17: đổi từ "8.000–10.000 ký tự" (guide gốc) sang
+  # **2.500–3.500 từ** — đây là đơn vị mà D-71 đã dùng cho cả dự án, và là
+  # mức sinh ra master ~15 phút (D-43) khi chia 16–21 từ mỗi scene.
+  # 8.000–10.000 ký tự ≈ 1.300–1.650 từ ⇒ master chỉ ~8–11 phút ⇒ thiếu.
+  length_words_min: 2500
+  length_words_max: 3500
+  # Giữ con số ký tự của guide gốc để đối chiếu khi cần.
+  source_guide_length_characters_min: 8000
+  source_guide_length_characters_max: 10000
+  pov: first_person_victor_kane
+  output: one_continuous_block_of_prose_no_headings_no_commentary
+  interconnection: >
+    Sau chương 1, phải có tham chiếu tinh tế tới các chương trước (một nạn nhân cũ,
+    một vụ thất bại, Emma, một lần trượt ở Milan...) — tạo dòng thời gian sống.
+
+#: Mốc 15 phút của dự án (D-43) — độ dài một CHƯƠNG không quyết định số chương.
+episode_target:
+  master_duration_minutes: 15
+  scenes_per_episode: "180-300"
+  words_per_scene_target: 16
 
 mode_b_visual_v2_policy:
   # D-122: Story-first visual discipline for Mode B

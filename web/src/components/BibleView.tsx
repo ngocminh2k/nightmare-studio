@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { messageOf, request, useResource } from "../lib/api";
 import { stamp } from "../lib/format";
@@ -117,15 +117,11 @@ export function BibleView() {
   const [savingLore, setSavingLore] = useState(false);
   const [saveMsg, setSaveMsg] = useState("");
 
-  useEffect(() => {
-    if (projectId) return;
-    const list = projects.data ?? [];
-    if (!list.length) return;
-    const preferred = list.find((p) => p.name.toLowerCase().includes("victor kane")) ?? list[0];
-    setProjectId(preferred.id);
-  }, [projects.data, projectId]);
+  const preferredProjectId =
+    (projects.data?.find((p) => p.name.toLowerCase().includes("victor kane")) ?? projects.data?.[0])?.id ?? "";
+  const activeProjectId = projectId || preferredProjectId;
 
-  const bible = useResource<BiblePayload>(projectId ? `projects/${projectId}/bible` : null, {
+  const bible = useResource<BiblePayload>(activeProjectId ? `projects/${activeProjectId}/bible` : null, {
     pollMs: 30_000,
   });
   const data = bible.data;
@@ -137,11 +133,11 @@ export function BibleView() {
   };
 
   const saveLore = async () => {
-    if (!projectId) return;
+    if (!activeProjectId) return;
     setSavingLore(true);
     setSaveMsg("");
     try {
-      await request(`projects/${projectId}/bible`, {
+      await request(`projects/${activeProjectId}/bible`, {
         method: "PATCH",
         body: JSON.stringify({ brand_bible: loreDraft }),
       });
@@ -164,7 +160,7 @@ export function BibleView() {
       <Panel className="review-toolbar" ariaLabel="Chọn project Bible">
         <label className="field inline">
           <span>Project</span>
-          <select value={projectId} onChange={(event) => setProjectId(event.currentTarget.value)}>
+          <select value={activeProjectId} onChange={(event) => setProjectId(event.currentTarget.value)}>
             {(projects.data ?? []).map((project) => (
               <option key={project.id} value={project.id}>
                 {project.name}

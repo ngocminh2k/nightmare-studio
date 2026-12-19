@@ -65,12 +65,12 @@ def test_post_returns_parsed_json():
 
     assert result == {"data": [{"url": STORY_URL}]}
     request = mock_open.call_args[0][0]
-    assert request.full_url == "https://api.firecrawl.dev/v1/search"
+    assert request.full_url == "https://api.firecrawl.dev/v2/search"
     assert request.headers["Authorization"] == "Bearer test-key"
 
 
 def test_post_wraps_http_error():
-    error = HTTPError("https://api.firecrawl.dev/v1/search", 402, "Payment Required", {}, None)
+    error = HTTPError("https://api.firecrawl.dev/v2/search", 402, "Payment Required", {}, None)
 
     with patch("app.firecrawl_discovery.urlopen", side_effect=error):
         with pytest.raises(RuntimeError, match="Firecrawl /search HTTP 402"):
@@ -216,3 +216,155 @@ def test_provider_available_depends_on_api_key(monkeypatch):
 
     monkeypatch.delenv("FIRECRAWL_API_KEY", raising=False)
     assert FirecrawlSourceProvider.available() is False
+
+
+def test_discover_firecrawl_batch_deduplicates_and_skips_sequels():
+    from app.firecrawl_discovery import discover_firecrawl_batch
+
+    body = "A chilling paragraph of horror narration. " * 40
+    payload = {
+        "data": [
+            {
+                "url": "https://www.reddit.com/r/nosleep/comments/1/story_one/",
+                "title": "The Night Shift",
+                "markdown": body,
+            },
+            {
+                "url": "https://www.reddit.com/r/nosleep/comments/2/story_part2/",
+                "title": "The Night Shift (Part 2)",
+                "markdown": body,
+            },
+            {"url": "https://www.reddit.com/r/nosleep/comments/1/story_one/", "title": "Duplicate", "markdown": body},
+            {
+                "url": "https://www.reddit.com/r/nosleep/comments/3/story_three/",
+                "title": "The Locked Cellar",
+                "markdown": body,
+            },
+        ]
+    }
+    with (
+        patch("app.firecrawl_discovery.discover_nosleep_batch", side_effect=RuntimeError("offline")),
+        patch("app.firecrawl_discovery.urlopen", return_value=_FakeResponse(payload)),
+    ):
+        stories = discover_firecrawl_batch(set(), count=2)
+
+    assert len(stories) == 2
+    assert [s.title for s in stories] == ["The Night Shift", "The Locked Cellar"]
+
+
+def test_discover_nosleep_batch_filters_ranks_and_deduplicates():
+    from app.firecrawl_discovery import discover_nosleep_batch
+
+    good_text = " ".join(["shadow"] * 1200)
+    short_text = " ".join(["short"] * 150)
+    payload = {
+        "data": [
+            {
+                "title": "Already Used Story",
+                "permalink": "/r/nosleep/comments/used1/already_used/",
+                "selftext": good_text,
+                "score": 900,
+                "created_utc": 1700000100,
+            },
+            {
+                "title": "Removed Post",
+                "permalink": "/r/nosleep/comments/rem1/removed/",
+                "selftext": "[removed]",
+                "score": 500,
+                "created_utc": 1700000090,
+            },
+            {
+                "title": "My Town Has Rules (Part 2)",
+                "permalink": "/r/nosleep/comments/seq1/part_2/",
+                "selftext": good_text,
+                "score": 800,
+                "created_utc": 1700000080,
+            },
+            {
+                "title": "Too Short Tale",
+                "permalink": "/r/nosleep/comments/short1/short/",
+                "selftext": short_text,
+                "score": 700,
+                "created_utc": 1700000070,
+            },
+            {
+                "title": "Lower Score Standalone",
+                "permalink": "/r/nosleep/comments/ok1/lower_score/",
+                "selftext": good_text,
+                "score": 45,
+                "created_utc": 1700000060,
+            },
+            {
+                "title": "Highest Score Standalone",
+                "permalink": "/r/nosleep/comments/ok2/highest_score/",
+                "selftext": good_text,
+                "score": 320,
+                "created_utc": 1700000050,
+            },
+        ]
+    }
+    existing = {"https://www.reddit.com/r/nosleep/comments/used1/already_used"}
+    with patch("app.firecrawl_discovery.urlopen", return_value=_FakeResponse(payload)):
+        stories = discover_nosleep_batch(existing, count=2, min_words=1000, min_score=10)
+
+    assert [s.title for s in stories] == ["Highest Score Standalone", "Lower Score Standalone"]
+    assert all("/r/nosleep/comments/" in s.url for s in stories)
+
+
+def test_discover_nosleep_batch_paginates_with_before_cursor():
+    from app.firecrawl_discovery import discover_nosleep_batch
+
+    good_text = " ".join(["corridor"] * 1100)
+    page1 = {
+        "data": [
+            {
+                "title": "Page One Story",
+                "permalink": "/r/nosleep/comments/p1/page_one/",
+                "selftext": good_text,
+                "score": 120,
+                "created_utc": 1700001000,
+            }
+        ]
+    }
+    page2 = {
+        "data": [
+            {
+                "title": "Page Two Story",
+                "permalink": "/r/nosleep/comments/p2/page_two/",
+                "selftext": good_text,
+                "score": 210,
+                "created_utc": 1700000500,
+            }
+        ]
+    }
+    with patch(
+        "app.firecrawl_discovery.urlopen", side_effect=[_FakeResponse(page1), _FakeResponse(page2)]
+    ) as mock_open:
+        stories = discover_nosleep_batch(set(), count=2, min_words=1000, min_score=10, max_pages=2)
+
+    assert len(stories) == 2
+    assert stories[0].title == "Page Two Story"
+    assert stories[1].title == "Page One Story"
+    second_url = mock_open.call_args_list[1][0][0].full_url
+    assert "before=1700001000" in second_url
+
+
+def test_discover_firecrawl_batch_prefers_nosleep_first():
+    from app.discovery import SourceStory
+    from app.firecrawl_discovery import discover_firecrawl_batch
+
+    nosleep = [
+        SourceStory(
+            title="Real Nosleep",
+            url="https://www.reddit.com/r/nosleep/comments/xyz/real_nosleep/",
+            text="word " * 1200,
+        )
+    ]
+    with (
+        patch("app.firecrawl_discovery.discover_nosleep_batch", return_value=nosleep),
+        patch("app.firecrawl_discovery.urlopen") as mock_open,
+    ):
+        stories = discover_firecrawl_batch(set(), count=1)
+
+    assert stories == nosleep
+    mock_open.assert_not_called()

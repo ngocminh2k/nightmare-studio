@@ -283,24 +283,26 @@ def test_resolve_voice_id_looks_up_profiles_endpoint():
     provider = _provider()
     profiles = json.dumps([{"name": "mrkane", "id": "deadbeef"}]).encode("utf-8")
 
-    with patch("urllib.request.urlopen", return_value=_FakeResponse(profiles)) as mock_open:
+    with patch("app.audio.urlopen", return_value=_FakeResponse(profiles)) as mock_open:
         resolved = provider._resolve_voice_id("mrkane")
 
     assert resolved == "deadbeef"
-    assert mock_open.call_args[0][0] == "http://127.0.0.1:3900/profiles"
+    called = mock_open.call_args[0][0]
+    url = called.full_url if hasattr(called, "full_url") else called
+    assert url == "http://127.0.0.1:3900/profiles"
 
 
 def test_resolve_voice_id_returns_raw_name_when_lookup_fails():
     provider = _provider()
 
-    with patch("urllib.request.urlopen", side_effect=OSError("connection refused")):
+    with patch("app.audio.urlopen", side_effect=OSError("connection refused")):
         assert provider._resolve_voice_id("mrkane") == "mrkane"
 
 
 def test_resolve_voice_id_returns_raw_name_when_profiles_payload_is_broken():
     provider = _provider()
 
-    with patch("urllib.request.urlopen", return_value=_FakeResponse(b"not-json")):
+    with patch("app.audio.urlopen", return_value=_FakeResponse(b"not-json")):
         assert provider._resolve_voice_id("mrkane") == "mrkane"
 
 

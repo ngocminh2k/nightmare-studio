@@ -16,6 +16,12 @@ from pathlib import Path
 from typing import Any
 
 from .agent_roles import require_role
+from .mcp_agent_runtime_tools import (
+    AGENT_RUNTIME_TOOL_NAMES,
+    AGENT_RUNTIME_TOOLS,
+    dispatch_agent_runtime_tool,
+)
+from .mcp_mode_b_tools import MODE_B_V2_TOOL_NAMES, MODE_B_V2_TOOLS, dispatch_mode_b_tool
 from .repository import StudioRepository, utc_now
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -23,7 +29,11 @@ _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 AGENT_TOOLS: list[dict[str, Any]] = [
     {
         "name": "create_episode",
-        "description": "Create a new episode under a project with a fixed production_mode ('flow' or 'code', D-32).",
+        "description": (
+            "Create a new episode under a project with a fixed production_mode (D-32): "
+            "'flow' = Mode A (Google Flow / FlowKit), 'code' = Mode B (HyperFrames), "
+            "'gemini' = Mode C (Gemini API trực tiếp, code + LLM)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -31,7 +41,11 @@ AGENT_TOOLS: list[dict[str, Any]] = [
                 "title": {"type": "string"},
                 "source_url": {"type": "string"},
                 "source_text": {"type": "string"},
-                "production_mode": {"type": "string", "enum": ["flow", "code"]},
+                "production_mode": {
+                    "type": "string",
+                    "enum": ["flow", "code", "gemini"],
+                    "description": "Immutable for the episode lifetime (D-32).",
+                },
                 "role": {"type": "string"},
             },
             "required": ["project_id", "title"],
@@ -377,6 +391,8 @@ AGENT_TOOLS: list[dict[str, Any]] = [
             "required": ["decision_type", "rationale"],
         },
     },
+    *MODE_B_V2_TOOLS,
+    *AGENT_RUNTIME_TOOLS,
 ]
 
 AGENT_TOOL_NAMES: frozenset[str] = frozenset(tool["name"] for tool in AGENT_TOOLS)
@@ -566,10 +582,13 @@ def dispatch_agent_tool(repo: StudioRepository, name: str, args: dict[str, Any])
             "episode": episode,
             "project": repo.get_project(episode["project_id"]),
             "characters": repo.list_characters(episode["project_id"]),
+            "episode_cast": repo.get_episode_cast(episode_id),
+            "assets": repo.list_assets(episode_id),
             "starting_frames": repo.list_starting_frames(episode_id),
             "specs": repo.list_specs(episode_id),
             "acting_direction": repo.get_acting_direction(episode_id),
             "packaging_review": repo.get_packaging_review(episode_id),
+            "package": repo.get_episode_package(episode_id),
             "video_checkpoints": repo.list_video_checkpoints(episode_id),
             "canon_entries": repo.list_canon_entries(episode_id=episode_id),
             "qc_verdict": repo.get_qc_verdict(episode_id),
@@ -577,9 +596,7 @@ def dispatch_agent_tool(repo: StudioRepository, name: str, args: dict[str, Any])
         }
     if name == "get_character_digest":
         status = args.get("status", "current")
-        entries = repo.get_character_digest(
-            args["project_id"], character_id=args.get("character_id"), status=status
-        )
+        entries = repo.get_character_digest(args["project_id"], character_id=args.get("character_id"), status=status)
         return {"project_id": args["project_id"], "status": status, "entries": entries}
     if name == "get_digest_entry_history":
         entries = repo.get_digest_entry_history(
@@ -604,9 +621,7 @@ def dispatch_agent_tool(repo: StudioRepository, name: str, args: dict[str, Any])
     if name == "claim_task":
         return repo.claim_task(args["task_id"], args["role"])
     if name == "submit_task":
-        return repo.submit_task(
-            args["task_id"], args["role"], args["result"], status=args.get("status", "completed")
-        )
+        return repo.submit_task(args["task_id"], args["role"], args["result"], status=args.get("status", "completed"))
     if name == "get_strategy":
         check_optional_role(args.get("role"), ("orchestrator",))
         return {"project_id": args["project_id"], "strategy": repo.get_strategy(args["project_id"])}
@@ -649,12 +664,14 @@ def dispatch_agent_tool(repo: StudioRepository, name: str, args: dict[str, Any])
         if root.is_dir():
             for p in sorted(root.glob("*.html")):
                 ph = mode_b.extract_template_placeholders(p.read_text(encoding="utf-8"))
-                templates.append({
-                    "template": p.name,
-                    "is_action": p.name.startswith("action_"),
-                    "asset_placeholders": ph["assets"],
-                    "variable_placeholders": ph["variables"],
-                })
+                templates.append(
+                    {
+                        "template": p.name,
+                        "is_action": p.name.startswith("action_"),
+                        "asset_placeholders": ph["assets"],
+                        "variable_placeholders": ph["variables"],
+                    }
+                )
         return {"templates": templates, "total": len(templates)}
     if name == "register_action_template":
         from . import mode_b
@@ -692,4 +709,8 @@ def dispatch_agent_tool(repo: StudioRepository, name: str, args: dict[str, Any])
             episode_id=args.get("episode_id"),
             project_id=args.get("project_id"),
         )
+    if name in MODE_B_V2_TOOL_NAMES:
+        return dispatch_mode_b_tool(repo, name, args)
+    if name in AGENT_RUNTIME_TOOL_NAMES:
+        return dispatch_agent_runtime_tool(repo, name, args)
     raise ValueError(f"Unknown tool: {name}")

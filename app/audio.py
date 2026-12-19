@@ -26,7 +26,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
+import uuid
 
 from app.platform.config_loader import ConfigError
 from app.platform.tts import TtsRequest, TtsService, VoiceRegistry
@@ -131,11 +133,10 @@ class VoiceStudioAudioProvider:
         if _re.fullmatch(r"[0-9a-f]{8}", voice):
             return voice
         try:
-            from urllib.request import urlopen as _open
-            import json as _json
-
-            with _open(f"{self.settings.voice_studio_url}/profiles", timeout=5) as r:
-                profiles = _json.loads(r.read())
+            base_url, auth_headers = parse_voicestudio_endpoint(self.settings.voice_studio_url)
+            req = Request(f"{base_url}/profiles", headers=auth_headers, method="GET")
+            with urlopen(req, timeout=5) as r:
+                profiles = json.loads(r.read())
             for p in profiles:
                 self._voice_id_cache[p["name"]] = p["id"]
         except Exception:
@@ -147,24 +148,29 @@ class VoiceStudioAudioProvider:
         chunk_text: str,
         selected_voice: str,
         speed: float = 1.0,
+        instruct: str | None = None,
     ) -> bytes:
-        payload = {
-            "model": self.settings.default_model,
+        model_name = (self.settings.default_model or "omnivoice").strip()
+        payload: dict[str, object] = {
+            "model": model_name,
             "input": chunk_text,
             "voice": selected_voice,
             "response_format": self.settings.response_format,
             "speed": speed,
-            # Quality knobs the route accepts but never sets on its own: the
-            # model's quality preset (32 steps vs the route's 16) and an
-            # explicit language, which also switches on the English text
-            # normalization pass.
-            "num_step": self.settings.num_step,
-            "guidance_scale": self.settings.guidance_scale,
         }
+        # Only OmniVoice engines accept `num_step` and `guidance_scale`; CosyVoice 3
+        # rejects them with HTTP 400 and uses `instruct` for emotional direction instead.
+        if model_name.lower().startswith("omnivoice"):
+            payload["num_step"] = self.settings.num_step
+            payload["guidance_scale"] = self.settings.guidance_scale
         if self.settings.language:
             payload["language"] = self.settings.language
+        clean_instruct = (instruct or "").strip()
+        if clean_instruct:
+            payload["instruct"] = clean_instruct
 
-        endpoint = f"{self.settings.voice_studio_url}/v1/audio/speech"
+        base_url, auth_headers = parse_voicestudio_endpoint(self.settings.voice_studio_url)
+        endpoint = f"{base_url}/v1/audio/speech"
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         request = Request(
             endpoint,
@@ -172,6 +178,7 @@ class VoiceStudioAudioProvider:
             headers={
                 "Content-Type": "application/json",
                 "User-Agent": "NightmareStudio/1.0",
+                **auth_headers,
             },
             method="POST",
         )
@@ -201,6 +208,7 @@ class VoiceStudioAudioProvider:
         output_path: Path,
         voice: str | None = None,
         speed: float | None = None,
+        instruct: str | None = None,
     ) -> Path:
         """Call VoiceStudio /v1/audio/speech to synthesize narration."""
         clean_text = text.strip()
@@ -214,7 +222,7 @@ class VoiceStudioAudioProvider:
 
         try:
             if len(clean_text) <= 400:
-                audio_bytes = self._synthesize_single_chunk(clean_text, selected_voice, speed)
+                audio_bytes = self._synthesize_single_chunk(clean_text, selected_voice, speed, instruct=instruct)
                 output_path.write_bytes(audio_bytes)
                 return output_path
 
@@ -237,7 +245,7 @@ class VoiceStudioAudioProvider:
                 chunks.append(" ".join(current))
 
             if len(chunks) == 1:
-                audio_bytes = self._synthesize_single_chunk(chunks[0], selected_voice, speed)
+                audio_bytes = self._synthesize_single_chunk(chunks[0], selected_voice, speed, instruct=instruct)
                 output_path.write_bytes(audio_bytes)
                 return output_path
 
@@ -245,7 +253,7 @@ class VoiceStudioAudioProvider:
                 temp_path = Path(temp_dir)
                 chunk_files: list[Path] = []
                 for i, chunk in enumerate(chunks):
-                    c_bytes = self._synthesize_single_chunk(chunk, selected_voice, speed)
+                    c_bytes = self._synthesize_single_chunk(chunk, selected_voice, speed, instruct=instruct)
                     c_file = temp_path / f"part_{i:03d}.mp3"
                     c_file.write_bytes(c_bytes)
                     chunk_files.append(c_file)
@@ -505,3 +513,158 @@ def configured_audio_provider(
             f"hoặc dùng một trong {registry.voice_ids()}."
         )
     return RegistryAudioProvider(registry=registry, default_voice=mode)
+
+
+def resolve_scene_voice_direction(
+    acting_row: dict | None,
+    *,
+    default_speed: float = 0.88,
+) -> tuple[str, float]:
+    """Resolve CosyVoice 3 ``(instruct, speed)`` from Step 4 acting direction + YAML policy."""
+    from .acting_direction import load_acting_policy
+
+    row = acting_row or {}
+    policy = load_acting_policy()
+    tension = str(row.get("tension_level") or "").strip().lower()
+    if not tension:
+        rig = str(row.get("rig_mode") or "").strip().lower()
+        tension = "dread" if rig == "uncanny_horror_rig" else ("uneasy" if rig == "purposeful_prop_action" else "calm")
+
+    preset = policy.voice_directions.get(tension) or policy.voice_directions.get("calm") or {}
+    explicit = str(row.get("voice_direction") or "").strip()
+    instruct = explicit or str(preset.get("instruct") or "").strip()
+    speed = float(preset.get("speed") or default_speed)
+    return instruct, round(max(0.70, min(1.15, speed)), 2)
+
+
+def decorate_text_for_cosyvoice(
+    text: str,
+    *,
+    acting_row: dict | None = None,
+) -> str:
+    """Add subtle ``[breath]`` cues on dread/climax scenes when policy requests it."""
+    from .acting_direction import load_acting_policy
+
+    clean = text.strip()
+    if not clean or "[breath]" in clean:
+        return clean
+    row = acting_row or {}
+    policy = load_acting_policy()
+    tension = str(row.get("tension_level") or "").strip().lower()
+    if not tension and str(row.get("rig_mode") or "").strip().lower() == "uncanny_horror_rig":
+        tension = "dread"
+    preset = policy.voice_directions.get(tension) or {}
+    if bool(preset.get("breath_prefix")):
+        return f"[breath] {clean}"
+    return clean
+
+
+def parse_voicestudio_endpoint(raw_url: str) -> tuple[str, dict[str, str]]:
+    """Split a VoiceStudio URL (optionally containing ``?pin=XXXXXX``) into ``(base_url, headers)``.
+
+    Example: ``http://192.168.1.74:3901/?pin=914051`` ->
+    ``("http://192.168.1.74:3901", {"X-OmniVoice-Pin": "914051"})``.
+    """
+    cleaned = str(raw_url or "").strip()
+    if not cleaned:
+        return "http://127.0.0.1:3900", {}
+    parts = urlsplit(cleaned)
+    qs = parse_qs(parts.query)
+    pin = (qs.get("pin") or [""])[0].strip()
+    base = f"{parts.scheme}://{parts.netloc}{parts.path}".rstrip("/")
+    headers = {"X-OmniVoice-Pin": pin} if pin else {}
+    return base, headers
+
+
+def ensure_voicestudio_engine(
+    base_url: str = "http://127.0.0.1:3900",
+    backend_id: str = "cosyvoice",
+    *,
+    timeout_s: float = 60.0,
+) -> dict:
+    """Select active TTS backend on VoiceStudio (``omnivoice`` / ``cosyvoice``).
+
+    Checks ``GET /health`` first: if ``backend_id`` is already active (e.g. on a
+    LAN node where ``POST /engines/select`` is loopback-only), returns without
+    issuing a switch request.
+    """
+    clean_base, auth_headers = parse_voicestudio_endpoint(base_url)
+    try:
+        with urlopen(Request(f"{clean_base}/health", headers=auth_headers, method="GET"), timeout=10.0) as hresp:
+            health = json.loads(hresp.read().decode("utf-8"))
+        if str(health.get("engine") or "").strip().lower() == backend_id.strip().lower():
+            return {"family": "tts", "active": backend_id, "already_active": True, **health}
+    except Exception:
+        pass
+    endpoint = f"{clean_base}/engines/select"
+    req = Request(
+        endpoint,
+        data=json.dumps({"family": "tts", "backend_id": backend_id}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": "NightmareStudio/1.0", **auth_headers},
+        method="POST",
+    )
+    with urlopen(req, timeout=timeout_s) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def sync_voicestudio_voice_profile(
+    source_url: str,
+    target_url: str,
+    voice_name: str = "mrkane",
+    *,
+    timeout_s: float = 30.0,
+) -> dict:
+    """Ensure ``voice_name`` exists on ``target_url`` by cloning ``ref_audio`` + metadata from ``source_url``."""
+    src_base, src_hdrs = parse_voicestudio_endpoint(source_url)
+    dst_base, dst_hdrs = parse_voicestudio_endpoint(target_url)
+
+    with urlopen(Request(f"{dst_base}/profiles", headers=dst_hdrs, method="GET"), timeout=timeout_s) as r:
+        dst_profiles = json.loads(r.read().decode("utf-8"))
+    for p in dst_profiles:
+        if str(p.get("name") or "").strip().lower() == voice_name.strip().lower():
+            return p
+
+    with urlopen(Request(f"{src_base}/profiles", headers=src_hdrs, method="GET"), timeout=timeout_s) as r:
+        src_profiles = json.loads(r.read().decode("utf-8"))
+    src_prof = next(
+        (p for p in src_profiles if str(p.get("name") or "").strip().lower() == voice_name.strip().lower()),
+        None,
+    )
+    if src_prof is None:
+        raise RuntimeError(f"Voice profile {voice_name!r} not found on source VoiceStudio {src_base}")
+
+    with urlopen(
+        Request(f"{src_base}/profiles/{src_prof['id']}/audio", headers=src_hdrs, method="GET"),
+        timeout=timeout_s,
+    ) as r:
+        wav_bytes = r.read()
+
+    boundary = uuid.uuid4().hex
+    parts: list[bytes] = []
+    for key, val in (
+        ("name", str(src_prof.get("name") or voice_name)),
+        ("ref_text", str(src_prof.get("ref_text") or "")),
+        ("instruct", str(src_prof.get("instruct") or "")),
+        ("language", str(src_prof.get("language") or "Auto")),
+        ("seed", str(src_prof.get("seed") or 770661142)),
+        ("kind", "clone"),
+    ):
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{val}\r\n'.encode("utf-8"))
+    parts.append(
+        (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="ref_audio"; '
+            f'filename="{voice_name}.wav"\r\nContent-Type: audio/wav\r\n\r\n'
+        ).encode("utf-8")
+        + wav_bytes
+        + b"\r\n"
+    )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+
+    req = Request(
+        f"{dst_base}/profiles",
+        data=b"".join(parts),
+        headers={**dst_hdrs, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    with urlopen(req, timeout=timeout_s) as r:
+        return json.loads(r.read().decode("utf-8"))

@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "nightmare-studio": {
+      "url": "http://127.0.0.1:8200/mcp"
+    }
+  }
+}

@@ -99,6 +99,14 @@ STAGE_COMPLETION_STATUS: Mapping[str, str] = {
 }
 
 #: Tài nguyên nào phục vụ capability nào (dùng để suy ra đơn vị chi phí).
+#:
+#: `gemini.api` (Mode C) CỐ Ý KHÔNG có ở đây: `config/providers.yaml` chưa khai báo
+#: route `llm` nào (chỉ có `video`/`image`/`tts`), và thêm route mới sẽ phá hợp đồng
+#: capability-set của platform ⇒ không map. Map sang `video`/`image` cũng SAI về
+#: ngữ nghĩa: nó lấy cost spec của flowkit (`credit`/giây) trong khi Gemini khai
+#: báo `credit`/lần gọi ⇒ tính tiền sai. Hệ quả: lời gọi Gemini không tự suy ra
+#: đơn vị chi phí từ resource — job Mode C phải khai báo `cost` trong result
+#: (`_cost_of` ưu tiên cost đã khai báo).
 _RESOURCE_CAPABILITY: Mapping[str, str] = {
     "flow.render": "video",
     "flow.image": "image",
@@ -122,13 +130,35 @@ _TRUTHY = {"1", "true", "yes", "on"}
 DEFAULT_LEASE_SECONDS = 600
 
 
+#: Stage ↔ tài nguyên của Mode C (D-138). Mode C gọi THẲNG Gemini API nên mọi
+#: stage LLM/ảnh của nó đều tranh nhau 1 quota RPM ⇒ cùng một semaphore
+#: `gemini.api`. `starting_frames` KHÔNG chạm Google Flow (nguyên tắc Mode B) và
+#: `video` render bằng HyperFrames ⇒ `code.render`, không phải `flow.render`.
+MODE_C_STAGE_RESOURCES: Mapping[str, str] = {
+    "rewrite": "gemini.api",
+    "storyboard": "gemini.api",
+    "assets": "gemini.api",
+    "starting_frames": "gemini.api",
+    "video": "code.render",
+    "audio": "tts.gpu",
+    "assemble": "ffmpeg.mix",
+    "publish": "publish",
+}
+
+
 def stage_resource(kind: str, *, production_mode: str = "flow") -> str:
     """Tài nguyên mà một stage cần, hoặc ``""`` nếu stage không cần tài nguyên.
 
-    Mode B (`production_mode="code"`) render video bằng HyperFrames (CPU-bound),
-    dùng `code.render` thay vì `flow.render` (D-105, D-41).
+    * Mode B (`production_mode="code"`) render video bằng HyperFrames (CPU-bound),
+      dùng `code.render` thay vì `flow.render` (D-105, D-41).
+    * Mode C (`production_mode="gemini"`) gọi THẲNG Gemini API ⇒ các stage
+      LLM/ảnh dùng `gemini.api` (concurrency 1, cooldown 2s — quota theo RPM,
+      D-138). Video của Mode C render bằng HyperFrames giống Mode B.
     """
-    if str(kind) == "video" and str(production_mode or "flow").strip().lower() == "code":
+    mode = str(production_mode or "flow").strip().lower()
+    if mode == "gemini":
+        return MODE_C_STAGE_RESOURCES.get(str(kind), "")
+    if str(kind) == "video" and mode == "code":
         return "code.render"
     return STAGE_RESOURCES.get(str(kind), "")
 
@@ -437,10 +467,7 @@ class ResourceGate:
             out[name] = {
                 "group": self.pool.group_of(name),
                 "capacity": self.pool.capacity(name),
-                "holders": [
-                    {"job_id": job_id, "worker_id": self.owner_of(job_id)}
-                    for job_id in self.holders(name)
-                ],
+                "holders": [{"job_id": job_id, "worker_id": self.owner_of(job_id)} for job_id in self.holders(name)],
                 "cooldown_remaining_s": round(self.cooldown_remaining(name), 3),
                 "batch_size": self.pool.batch_size(name),
                 "reason": self.pool.reason(name),

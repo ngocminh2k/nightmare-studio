@@ -90,9 +90,7 @@ def test_stream_pushes_a_job_event_that_arrives_after_connect(tmp_path):
     repository = app.state.repository
     job = client.post(f"/api/episodes/{episode['id']}/jobs/storyboard").json()
 
-    stream = event_stream(
-        repository, replay=0, max_events=8, poll_seconds=0.01, heartbeat_seconds=0.01
-    )
+    stream = event_stream(repository, replay=0, max_events=8, poll_seconds=0.01, heartbeat_seconds=0.01)
     assert json.loads(next(stream).split("data: ", 1)[1])["sources"] == ["job_events", "jobs"]
     collected = []
     # The queued job is already in the table, so the first pass reports it and its log.
@@ -121,9 +119,7 @@ def test_stream_filters_by_episode(tmp_path):
     client.post(f"/api/episodes/{first['id']}/jobs/rewrite")
     second_job = client.post(f"/api/episodes/{second['id']}/jobs/rewrite").json()
 
-    output = "".join(
-        event_stream(repository, episode_id=first["id"], replay=25, max_events=4, poll_seconds=0.01)
-    )
+    output = "".join(event_stream(repository, episode_id=first["id"], replay=25, max_events=4, poll_seconds=0.01))
 
     logs = [data for event, data in _frames(output) if event == "log"]
     assert {entry["episode_id"] for entry in logs} == {first["id"]}

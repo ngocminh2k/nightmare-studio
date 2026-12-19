@@ -136,9 +136,7 @@ class Worker:
                     "unavailable_scenes": list(getattr(exc, "unavailable_scenes", [])),
                 }
                 self.repository.add_job_event(job_id, "blocked", blocked_reason)
-            outcome = self.repository.update_job(
-                job_id, status="failed", progress=100, error=message, result=result
-            )
+            outcome = self.repository.update_job(job_id, status="failed", progress=100, error=message, result=result)
         else:
             if isinstance(outcome, dict):
                 status = str(outcome.get("status") or "completed")

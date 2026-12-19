@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "ec473067-00b0-420c-9884-ea945ec5fa2b",
+  "status": "current",
+  "command": "deliver",
+  "type": "workflow",
+  "input": "F:\\truyen_ma\\nightmare_studio\\.archify\\modec-context-20260922\\candidate.json",
+  "output": "F:\\truyen_ma\\nightmare_studio\\.archify\\modec-context-20260922\\modec-context.html",
+  "specification": {
+    "sha256": "1220cb201de5572d6e6e8cf880f2b881b7d075eb1daee88b34ac86470d26fadb",
+    "bytes": 16546
+  },
+  "artifact": {
+    "sha256": "1ea6435f9249e490964004732d4bd70f6ca0060b5fc0d0792c0e1295348c7be3",
+    "bytes": 964908
+  }
+}

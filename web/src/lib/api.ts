@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 /** Same-origin proxy path to the FastAPI service (see `web/src/app/api/[...path]/route.ts`). */
 export function apiPath(path = ""): string {
@@ -62,8 +62,6 @@ export function useResource<T>(path: string | null, options: { pollMs?: number }
   const mounted = useRef(true);
   const currentPath = useRef(path);
 
-  currentPath.current = path;
-
   const refresh = useCallback(async () => {
     const target = currentPath.current;
     if (!target) {
@@ -86,12 +84,23 @@ export function useResource<T>(path: string | null, options: { pollMs?: number }
 
   useEffect(() => {
     mounted.current = true;
-    setLoading(Boolean(path));
-    setData(undefined);
-    void refresh();
-    if (!pollMs || !path) return;
+    currentPath.current = path;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active || !mounted.current) return;
+      setLoading(Boolean(path));
+      setData(undefined);
+      void refresh();
+    });
+    if (!pollMs || !path) {
+      return () => {
+        active = false;
+        mounted.current = false;
+      };
+    }
     const timer = setInterval(() => void refresh(), pollMs);
     return () => {
+      active = false;
       mounted.current = false;
       clearInterval(timer);
     };
@@ -109,10 +118,12 @@ export function messageOf(reason: unknown, fallback = "Không rõ lỗi"): strin
  * can be rendered without a Suspense boundary and without an SSR/client mismatch.
  */
 export function useQueryParam(name: string): string {
-  const [value, setValue] = useState("");
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    setValue(new URLSearchParams(window.location.search).get(name) ?? "");
-  }, [name]);
-  return value;
+  return useSyncExternalStore(
+    (onStoreChange) => {
+      window.addEventListener("popstate", onStoreChange);
+      return () => window.removeEventListener("popstate", onStoreChange);
+    },
+    () => new URLSearchParams(window.location.search).get(name) ?? "",
+    () => "",
+  );
 }

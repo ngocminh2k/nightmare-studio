@@ -1,6 +1,6 @@
 "use client";
 
-import { ReactNode, useEffect, useState } from "react";
+import { ReactNode, useState } from "react";
 
 export type Column<T> = {
   key: string;
@@ -30,14 +30,11 @@ export function DataTable<T>({
 }) {
   const [page, setPage] = useState(0);
   const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
-
-  useEffect(() => {
-    if (page > pageCount - 1) setPage(pageCount - 1);
-  }, [page, pageCount]);
+  const safePage = Math.min(page, pageCount - 1);
 
   if (!rows.length) return <>{empty}</>;
 
-  const start = page * pageSize;
+  const start = safePage * pageSize;
   const visible = rows.slice(start, start + pageSize);
 
   return (
@@ -67,7 +64,11 @@ export function DataTable<T>({
       </table>
       {pageCount > 1 ? (
         <div className="table-pager">
-          <button className="button" onClick={() => setPage((value) => Math.max(0, value - 1))} disabled={page === 0}>
+          <button
+            className="button"
+            onClick={() => setPage(Math.max(0, safePage - 1))}
+            disabled={safePage === 0}
+          >
             Trước
           </button>
           <span>
@@ -75,8 +76,8 @@ export function DataTable<T>({
           </span>
           <button
             className="button"
-            onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))}
-            disabled={page >= pageCount - 1}
+            onClick={() => setPage(Math.min(pageCount - 1, safePage + 1))}
+            disabled={safePage >= pageCount - 1}
           >
             Sau
           </button>

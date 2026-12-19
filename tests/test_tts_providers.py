@@ -291,7 +291,7 @@ def test_loader_refuses_a_synthetic_adapter(config_copy, monkeypatch):
         encoding="utf-8",
     )
 
-    registry = VoiceRegistry.__new__(VoiceRegistry)
+    VoiceRegistry.__new__(VoiceRegistry)
     with pytest.raises(ConfigError):
         # The loader-level check happens in load_config; the registry-level
         # check happens when the adapter is built.
@@ -307,9 +307,7 @@ def test_registry_refuses_to_build_a_synthetic_adapter(monkeypatch):
     monkeypatch.delenv("NIGHTMARE_ALLOW_SYNTHETIC_MEDIA", raising=False)
     registry = ProviderRegistry()
     with pytest.raises(ProviderError) as excinfo:
-        registry._reject_synthetic(
-            type("Spec", (), {"id": "deterministic", "cooldown": {}, "base_url": ""})()
-        )
+        registry._reject_synthetic(type("Spec", (), {"id": "deterministic", "cooldown": {}, "base_url": ""})())
     assert "NIGHTMARE_ALLOW_SYNTHETIC_MEDIA" in str(excinfo.value)
 
 
@@ -554,7 +552,7 @@ def test_an_implausible_duration_is_only_a_warning(tmp_path):
 
 @requires_ffmpeg
 def test_the_duration_finding_is_raised_for_an_implausible_file(tmp_path):
-    long_tone = _make_tone(tmp_path / "long.wav", seconds=20.0)
+    _make_tone(tmp_path / "long.wav", seconds=20.0)
 
     probe = PostProcessor().verify(tmp_path / "long.wav", word_count=3)
 
