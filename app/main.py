@@ -18,7 +18,8 @@ from pydantic import BaseModel, Field, field_validator
 from .agent_roles import ROLE_ORDER
 from .audio import AudioSettings, configured_audio_provider
 from .domain import EpisodeStatus, transitions
-from .discovery import RedditSourceProvider, SourceStory
+from .discovery import FallbackSourceProvider, RedditSourceProvider, SourceStory
+from .ego_browser_discovery import EgoBrowserSourceProvider
 from .jobs import JobRunner, apply_director_pacing
 from .media import CanvasCDPSettings, configured_media_provider, public_media_status
 from .platform.config_loader import mask_secrets
@@ -454,7 +455,7 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         audio_provider=configured_audio_provider(audio_settings),
     )
     production = EpisodeProductionService(repository, runner)
-    source_provider = source_provider or RedditSourceProvider()
+    source_provider = source_provider or FallbackSourceProvider([RedditSourceProvider(), EgoBrowserSourceProvider()])
     app = FastAPI(title="Nightmare Studio", version="1.0.0")
     app.state.repository = repository
     app.state.runner = runner

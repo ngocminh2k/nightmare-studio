@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.request import Request, urlopen
@@ -135,6 +136,24 @@ class CamoufoxRedditSourceProvider:
                 continue
 
         raise RuntimeError(f"No uncrawled story found in r/{self.subreddit}")
+
+
+class FallbackSourceProvider:
+    """Try story providers in order until one returns a story."""
+
+    def __init__(self, providers: Sequence[Any]) -> None:
+        self._providers = list(providers)
+
+    def discover(self, existing_urls: set[str]) -> SourceStory:
+        if not self._providers:
+            raise RuntimeError("no discovery providers configured")
+        errors: list[str] = []
+        for provider in self._providers:
+            try:
+                return provider.discover(existing_urls)
+            except (RuntimeError, ValueError, OSError) as exc:
+                errors.append(f"{type(provider).__name__}: {exc}")
+        raise RuntimeError("All story discovery providers failed: " + " | ".join(errors))
 
 
 class RedditSourceProvider:

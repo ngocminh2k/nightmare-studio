@@ -374,6 +374,51 @@ def test_mode_c_one_click_discovery_failure_returns_422_and_creates_no_episode(t
     assert app.state.repository.list_episodes() == []
 
 
+def test_mode_c_one_click_falls_back_to_ego_browser_when_reddit_is_blocked(tmp_path, monkeypatch):
+    class _BlockedRedditProvider:
+        def discover(self, existing_urls):
+            raise RuntimeError("No uncrawled r/nosleep story with extractable text was found")
+
+    class _EgoBrowserProvider:
+        def discover(self, existing_urls):
+            return _fresh_story()
+
+    monkeypatch.setattr("app.main.RedditSourceProvider", _BlockedRedditProvider)
+    monkeypatch.setattr("app.main.EgoBrowserSourceProvider", _EgoBrowserProvider)
+    app, calls = _app_with_idle_pipeline(tmp_path)
+
+    with TestClient(app) as client:
+        response = client.post("/api/episodes/mode-c")
+
+    assert response.status_code == 201, response.text
+    episode = response.json()
+    assert episode["production_mode"] == "gemini"
+    assert episode["title"] == "The House That Hummed"
+    assert calls == [(episode["id"], True)]
+
+
+def test_mode_c_one_click_reports_both_errors_when_every_provider_fails(tmp_path, monkeypatch):
+    class _BlockedRedditProvider:
+        def discover(self, existing_urls):
+            raise RuntimeError("reddit bot wall")
+
+    class _OfflineEgoBrowserProvider:
+        def discover(self, existing_urls):
+            raise RuntimeError("ego-browser profile not found")
+
+    monkeypatch.setattr("app.main.RedditSourceProvider", _BlockedRedditProvider)
+    monkeypatch.setattr("app.main.EgoBrowserSourceProvider", _OfflineEgoBrowserProvider)
+    app, _ = _app_with_idle_pipeline(tmp_path)
+
+    response = TestClient(app).post("/api/episodes/mode-c")
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "reddit bot wall" in detail
+    assert "ego-browser profile not found" in detail
+    assert app.state.repository.list_episodes() == []
+
+
 # ── R-B3: đường đọc llm-calls ─────────────────────────────────────────────
 
 
