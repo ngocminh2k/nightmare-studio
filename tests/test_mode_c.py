@@ -1562,6 +1562,23 @@ def test_bridge_generate_json_wraps_unexpected_error_as_contract_error() -> None
     assert "socket hỏng" in recorder.traces[0]["error"]
 
 
+def test_bridge_generate_json_marks_bad_output_as_contract_error() -> None:
+    """Model trả JSON lỗi sau retry là lỗi contract, KHÔNG phải gemini_quota.
+
+    Đo 2026-12-21: storyboard dừng vì `minh` trả JSON có newline thô, nhưng bị
+    gắn nhãn `gemini_quota` khiến người vận hành tưởng hết quota Gemini.
+    """
+    recorder = _RecordingRepository()
+    adapter = _FakeGeminiAdapter(error=ProviderBadOutput("JSON lỗi", provider_id="router_text"))
+    adapter.kind = "router_text"
+    bridge = GeminiBridge(adapter, repository=recorder, episode_id="ep-1", text_adapter=adapter)
+
+    with pytest.raises(ModeCContractError):
+        bridge.generate_json("build_storyboard", "prompt", schema=SCRIPT_SCHEMA)
+
+    assert recorder.traces[0]["error"]
+
+
 def test_bridge_generate_image_wraps_unexpected_error() -> None:
     recorder = _RecordingRepository()
     adapter = _FakeGeminiAdapter(error=RuntimeError("ảnh hỏng"))
@@ -1735,6 +1752,28 @@ def test_router_text_adapter_strips_markdown_fence(monkeypatch: pytest.MonkeyPat
     adapter = router_module.RouterTextAdapter("router_text", text_model="m")
     parsed, _raw, _model = adapter.generate_json("p", schema={"type": "object"})
     assert parsed == {"name": "x"}
+
+
+def test_router_text_adapter_accepts_raw_control_characters_inside_json_strings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`minh` đôi khi trả JSON có newline/tab thô trong string (2026-12-21).
+
+    Trước đây `json.loads` strict từ chối cả response, khiến storyboard dừng ở
+    chunk đầu và episode bị block dù nội dung hoàn toàn đọc được.
+    """
+    from app.platform.adapters import router_text as router_module
+
+    content = '{"scenes":[{"narration":"line one\nline two\ttabbed"}]}'
+    payload = {"choices": [{"message": {"content": content}}]}
+    monkeypatch.setattr(
+        router_module,
+        "http_post_json",
+        lambda *args, **kwargs: json.dumps(payload).encode("utf-8"),
+    )
+    adapter = router_module.RouterTextAdapter("router_text", text_model="m")
+    parsed, _raw, _model = adapter.generate_json("p", schema={"type": "object"})
+    assert parsed["scenes"][0]["narration"] == "line one\nline two\ttabbed"
 
 
 def test_router_text_adapter_rejects_non_json(monkeypatch: pytest.MonkeyPatch) -> None:
