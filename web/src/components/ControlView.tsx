@@ -2,12 +2,15 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
+import type { FormEvent } from "react";
 
-import { useResource } from "../lib/api";
+import { messageOf, request, useResource } from "../lib/api";
 import { clockDelay, labelFor, labelForJob, stamp } from "../lib/format";
+import { MODE_C_ENDPOINT, buildModeCPayload, describeModeCStart, validateModeCInput } from "../lib/modeC";
+import type { ModeCStartedEpisode } from "../lib/modeC";
 import type { ControlPayload, EpisodeBrief } from "../lib/types";
 import { Meter } from "./ui/DataTable";
-import { Panel, PanelHead } from "./ui/Panel";
+import { Field, Modal, Panel, PanelHead } from "./ui/Panel";
 import { EmptyState, ErrorNote, StateBadge, StatusBadge } from "./ui/State";
 
 type FilterKey = "all" | "youtube" | "rendered" | "review" | "active";
@@ -18,6 +21,75 @@ export function ControlView() {
   const [filter, setFilter] = useState<FilterKey>("all");
   const [query, setQuery] = useState("");
   const [showLegacyAlerts, setShowLegacyAlerts] = useState(false);
+  const [modeCOpen, setModeCOpen] = useState(false);
+  const [modeCBusy, setModeCBusy] = useState(false);
+  const [modeCError, setModeCError] = useState("");
+  const [modeCFallback, setModeCFallback] = useState(false);
+  const [notice, setNotice] = useState("");
+
+  /** 1-click: server tự tìm truyện mới rồi chạy Mode C ở nền. Lỗi ⇒ mở đường dán truyện thủ công. */
+  async function startModeCQuick() {
+    if (modeCBusy) return;
+    setModeCBusy(true);
+    setModeCError("");
+    setNotice("");
+    try {
+      const episode = await request<ModeCStartedEpisode>(MODE_C_ENDPOINT, { method: "POST" });
+      setModeCFallback(false);
+      setNotice(describeModeCStart(episode));
+      await control.refresh();
+    } catch (reason) {
+      setModeCError(messageOf(reason, "Không bắt đầu được Mode C"));
+      setModeCFallback(true);
+    } finally {
+      setModeCBusy(false);
+    }
+  }
+
+  function openManualModeC() {
+    setModeCError("");
+    setModeCOpen(true);
+  }
+
+  function closeManualModeC() {
+    if (modeCBusy) return;
+    setModeCOpen(false);
+    setModeCError("");
+  }
+
+  /** Fallback: người vận hành dán tiêu đề / URL / nội dung truyện rồi gửi cùng endpoint. */
+  async function submitManualModeC(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (modeCBusy) return;
+    const data = new FormData(event.currentTarget);
+    const input = {
+      title: String(data.get("title") ?? ""),
+      sourceUrl: String(data.get("source_url") ?? ""),
+      sourceText: String(data.get("source_text") ?? ""),
+      approveAll: data.get("approve_all") === "on",
+    };
+    const invalid = validateModeCInput(input);
+    if (invalid) {
+      setModeCError(invalid);
+      return;
+    }
+    setModeCBusy(true);
+    setModeCError("");
+    try {
+      const episode = await request<ModeCStartedEpisode>(MODE_C_ENDPOINT, {
+        method: "POST",
+        body: JSON.stringify(buildModeCPayload(input)),
+      });
+      setModeCOpen(false);
+      setModeCFallback(false);
+      setNotice(describeModeCStart(episode));
+      await control.refresh();
+    } catch (reason) {
+      setModeCError(messageOf(reason, "Không tạo được tập Mode C"));
+    } finally {
+      setModeCBusy(false);
+    }
+  }
 
   const data = control.data;
   const episodes = data?.episodes ?? [];
@@ -52,11 +124,20 @@ export function ControlView() {
   return (
     <>
       <ErrorNote message={control.error} />
+      {!modeCOpen ? <ErrorNote message={modeCError} /> : null}
+      {notice ? (
+        <p className="notice" role="status">
+          {notice}{" "}
+          <Link href="/monitor" style={{ textDecoration: "underline" }}>
+            Mở Monitor
+          </Link>
+        </p>
+      ) : null}
 
-      {/* 1. Autonomous Status Header — Zero manual start clutter */}
+      {/* 1. Autonomous Status Header + manual Mode C trigger */}
       <Panel className="hero" ariaLabel="Trạng thái vận hành tự động">
         <div style={{ minWidth: 0 }}>
-          <p className="eyebrow">Autonomous 8-Agent Studio · Chế độ chỉ quan sát</p>
+          <p className="eyebrow">Autonomous 8-Agent Studio · Tổng quan</p>
           <h2>Mr. Kane&apos;s Horror Stories vận hành tự động qua Orca Automation</h2>
           <p className="muted">
             8 Agent tự chọn truyện, viết kịch bản Victor Kane, dựng hình <strong>Mode A (Google Flow)</strong> hoặc{" "}
@@ -72,6 +153,14 @@ export function ControlView() {
           <StateBadge tone={data?.providers?.youtube?.configured ? "ok" : "warn"}>
             {data?.providers?.youtube?.configured ? "YouTube API: Kết nối" : "YouTube: Chưa kết nối"}
           </StateBadge>
+          <button type="button" className="button primary" disabled={modeCBusy} onClick={() => void startModeCQuick()}>
+            {modeCBusy ? "Đang bắt đầu Mode C…" : "▶ Tạo video bằng Mode C"}
+          </button>
+          {modeCFallback ? (
+            <button type="button" className="button" disabled={modeCBusy} onClick={openManualModeC}>
+              Dán truyện thủ công
+            </button>
+          ) : null}
           <button type="button" className="button" onClick={() => void control.refresh()}>
             Làm mới
           </button>
@@ -284,6 +373,38 @@ export function ControlView() {
           <EmptyState title="Không có tập phù hợp bộ lọc" reason="Thử chuyển sang thẻ Tất cả hoặc xóa từ khóa tìm kiếm." />
         )}
       </Panel>
+
+      {modeCOpen ? (
+        <Modal title="Dán truyện để tạo tập Mode C" onClose={closeManualModeC}>
+          <form className="form" onSubmit={(event) => void submitManualModeC(event)}>
+            <Field label="Tiêu đề tập">
+              <input name="title" required maxLength={200} />
+            </Field>
+            <Field label="URL nguồn (tuỳ chọn)" hint="Dán link Reddit / nguồn truyện nếu có.">
+              <input name="source_url" maxLength={2000} placeholder="https://www.reddit.com/r/nosleep/comments/..." />
+            </Field>
+            <Field
+              label="Nội dung truyện"
+              hint="Mode C nén nội dung này thành beats rồi viết lời tường thuật Victor Kane."
+            >
+              <textarea name="source_text" required maxLength={100000} />
+            </Field>
+            <label className="row" style={{ cursor: "pointer", paddingTop: "4px" }}>
+              <input type="checkbox" name="approve_all" defaultChecked style={{ width: "16px", height: "16px" }} />
+              <span>Tự duyệt các cổng (chạy liền tới bước hậu kiểm cuối)</span>
+            </label>
+            {modeCError ? <ErrorNote message={modeCError} /> : null}
+            <div className="action-row">
+              <button type="button" className="button" disabled={modeCBusy} onClick={closeManualModeC}>
+                Huỷ
+              </button>
+              <button className="button primary" type="submit" disabled={modeCBusy}>
+                {modeCBusy ? "Đang bắt đầu…" : "Bắt đầu Mode C"}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      ) : null}
     </>
   );
 }

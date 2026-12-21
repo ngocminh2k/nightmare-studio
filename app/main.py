@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, field_validator
 from .agent_roles import ROLE_ORDER
 from .audio import AudioSettings, configured_audio_provider
 from .domain import EpisodeStatus, transitions
-from .discovery import RedditSourceProvider
+from .discovery import RedditSourceProvider, SourceStory
 from .jobs import JobRunner, apply_director_pacing
 from .media import CanvasCDPSettings, configured_media_provider, public_media_status
 from .platform.config_loader import mask_secrets
@@ -412,6 +412,16 @@ class EpisodeInput(BaseModel):
         return mode
 
 
+class ModeCStartInput(BaseModel):
+    """Bắt đầu 1 tập Mode C (code + LLM) từ nút web "Tạo video Mode C"."""
+
+    project_id: str | None = Field(default=None, max_length=64)
+    title: str = Field(min_length=1, max_length=200)
+    source_url: str = Field(default="", max_length=2000)
+    source_text: str = Field(min_length=1, max_length=100000)
+    approve_all: bool = True
+
+
 class ReviewInput(BaseModel):
     gate: str
     decision: str
@@ -464,6 +474,38 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             return
         job = runner.enqueue(episode_id, kind)
         background_tasks.add_task(runner.run, job["id"])
+
+    def _default_project_id() -> str:
+        """Project dùng cho tập Mode C khi UI không chỉ định project."""
+        projects = repository.list_projects()
+        if not projects:
+            created = repository.create_project("Night Shift", "Automated horror production")
+            return str(created["id"])
+        return _preferred_project_id(projects, None) or str(projects[0]["id"])
+
+    def _unique_source_url(raw_url: str) -> str:
+        """URL nguồn phải **duy nhất** — `create_episode` chặn trùng.
+
+        Dán lại cùng một URL ⇒ tự gắn hậu tố `#mc2`, `#mc3`… (như
+        `scripts/run-mode-c-episode.py`).
+        """
+        url = str(raw_url or "").strip()
+        if not url:
+            return ""
+        existing = repository.source_urls()
+        candidate = url
+        suffix = 2
+        while candidate in existing:
+            candidate = f"{url}#mc{suffix}"
+            suffix += 1
+        return candidate
+
+    def _run_mode_c_pipeline(episode_id: str, approve_all: bool) -> None:
+        """Chạy pipeline Mode C ở nền; lỗi phải nằm lại trong DB, không làm sập server."""
+        try:
+            production.resume(episode_id, approve_all=approve_all)
+        except Exception as exc:  # noqa: BLE001 — background task must never crash the server
+            repository.add_activity(episode_id, "error", f"Mode C dừng ở bước nền: {exc}")
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -527,6 +569,45 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             return production.auto_prepare(project["id"], source)
         except (RuntimeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/episodes/mode-c", status_code=201)
+    def start_mode_c_episode(
+        background_tasks: BackgroundTasks,
+        payload: ModeCStartInput | None = None,
+    ) -> dict[str, Any]:
+        """Bắt đầu sản xuất 1 tập Mode C (code + LLM) — nút web ở Control.
+
+        - **Không body (1-click)**: server tự tìm truyện mới qua `source_provider.discover`
+          rồi chạy nền với `approve_all=True`. Discovery lỗi ⇒ 422, không tạo tập nào.
+        - **Có body (modal "Dán truyện thủ công")**: dùng tiêu đề / URL / nội dung truyện
+          người vận hành dán vào; `approve_all=false` ⇒ dừng ở cổng duyệt kịch bản đầu tiên.
+
+        Pipeline chạy **nền**: rewrite → storyboard → assets → audio → video →
+        assemble → quality gate. Mode C dừng ở `awaiting_final_review`, không tự
+        publish (D-140).
+        """
+        if payload is None:
+            project_id = _default_project_id()
+            try:
+                source = source_provider.discover(repository.source_urls())
+            except (RuntimeError, ValueError, OSError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            episode = production.start(project_id, source, production_mode="gemini")
+            background_tasks.add_task(_run_mode_c_pipeline, episode["id"], True)
+            return episode
+        project_id = payload.project_id or _default_project_id()
+        source = SourceStory(
+            title=payload.title.strip(),
+            url=_unique_source_url(payload.source_url),
+            text=payload.source_text,
+        )
+        try:
+            episode = production.start(project_id, source, production_mode="gemini")
+        except ValueError as exc:
+            status_code = 404 if not repository.get_project(project_id) else 409
+            raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+        background_tasks.add_task(_run_mode_c_pipeline, episode["id"], payload.approve_all)
+        return episode
 
     @app.get("/api/episodes/{episode_id}")
     def get_episode(episode_id: str) -> dict[str, Any]:

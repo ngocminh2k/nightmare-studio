@@ -179,6 +179,201 @@ def test_settings_view_reads_a_strategy_row_stored_with_flat_keys(tmp_path):
     assert stored["editable_config"]["default_production_mode"] == "gemini"
 
 
+# ── R-B4: nút "Tạo video Mode C" — POST /api/episodes/mode-c ──────────────
+
+
+def _mode_c_start(client: TestClient, **overrides) -> dict:
+    payload = {
+        "title": "I Found an Abandoned Tunnel",
+        "source_url": "https://www.reddit.com/r/nosleep/comments/abc/",
+        "source_text": "The tunnel was there before the map was drawn.",
+    }
+    payload.update(overrides)
+    response = client.post("/api/episodes/mode-c", json=payload)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _app_with_idle_pipeline(tmp_path, **kwargs):
+    """App có `production.resume` giả — test HTTP không chạy pipeline/LLM thật."""
+    app = create_app(tmp_path / "studio.db", **kwargs)
+    calls: list[tuple[str, bool]] = []
+
+    def fake_resume(episode_id: str, approve_all: bool = False) -> dict:
+        calls.append((episode_id, approve_all))
+        return {}
+
+    app.state.production.resume = fake_resume  # type: ignore[method-assign]
+    return app, calls
+
+
+def test_mode_c_start_creates_a_gemini_episode(tmp_path):
+    app, _ = _app_with_idle_pipeline(tmp_path)
+    client = TestClient(app)
+
+    episode = _mode_c_start(client)
+
+    assert episode["production_mode"] == "gemini"
+    assert episode["status"] == "selected"
+    assert episode["title"] == "I Found an Abandoned Tunnel"
+
+
+def test_mode_c_start_runs_the_pipeline_in_the_background(tmp_path):
+    app = create_app(tmp_path / "studio.db")
+    calls: list[tuple[str, bool]] = []
+
+    def fake_resume(episode_id: str, approve_all: bool = False) -> dict:
+        calls.append((episode_id, approve_all))
+        return {}
+
+    app.state.production.resume = fake_resume  # type: ignore[method-assign]
+
+    with TestClient(app) as client:
+        episode = _mode_c_start(client)
+
+    assert calls == [(episode["id"], True)]
+
+
+def test_mode_c_start_keeps_the_script_gate_when_approval_is_off(tmp_path):
+    app = create_app(tmp_path / "studio.db")
+    calls: list[tuple[str, bool]] = []
+
+    def fake_resume(episode_id: str, approve_all: bool = False) -> dict:
+        calls.append((episode_id, approve_all))
+        return {}
+
+    app.state.production.resume = fake_resume  # type: ignore[method-assign]
+
+    with TestClient(app) as client:
+        episode = _mode_c_start(client, approve_all=False)
+
+    assert calls == [(episode["id"], False)]
+
+
+def test_mode_c_start_requires_the_story_text(tmp_path):
+    client = TestClient(create_app(tmp_path / "studio.db"))
+
+    response = client.post(
+        "/api/episodes/mode-c",
+        json={"title": "No text", "source_url": "", "source_text": ""},
+    )
+
+    assert response.status_code == 422
+    assert response.status_code != 500
+
+
+def test_mode_c_start_makes_a_repeated_source_url_unique(tmp_path):
+    app, _ = _app_with_idle_pipeline(tmp_path)
+    client = TestClient(app)
+
+    first = _mode_c_start(client)
+    second = _mode_c_start(client)
+
+    assert first["source_url"] != second["source_url"]
+    assert second["source_url"].endswith("#mc2")
+
+
+def test_mode_c_start_rejects_an_unknown_project(tmp_path):
+    app, _ = _app_with_idle_pipeline(tmp_path)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/episodes/mode-c",
+        json={
+            "project_id": "does-not-exist",
+            "title": "No project",
+            "source_url": "",
+            "source_text": "A file whispered.",
+        },
+    )
+
+    assert response.status_code == 404
+    assert response.status_code != 500
+
+
+def test_mode_c_start_falls_back_to_an_existing_project(tmp_path):
+    app = create_app(tmp_path / "studio.db")
+    project = _project(TestClient(app))
+    app.state.production.resume = lambda *args, **kwargs: {}  # type: ignore[method-assign]
+
+    with TestClient(app) as client:
+        episode = _mode_c_start(client)
+
+    assert episode["project_id"] == project["id"]
+
+
+class _FakeSourceProvider:
+    """`source_provider.discover` giả cho nút 1-click — không gọi mạng."""
+
+    def __init__(self, story=None, error: Exception | None = None) -> None:
+        self.story = story
+        self.error = error
+        self.seen_existing_urls: list[set[str]] = []
+
+    def discover(self, existing_urls: set[str]):
+        self.seen_existing_urls.append(set(existing_urls))
+        if self.error is not None:
+            raise self.error
+        assert self.story is not None
+        return self.story
+
+
+def _fresh_story():
+    from app.discovery import SourceStory
+
+    return SourceStory(
+        title="The House That Hummed",
+        url="https://www.reddit.com/r/nosleep/comments/fresh/",
+        text="It started humming the night we moved in.",
+    )
+
+
+def test_mode_c_one_click_discovers_a_source_and_runs_in_the_background(tmp_path):
+    provider = _FakeSourceProvider(story=_fresh_story())
+    app = create_app(tmp_path / "studio.db", source_provider=provider)
+    calls: list[tuple[str, bool]] = []
+    app.state.production.resume = lambda episode_id, approve_all=False: calls.append((episode_id, approve_all))  # type: ignore[method-assign]
+
+    with TestClient(app) as client:
+        response = client.post("/api/episodes/mode-c")
+
+    assert response.status_code == 201, response.text
+    episode = response.json()
+    assert episode["production_mode"] == "gemini"
+    assert episode["title"] == "The House That Hummed"
+    assert episode["source_url"] == "https://www.reddit.com/r/nosleep/comments/fresh/"
+    assert calls == [(episode["id"], True)]
+    assert provider.seen_existing_urls == [set()]
+
+
+def test_mode_c_one_click_passes_existing_source_urls_to_discovery(tmp_path):
+    provider = _FakeSourceProvider(story=_fresh_story())
+    app = create_app(tmp_path / "studio.db", source_provider=provider)
+    app.state.production.resume = lambda *args, **kwargs: {}  # type: ignore[method-assign]
+    client = TestClient(app)
+    project = _project(client)
+    _episode(client, project["id"], source_url="https://www.reddit.com/r/nosleep/comments/old/")
+
+    with TestClient(app) as client:
+        response = client.post("/api/episodes/mode-c")
+
+    assert response.status_code == 201, response.text
+    assert provider.seen_existing_urls == [{"https://www.reddit.com/r/nosleep/comments/old/"}]
+    assert response.json()["project_id"] == project["id"]
+
+
+def test_mode_c_one_click_discovery_failure_returns_422_and_creates_no_episode(tmp_path):
+    provider = _FakeSourceProvider(error=RuntimeError("No uncrawled r/nosleep story with extractable text was found"))
+    app = create_app(tmp_path / "studio.db", source_provider=provider)
+    client = TestClient(app)
+
+    response = client.post("/api/episodes/mode-c")
+
+    assert response.status_code == 422
+    assert "No uncrawled r/nosleep story" in response.json()["detail"]
+    assert app.state.repository.list_episodes() == []
+
+
 # ── R-B3: đường đọc llm-calls ─────────────────────────────────────────────
 
 

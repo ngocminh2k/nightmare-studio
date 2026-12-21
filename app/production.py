@@ -31,14 +31,19 @@ class EpisodeProductionService:
         # không chặn tập khác — semaphore theo tài nguyên, không theo tập).
         self.scheduler = scheduler
 
-    def produce(
+    def start(
         self,
         project_id: str,
         source: SourceStory,
-        approve_all: bool = False,
         *,
         production_mode: str = "flow",
     ) -> dict[str, object]:
+        """Tạo tập và chuyển sang `selected` — **không** chạy stage nào.
+
+        Tách khỏi `produce()` để HTTP có thể trả `episode_id` ngay cho UI rồi mới
+        chạy pipeline ở nền (nút "Tạo video Mode C"): người vận hành thấy tập
+        trong hàng đợi ngay, còn pipeline chạy tiếp dưới nền.
+        """
         if not self.repository.get_project(project_id):
             raise ValueError("Project does not exist")
         if source.url in self.repository.source_urls():
@@ -50,7 +55,19 @@ class EpisodeProductionService:
             source.text,
             production_mode=production_mode,
         )
-        self.repository.transition_episode(episode["id"], EpisodeStatus.SELECTED, "Selected from source discovery")
+        return self.repository.transition_episode(
+            episode["id"], EpisodeStatus.SELECTED, "Selected from source discovery"
+        )
+
+    def produce(
+        self,
+        project_id: str,
+        source: SourceStory,
+        approve_all: bool = False,
+        *,
+        production_mode: str = "flow",
+    ) -> dict[str, object]:
+        episode = self.start(project_id, source, production_mode=production_mode)
         return self.resume(episode["id"], approve_all=approve_all)
 
     def auto_prepare(self, project_id: str, source: SourceStory) -> dict[str, object]:
