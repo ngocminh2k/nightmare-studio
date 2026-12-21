@@ -92,7 +92,7 @@ class _FakeGeminiAdapter:
         payload = self._next("text")
         return payload, {"candidates": [{"content": {"parts": [{"text": payload}]}}]}, model or self.text_model
 
-    def generate_image(self, prompt, *, model="", aspect_ratio="1:1", image_size="2K", background="transparent"):
+    def generate_image(self, prompt, *, model="", aspect_ratio="1:1", image_size="1K", background="transparent"):
         self.calls.append({"kind": "image", "prompt": prompt, "aspect_ratio": aspect_ratio, "background": background})
         payload = self._next("image")
         if isinstance(payload, Exception):
@@ -285,6 +285,14 @@ def test_bridge_records_image_trace_with_modality() -> None:
     assert data.startswith(b"\x89PNG")
     assert recorder.traces[0]["modality"] == "image"
     assert recorder.traces[0]["request"]["response_format"]["mime_type"] == "image/png"
+    assert recorder.traces[0]["request"]["response_format"]["image_size"] == "1K"
+
+
+def test_mode_c_default_image_size_is_1k_for_cost() -> None:
+    """PO chốt 2026-12-21: nano-banana-3 chỉ sinh ảnh 1K cho rẻ, không 2K."""
+    from app import mode_c_pipeline
+
+    assert mode_c_pipeline.DEFAULT_IMAGE_SIZE == "1K"
 
 
 def test_bridge_without_tracer_still_works() -> None:

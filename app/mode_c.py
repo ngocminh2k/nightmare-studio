@@ -409,7 +409,7 @@ class GeminiBridge:
         *,
         model: str = "",
         aspect_ratio: str = "1:1",
-        image_size: str = "2K",
+        image_size: str = "1K",
         background: str = "transparent",
     ) -> bytes:
         """Một lời gọi Gemini sinh ảnh; trả về bytes ảnh."""
