@@ -455,7 +455,7 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
         audio_provider=configured_audio_provider(audio_settings),
     )
     production = EpisodeProductionService(repository, runner)
-    source_provider = source_provider or FallbackSourceProvider([RedditSourceProvider(), EgoBrowserSourceProvider()])
+    source_provider = source_provider or FallbackSourceProvider([EgoBrowserSourceProvider(), RedditSourceProvider()])
     app = FastAPI(title="Nightmare Studio", version="1.0.0")
     app.state.repository = repository
     app.state.runner = runner

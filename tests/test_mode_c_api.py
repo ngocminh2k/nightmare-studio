@@ -374,18 +374,22 @@ def test_mode_c_one_click_discovery_failure_returns_422_and_creates_no_episode(t
     assert app.state.repository.list_episodes() == []
 
 
-def test_mode_c_one_click_falls_back_to_ego_browser_when_reddit_is_blocked(tmp_path, monkeypatch):
-    class _BlockedRedditProvider:
-        def discover(self, existing_urls):
-            raise RuntimeError("No uncrawled r/nosleep story with extractable text was found")
+def test_mode_c_one_click_uses_ego_browser_first_and_keeps_reddit_as_fallback(tmp_path, monkeypatch):
+    calls: list[str] = []
 
     class _EgoBrowserProvider:
         def discover(self, existing_urls):
+            calls.append("ego-browser")
             return _fresh_story()
 
-    monkeypatch.setattr("app.main.RedditSourceProvider", _BlockedRedditProvider)
+    class _RedditProvider:
+        def discover(self, existing_urls):
+            calls.append("reddit")
+            raise RuntimeError("should not be called when ego-browser succeeds")
+
     monkeypatch.setattr("app.main.EgoBrowserSourceProvider", _EgoBrowserProvider)
-    app, calls = _app_with_idle_pipeline(tmp_path)
+    monkeypatch.setattr("app.main.RedditSourceProvider", _RedditProvider)
+    app, pipeline_calls = _app_with_idle_pipeline(tmp_path)
 
     with TestClient(app) as client:
         response = client.post("/api/episodes/mode-c")
@@ -394,7 +398,34 @@ def test_mode_c_one_click_falls_back_to_ego_browser_when_reddit_is_blocked(tmp_p
     episode = response.json()
     assert episode["production_mode"] == "gemini"
     assert episode["title"] == "The House That Hummed"
-    assert calls == [(episode["id"], True)]
+    assert calls == ["ego-browser"]
+    assert pipeline_calls == [(episode["id"], True)]
+
+
+def test_mode_c_one_click_falls_back_to_reddit_when_ego_browser_fails(tmp_path, monkeypatch):
+    calls: list[str] = []
+
+    class _OfflineEgoBrowserProvider:
+        def discover(self, existing_urls):
+            calls.append("ego-browser")
+            raise RuntimeError("ego-browser profile not found")
+
+    class _RedditProvider:
+        def discover(self, existing_urls):
+            calls.append("reddit")
+            return _fresh_story()
+
+    monkeypatch.setattr("app.main.EgoBrowserSourceProvider", _OfflineEgoBrowserProvider)
+    monkeypatch.setattr("app.main.RedditSourceProvider", _RedditProvider)
+    app, pipeline_calls = _app_with_idle_pipeline(tmp_path)
+
+    with TestClient(app) as client:
+        response = client.post("/api/episodes/mode-c")
+
+    assert response.status_code == 201, response.text
+    assert calls == ["ego-browser", "reddit"]
+    assert response.json()["title"] == "The House That Hummed"
+    assert pipeline_calls == [(response.json()["id"], True)]
 
 
 def test_mode_c_one_click_reports_both_errors_when_every_provider_fails(tmp_path, monkeypatch):

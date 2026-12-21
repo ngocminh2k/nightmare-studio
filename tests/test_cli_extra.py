@@ -422,6 +422,29 @@ def test_discover_source_falls_back_when_firecrawl_raises(repo, tmp_path, monkey
     assert cli._discover_source(repo).title == "Reddit incident"
 
 
+def test_discover_source_falls_back_to_ego_browser_when_reddit_is_blocked(repo, tmp_path, monkeypatch, firecrawl_off):
+    _point_local_story_file(monkeypatch, tmp_path / "missing.json")
+
+    class _BlockedReddit:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def discover(self, existing_urls):
+            raise RuntimeError("reddit bot wall")
+
+    class _StubEgoBrowser:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def discover(self, existing_urls):
+            return SourceStory("Ego incident", "https://example.test/ego", "A hallway with no end.")
+
+    monkeypatch.setattr(cli, "RedditSourceProvider", _BlockedReddit)
+    monkeypatch.setattr("app.ego_browser_discovery.EgoBrowserSourceProvider", _StubEgoBrowser)
+
+    assert cli._discover_source(repo).title == "Ego incident"
+
+
 # --------------------------------------------------------------------------- #
 # main()
 # --------------------------------------------------------------------------- #

@@ -15,8 +15,8 @@ Không dùng Playwright/Camoufox/HTTP trực tiếp tới Reddit trong đường
 ```
 POST /api/episodes/mode-c (không body)
   └─ FallbackSourceProvider([
-        RedditSourceProvider(),        # HTTP cũ — bị bot wall → RuntimeError
-        EgoBrowserSourceProvider(),    # ego-browser nodejs + profile "Ngọc Minh"
+        EgoBrowserSourceProvider(),    # đường chính: ego-browser nodejs + profile "Ngọc Minh"
+        RedditSourceProvider(),        # HTTP cũ — chỉ còn là fallback
      ])
        ├─ profiles()                         → tìm profile "Ngọc Minh" → profileId
        ├─ createTaskSpace(name, {profileId}) → task space riêng (tên có timestamp + random)
@@ -35,6 +35,8 @@ POST /api/episodes/mode-c (không body)
   Windows (ký tự tiếng Việt/curly quote sẽ bị mất nếu in thẳng).
 - `FallbackSourceProvider` thử lần lượt; nếu tất cả lỗi thì gộp mọi thông báo vào `RuntimeError`
   → HTTP 422 → UI hiện lỗi kèm nút **Dán truyện thủ công**.
+- `app/cli.py::_discover_source` cũng thử ego-browser sau khi Reddit HTTP lỗi (local story → Firecrawl
+  → Reddit → ego-browser), nên CLI cũng có đường lấy truyện bằng ego-browser.
 
 ## TDD evidence
 
@@ -42,8 +44,8 @@ POST /api/episodes/mode-c (không body)
 |---|---|
 | RED | `tests/test_ego_browser_discovery.py` viết trước → `pytest` lỗi `ImportError: cannot import name 'FallbackSourceProvider'` |
 | GREEN | Thêm `app/ego_browser_discovery.py`, `FallbackSourceProvider` trong `app/discovery.py`, nối mặc định trong `app/main.py` → 49 passed (`test_ego_browser_discovery.py` + `test_mode_c_api.py`) |
-| Regression | `tests/test_ego_browser_discovery.py tests/test_discovery.py tests/test_discovery_extra.py tests/test_firecrawl_discovery.py tests/test_mode_c_api.py tests/test_api.py` → **101 passed** |
-| Lint/format | `ruff check` + `ruff format --check` 5 file sửa/thêm → sạch |
+| Regression | `tests/test_ego_browser_discovery.py tests/test_mode_c_api.py tests/test_cli_extra.py tests/test_discovery.py tests/test_discovery_extra.py tests/test_firecrawl_discovery.py tests/test_api.py` → **136 passed** |
+| Lint/format | `ruff check` + `ruff format --check` 7 file sửa/thêm → sạch |
 
 Test bao phủ:
 
@@ -54,8 +56,10 @@ Test bao phủ:
 - `run_ego_browser_script` gọi `ego-browser nodejs` với stdin UTF-8, fallback đường cài đặt
   `~/.local/share/ego/active_version_dir/ego-browser.exe`, lỗi khi thiếu CLI;
 - `FallbackSourceProvider`: dừng ở provider đầu thành công, nhảy sang provider sau khi lỗi, gộp lỗi;
-- API 1-click dùng provider mặc định: Reddit lỗi → ego-browser trả truyện → 201 tập `gemini`,
-  pipeline nền gọi `approve_all=True`; cả hai lỗi → 422 ghi đủ hai lỗi, không tạo tập.
+- API 1-click dùng provider mặc định: ego-browser được gọi **trước** → 201 tập `gemini`,
+  pipeline nền gọi `approve_all=True`; ego-browser lỗi → mới thử Reddit; cả hai lỗi → 422 ghi đủ
+  hai lỗi, không tạo tập;
+- CLI `_discover_source`: Reddit lỗi → fallback ego-browser trả truyện.
 
 ## Bằng chứng chạy thật (ego-browser, profile "Ngọc Minh")
 
@@ -73,13 +77,12 @@ Test bao phủ:
 ```
 
 2. `POST /api/episodes/mode-c` không body trên app thật nhưng DB tạm + `production.resume` giả
-   (không gọi LLM, không đụng `data/studio.db`): Reddit HTTP fail → ego-browser lấy truyện →
-   `201` trong 4.1s:
+   (không gọi LLM, không đụng `data/studio.db`): ego-browser là đường chính, lấy truyện → `201` trong 3.0s:
 
 ```json
 {
   "status_code": 201,
-  "elapsed": 4.1,
+  "elapsed": 3.0,
   "episode": {
     "title": "During Hurricane Odette, they locked us in our cells and left.",
     "production_mode": "gemini",
