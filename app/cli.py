@@ -51,7 +51,7 @@ def _resolve_project(repository: StudioRepository, project_id: str | None, proje
 
 
 def _discover_source(repository: StudioRepository):
-    """Return a SourceStory using local queued story, Firecrawl, or Reddit."""
+    """Return a SourceStory using local queued story, Firecrawl, Reddit, or ego-browser."""
     existing = repository.source_urls()
     local_story_file = LOCAL_STORY_FILE
     if local_story_file.is_file():
@@ -71,7 +71,12 @@ def _discover_source(repository: StudioRepository):
             return FirecrawlSourceProvider().discover(existing)
     except Exception:
         pass
-    return RedditSourceProvider().discover(existing)
+    try:
+        return RedditSourceProvider().discover(existing)
+    except Exception:
+        from .ego_browser_discovery import EgoBrowserSourceProvider
+
+        return EgoBrowserSourceProvider().discover(existing)
 
 
 def cmd_produce(args: argparse.Namespace, repository: StudioRepository) -> dict:

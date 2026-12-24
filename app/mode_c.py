@@ -40,7 +40,7 @@ from typing import Any, Callable, Mapping, Sequence
 import yaml
 
 from .platform.adapters.gemini import GeminiAdapter
-from .platform.contracts import ProviderError
+from .platform.contracts import ProviderBadOutput, ProviderError
 
 #: Prompt config của Mode C (D-96 — luật là dữ liệu, không phải code).
 DEFAULT_MODE_C_PROMPT_PATH = Path(__file__).resolve().parents[1] / "config" / "prompt" / "mode_c.yaml"
@@ -347,6 +347,11 @@ class GeminiBridge:
                 schema=schema,
                 model=model,
             )
+        except ProviderBadOutput as exc:
+            # Model trả output không đọc được (JSON lỗi...) KHÔNG phải hết quota.
+            # Ghi trace rồi để guard phân loại là lỗi contract (vẫn resume được).
+            self._record(step, request_payload, None, None, str(exc), started)
+            raise ModeCContractError(f"{step}: {exc}") from exc
         except ProviderError as exc:
             self._record(step, request_payload, None, None, str(exc), started)
             raise ModeCBlocked(f"{step}: {exc}") from exc
@@ -382,6 +387,9 @@ class GeminiBridge:
                 system_instruction=system_instruction,
                 model=model,
             )
+        except ProviderBadOutput as exc:
+            self._record(step, request_payload, None, None, str(exc), started)
+            raise ModeCContractError(f"{step}: {exc}") from exc
         except ProviderError as exc:
             self._record(step, request_payload, None, None, str(exc), started)
             raise ModeCBlocked(f"{step}: {exc}") from exc
@@ -401,7 +409,7 @@ class GeminiBridge:
         *,
         model: str = "",
         aspect_ratio: str = "1:1",
-        image_size: str = "2K",
+        image_size: str = "1K",
         background: str = "transparent",
     ) -> bytes:
         """Một lời gọi Gemini sinh ảnh; trả về bytes ảnh."""
@@ -425,6 +433,9 @@ class GeminiBridge:
                 image_size=image_size,
                 background=background,
             )
+        except ProviderBadOutput as exc:
+            self._record(step, request_payload, None, None, str(exc), started, modality="image")
+            raise ModeCContractError(f"{step}: {exc}") from exc
         except ProviderError as exc:
             self._record(step, request_payload, None, None, str(exc), started, modality="image")
             raise ModeCBlocked(f"{step}: {exc}") from exc

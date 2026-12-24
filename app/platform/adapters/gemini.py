@@ -7,7 +7,7 @@ Ba hợp đồng HTTP, lấy từ tài liệu Gemini chính thức (đã đối 
     Body text: ``{"model": ..., "input": "..."}`` hoặc ``input: [{"type":"text","text":...}]``
     Body ảnh: ``{"model": ..., "input": [{"type": "text", "text": ...}],
     "response_format": {"type": "image", "background": "transparent",
-    "mime_type": "image/png", "aspect_ratio": "1:1", "image_size": "2K"}}``
+    "mime_type": "image/png", "aspect_ratio": "1:1", "image_size": "1K"}}``
     Body có schema: ``"response_format": {"type": "text", "mime_type": "application/json",
     "schema": {...}}``
     Kết quả: ``steps[] → type=="model_output" → content[] → type=="text"|"image" → text|data``.
@@ -284,7 +284,7 @@ class GeminiAdapter:
         *,
         model: str = "",
         aspect_ratio: str = "1:1",
-        image_size: str = "2K",
+        image_size: str = "1K",
         background: str = "transparent",
         mime_type: str = "image/png",
     ) -> tuple[bytes, dict[str, Any], str]:

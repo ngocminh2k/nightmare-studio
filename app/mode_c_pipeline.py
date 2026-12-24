@@ -68,8 +68,9 @@ REQUIRED_LAYERS: tuple[str, ...] = ("background", "character")
 #: Tỉ lệ khung hình chuẩn của studio (16:9, `templates/mode_b/*.html` dùng 1920x1080).
 DEFAULT_ASPECT_RATIO = "16:9"
 
-#: Kích thước ảnh Gemini — `2K` là mức mặc định đủ dùng cho nền 1920x1080.
-DEFAULT_IMAGE_SIZE = "2K"
+#: Kích thước ảnh Gemini — `1K` để tiết kiệm credit (PO chốt 2026-12-21),
+#: vẫn đủ nét cho nền 1920x1080; không dùng `2K` mặc định nữa.
+DEFAULT_IMAGE_SIZE = "1K"
 
 #: Số scene trong **một** lời gọi LLM ở bước ③ (D-154).
 #:

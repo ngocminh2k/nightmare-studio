@@ -343,7 +343,10 @@ class RouterTextAdapter:
                 provider_id="router_text",
             )
         try:
-            parsed = json.loads(cleaned)
+            # `minh` (9Router) đôi khi trả newline/tab thô bên trong string JSON.
+            # strict=False vẫn kiểm tra cấu trúc JSON nhưng chấp nhận ký tự điều
+            # khiển trong string — nội dung vẫn đọc được, không nên chặn cả tập.
+            parsed = json.loads(cleaned, strict=False)
         except ValueError as exc:
             raise ProviderBadOutput(
                 f"router_text: model không trả về JSON hợp lệ ({exc}).",

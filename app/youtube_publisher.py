@@ -495,7 +495,7 @@ def generate_episode_thumbnails(
                 step="youtube_thumbnail",
                 prompt=prompt,
                 aspect_ratio="16:9",
-                image_size="2K",
+                image_size="1K",
                 background="opaque",
             )
             dest.parent.mkdir(parents=True, exist_ok=True)
