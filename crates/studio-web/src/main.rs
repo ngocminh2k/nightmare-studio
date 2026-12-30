@@ -27,7 +27,7 @@ use views::overview::OverviewView;
 use views::mode_a::ModeAView;
 use views::monitor::MonitorView;
 use views::review::ReviewView;
-use views::schedule::ScheduleView;
+use views::schedule_noir::ScheduleNoirView;
 use views::settings::SettingsView;
 use views::studio::StudioView;
 
@@ -36,7 +36,7 @@ fn switch(route: Route) -> Html {
         Route::Overview => html! { <OverviewView /> },
         Route::Episodes => html! { <EpisodesView /> },
         Route::EpisodeDetail { id } => html! { <EpisodeDetailView id={id} /> },
-        Route::Schedule => html! { <ScheduleView /> },
+        Route::Schedule => html! { <ScheduleNoirView /> },
         Route::Channel => html! {
             <>
                 <PageHead title="Kênh" sub={Some(AttrValue::from("Bible · thư viện · phân tích"))} />

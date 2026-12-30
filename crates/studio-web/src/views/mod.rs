@@ -9,5 +9,6 @@ pub mod monitor;
 pub mod overview;
 pub mod review;
 pub mod schedule;
+pub mod schedule_noir;
 pub mod settings;
 pub mod studio;

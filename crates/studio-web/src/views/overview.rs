@@ -208,7 +208,7 @@ pub(crate) fn ddmm_local(epoch_secs: i64, offset_min: i64) -> String {
     format!("{day:02}/{month:02}")
 }
 
-fn countdown_label(secs: i64) -> String {
+pub(crate) fn countdown_label(secs: i64) -> String {
     if secs <= 0 {
         return "sắp chạy".to_string();
     }
