@@ -62,7 +62,11 @@ foreach ($svc in $services) {
 }
 
 $icon = $null
-try { $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($rustBin) } catch {}
+$icoPath = Join-Path $studioRoot "assets\icons\app.ico"
+if (Test-Path $icoPath) {
+    try { $icon = New-Object System.Drawing.Icon($icoPath, 32, 32) } catch {}
+}
+if (-not $icon) { try { $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($rustBin) } catch {} }
 if (-not $icon) { $icon = [System.Drawing.SystemIcons]::Application }
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
