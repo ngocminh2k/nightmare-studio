@@ -56,7 +56,7 @@ pub const NAV_ROUTES: &[RouteMeta] = &[
         route: Route::Settings,
         path: "/settings",
         label: "Cài đặt",
-        hint: "Provider · kết nối · an toàn",
+        hint: "Nhà cung cấp · kết nối · an toàn",
     },
 ];
 

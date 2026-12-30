@@ -32,6 +32,10 @@ use crate::types::{
     ActivityEntry, ControlPayload, Episode, EpisodeBrief, EpisodeMediaSummary, Job, Review,
     ReviewPayload,
 };
+use crate::views::channel::{
+    decision_type_label, health_display, learning_summary_label, rationale_display,
+    recommended_action_label, verdict_display,
+};
 use crate::views::episodes::mode_chip;
 use crate::views::overview::{
     civil_from_days, ddmm_local, hhmm_local, humanize_blocker, local_offset_minutes,
@@ -273,13 +277,15 @@ fn usable_video(scene: &StoryboardScene) -> Option<&str> {
         .filter(|u| !u.is_empty() && !scene.video_missing)
 }
 
-fn image_chip(scene: &StoryboardScene) -> (&'static str, &'static str) {
-    if scene.needs_manual {
-        ("Chờ duyệt", "gold")
+/// FIX-09: chip ảnh trung thực — chỉ "Chờ duyệt ảnh" (gold) khi tập thật sự ở trạng thái
+/// `awaiting_asset_review` (mở khoá panel duyệt); còn lại "Chờ ảnh" (muted), không gold giả.
+fn image_chip(scene: &StoryboardScene, in_review: bool) -> (&'static str, &'static str) {
+    if in_review && scene.needs_manual {
+        ("Chờ duyệt ảnh", "gold")
     } else if usable_image(scene).is_some() {
         ("Ảnh xong", "sage")
     } else {
-        ("Thiếu ảnh", "gold")
+        ("Chờ ảnh", "muted")
     }
 }
 
@@ -472,6 +478,180 @@ fn log_tone(level: &str, message: &str) -> &'static str {
     }
 }
 
+fn scope_label(scope: Option<&str>) -> &'static str {
+    match scope.unwrap_or("").trim().to_lowercase().as_str() {
+        "project" | "channel" | "studio" => "kênh",
+        "episode" | "" => "tập",
+        _ => "khác",
+    }
+}
+
+fn looks_like_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn is_iso_like(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 19 && b[4] == b'-' && b[7] == b'-' && (b[10] == b'T' || b[10] == b' ')
+}
+
+fn scrub_words(s: &str) -> String {
+    let mut out = s.to_string();
+    for (from, to) in [
+        (" episode ", " tập "),
+        (" Episode ", " tập "),
+        ("stage assets", "bước ảnh"),
+        ("stage ", "bước "),
+        (" provider", " nhà cung cấp"),
+        ("Provider", "Nhà cung cấp"),
+        ("(gemini_quota)", "(hết quota Gemini)"),
+        ("resume", "tiếp tục"),
+        ("Resume", "Tiếp tục"),
+        ("scenes ", "cảnh "),
+        ("scene ", "cảnh "),
+        ("manual task", "xử lý thủ công"),
+    ] {
+        out = out.replace(from, to);
+    }
+    out
+}
+
+/// Rút gọn kỹ thuật trong câu tiếng Việt: UUID → 8 ký tự, ISO → `hh:mm dd/mm`, bớt từ tiếng Anh.
+pub(crate) fn scrub_technical(text: &str, off: i64) -> String {
+    let tokens: Vec<String> = text
+        .split_whitespace()
+        .map(|tok| {
+            if !tok.is_ascii() {
+                return tok.to_string();
+            }
+            let core = tok.trim_matches(|c: char| !c.is_ascii_hexdigit() && c != '-');
+            if looks_like_uuid(core) {
+                return tok.replacen(core, &core[..8], 1);
+            }
+            if is_iso_like(core) {
+                if let Some(epoch) = parse_iso_epoch_secs(core) {
+                    return tok.replacen(
+                        core,
+                        &format!("{} {}", hhmm_local(epoch, off), ddmm_local(epoch, off)),
+                        1,
+                    );
+                }
+            }
+            tok.to_string()
+        })
+        .collect();
+    scrub_words(&tokens.join(" "))
+}
+
+/// Nhãn tiếng Việt ngắn cho một dòng nhật ký kỹ thuật. Câu lạ → nhãn chung theo mức độ;
+/// nội dung gốc vẫn còn trong `<details>` ở UI.
+pub(crate) fn humanize_activity(level: &str, message: &str, off: i64) -> String {
+    let msg = message.trim();
+    let lower = msg.to_lowercase();
+    if let Some(rest) = msg.strip_prefix("BLOCKED ") {
+        let code = rest.split(':').next().unwrap_or(rest).trim();
+        let what = match code {
+            "flow_quota_wait" => "chờ quota Google Flow",
+            "manual_media_required" => "thiếu ảnh nền — cần xử lý thủ công",
+            "missing_scene_spec" => "thiếu mô tả cảnh",
+            other => return format!("Tạm dừng: {}.", other.replace('_', " ")),
+        };
+        return format!("Tạm dừng: {what}.");
+    }
+    let mapped: Option<&str> = if lower.starts_with("video_quota_wait") {
+        Some("Chờ quota Google Flow cho video.")
+    } else if lower.contains("quality gate fail") {
+        Some("QC chưa đạt ngưỡng 8.0.")
+    } else if lower.contains("final review approved") {
+        Some("Đã duyệt bản cuối.")
+    } else if lower.contains("script review approved") {
+        Some("Đã duyệt kịch bản.")
+    } else if lower.contains("asset") && lower.contains("approved") {
+        Some("Đã duyệt storyboard & ảnh.")
+    } else if lower.contains("awaiting asset review") {
+        Some("Storyboard & ảnh chờ bạn duyệt.")
+    } else if lower.contains("script review") {
+        Some("Kịch bản chờ bạn duyệt.")
+    } else if (lower.contains("final review") || lower.contains("master assembled"))
+        && (lower.contains("ready") || lower.contains("assembled"))
+    {
+        Some("Đã dựng xong bản cuối — chờ bạn duyệt.")
+    } else if lower.contains("clips rendered") {
+        Some("Đã render xong clip video.")
+    } else if lower.contains("voiceover generated") {
+        Some("Đã tạo xong giọng đọc.")
+    } else if lower.contains("gemini") && lower.contains("script") && lower.contains("written") {
+        Some("Đã viết kịch bản bằng Gemini.")
+    } else if lower.contains("rewrite") && lower.contains("draft") {
+        Some("Đã tạo bản nháp kịch bản.")
+    } else if lower.contains("agent submitted script") {
+        Some("Agent đã nộp kịch bản.")
+    } else if lower.contains("agent submitted storyboard") {
+        Some("Agent đã nộp storyboard.")
+    } else if lower.contains("storyboard") && (lower.contains("created") || lower.contains("generated")) {
+        Some("Đã tạo storyboard.")
+    } else if lower.contains("art asset") {
+        Some("Đã chuẩn bị ảnh & mô tả cảnh.")
+    } else if lower.contains("starting frame") && lower.contains("generated") {
+        Some("Đã tạo ảnh nền cho scene.")
+    } else if lower.contains("uploaded scene image") {
+        Some("Dùng ảnh scene đã tải lên.")
+    } else if lower.contains("already have an image") {
+        Some("Các scene đã có ảnh nền.")
+    } else if lower.contains("multi-shot") && lower.contains("packed") {
+        Some("Đã gom nhóm scene để render video.")
+    } else if lower.contains("sliced multi-shot") {
+        Some("Đã cắt clip nhóm thành từng scene.")
+    } else if lower.contains("selected from source discovery") {
+        Some("Đã chọn truyện từ nguồn khám phá.")
+    } else if lower.contains("operator feedback") {
+        Some("Đã ghi nhận góp ý vận hành.")
+    } else if lower.contains("saved episode cast") {
+        Some("Đã lưu dàn nhân vật của tập.")
+    } else if lower.contains("compressed the long source") {
+        Some("Đã rút gọn nguồn thành nhịp căng thẳng.")
+    } else if lower.contains("all scene images uploaded") {
+        Some("Đã có đủ ảnh scene.")
+    } else if lower.contains("audit pass") {
+        Some("Kiểm tra chất lượng đạt.")
+    } else if lower.contains("mode c trial run") {
+        Some("Chạy thử Mode C.")
+    } else if lower.contains("mode c v2") {
+        Some("Chạy Mode C phiên bản 2.")
+    } else if lower.contains("lỗi tự phục hồi") {
+        Some("Lỗi tự phục hồi tập — xem chi tiết kỹ thuật.")
+    } else if lower.contains("tự phục hồi") {
+        Some("Tập đã được tự phục hồi — tiếp tục sản xuất.")
+    } else if lower.contains("cảnh báo: tạo gói seo") {
+        Some("Cảnh báo tạo gói SEO/Thumbnail — xem chi tiết kỹ thuật.")
+    } else if lower.contains("manual task") || lower.contains("manual_media") {
+        Some("Có scene cần xử lý thủ công — xem chi tiết kỹ thuật.")
+    } else {
+        None
+    };
+    if let Some(label) = mapped {
+        return label.to_string();
+    }
+    if msg.chars().any(|c| !c.is_ascii()) {
+        return truncate_excerpt(&scrub_technical(msg, off), 160);
+    }
+    let lv = level.to_lowercase();
+    if lv.contains("error") || lv.contains("fail") {
+        "Có lỗi trong bước sản xuất — xem chi tiết kỹ thuật.".to_string()
+    } else if lv.contains("block") || lv.contains("warn") {
+        "Tạm dừng — xem chi tiết kỹ thuật.".to_string()
+    } else {
+        "Hoạt động hệ thống — xem chi tiết kỹ thuật.".to_string()
+    }
+}
+
 fn score_value(v: &Value) -> String {
     match v.as_f64() {
         Some(n) => format!("{n:.1}"),
@@ -508,8 +688,8 @@ fn frame_html(scene: &StoryboardScene) -> Html {
     }
 }
 
-fn scene_card(scene: &StoryboardScene) -> Html {
-    let (img_label, img_tone) = image_chip(scene);
+fn scene_card(scene: &StoryboardScene, in_review: bool) -> Html {
+    let (img_label, img_tone) = image_chip(scene, in_review);
     let (vid_label, vid_tone) = video_chip(scene);
     html! {
         <article class="ns-card ns-scene" key={scene.scene_number}>
@@ -529,8 +709,8 @@ fn scene_card(scene: &StoryboardScene) -> Html {
     }
 }
 
-fn image_tile(scene: &StoryboardScene) -> Html {
-    let (label, tone) = image_chip(scene);
+fn image_tile(scene: &StoryboardScene, in_review: bool) -> Html {
+    let (label, tone) = image_chip(scene, in_review);
     html! {
         <article class="ns-card ns-scene" key={scene.scene_number}>
             { frame_html(scene) }
@@ -862,6 +1042,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
     let action_error = use_state(String::new);
     let action_notice = use_state(String::new);
     let note_ref = use_node_ref();
+    let menu_open = use_state(|| false);
     let navigator = use_navigator();
 
     let refreshers = vec![
@@ -995,6 +1176,8 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
         .filter(|s| !s.is_empty())
         .or_else(|| brief.map(|b| b.status.clone()))
         .unwrap_or_default();
+    // FIX-09: chỉ trạng thái này mở khoá duyệt ảnh (panel "Duyệt ảnh" ở tab Ảnh).
+    let image_review = status == "awaiting_asset_review";
     let blocked = ep
         .map(|e| e.blocked_reason.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -1234,7 +1417,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
     let mut cta: Vec<Html> = Vec::new();
     if resumable_status(&status) {
         cta.push(html! {
-            <button type="button" class="ns-btn ns-ghost" disabled={is_busy} onclick={on_resume.clone()}>
+            <button type="button" class="ns-btn ns-primary" disabled={is_busy} onclick={on_resume.clone()}>
                 { if busy.as_str() == "resume" { "Đang gửi…" } else { "Tiếp tục sản xuất" } }
             </button>
         });
@@ -1246,10 +1429,44 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
             </button>
         });
     }
+    // FIX-07: "Xoá tập" (nguy hiểm) vào menu "⋯" — không ngang hàng với nút chính.
+    let toggle_menu = {
+        let menu_open = menu_open.clone();
+        Callback::from(move |_: MouseEvent| menu_open.set(!*menu_open))
+    };
+    let on_delete_item = {
+        let menu_open = menu_open.clone();
+        let on_delete = on_delete.clone();
+        Callback::from(move |e: MouseEvent| {
+            menu_open.set(false);
+            on_delete.emit(e);
+        })
+    };
     cta.push(html! {
-        <button type="button" class="ns-btn ns-ghost ns-danger ns-sm" disabled={is_busy} onclick={on_delete.clone()}>
-            { "Xoá tập" }
-        </button>
+        <div class="ns-menu">
+            <button
+                type="button"
+                class="ns-btn ns-ghost ns-sm ns-menu-btn"
+                aria-haspopup="menu"
+                aria-expanded={(*menu_open).to_string()}
+                aria-label="Thao tác khác"
+                disabled={is_busy}
+                onclick={toggle_menu}
+            >
+                { "⋯" }
+            </button>
+            { if *menu_open {
+                html! {
+                    <div class="ns-menu-pop" role="menu">
+                        <button type="button" class="ns-menu-item ns-danger" role="menuitem" disabled={is_busy} onclick={on_delete_item}>
+                            { if busy.as_str() == "delete" { "Đang xoá…" } else { "Xoá tập" } }
+                        </button>
+                    </div>
+                }
+            } else {
+                html! {}
+            }}
+        </div>
     });
 
     let head = html! {
@@ -1361,7 +1578,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                 { if picked.is_empty() {
                     html! { <p class="ns-note">{ "Chưa có scene nào trong storyboard." }</p> }
                 } else {
-                    html! { <div class="ns-scene-grid ns-four">{ for picked.iter().map(|s| scene_card(s)) }</div> }
+                    html! { <div class="ns-scene-grid ns-four">{ for picked.iter().map(|s| scene_card(s, image_review)) }</div> }
                 }}
             </section>
         }
@@ -1372,6 +1589,47 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                 { storyboard_unavailable(Tab::Storyboard, active_tab, mode.as_deref(), storyboard.loading, &storyboard.error, &on_pick) }
             </section>
         }
+    };
+
+    // FIX-09: panel duyệt ảnh hiện bất kể có storyboard chi tiết hay không (Mode C không có scene list).
+    let assets_gate: Html = if image_review {
+        let on_approve = actions.review(
+            "assets",
+            "approved",
+            Some(note.clone()),
+            "Duyệt bộ ảnh từ màn Tập chi tiết",
+        );
+        let on_changes = actions.review("assets", "changes_requested", Some(note.clone()), "");
+        let can_changes = !note.trim().is_empty() && !is_busy;
+        html! {
+            <section class="ns-card ns-card-pad" style="border-color: rgba(226, 166, 76, 0.4)">
+                <div class="ns-section-head">
+                    <h2 class="ns-h2">{ "Duyệt ảnh" }</h2>
+                    <span class="ns-eyebrow">{ "cổng: Storyboard · Ảnh" }</span>
+                </div>
+                <p class="ns-note">
+                    { "Tập đang chờ bạn duyệt bộ ảnh. Duyệt để tiếp tục tạo giọng đọc và video." }
+                </p>
+                <textarea
+                    class="ns-note-input"
+                    rows="2"
+                    placeholder="Ghi chú (bắt buộc khi yêu cầu sửa)…"
+                    value={(*note).clone()}
+                    oninput={on_note.clone()}
+                    aria-label="Ghi chú duyệt ảnh"
+                ></textarea>
+                <div class="ns-actions" style="margin-top:10px">
+                    <button type="button" class="ns-btn ns-primary ns-sm" disabled={is_busy} onclick={click_of(&on_approve)}>
+                        { "Duyệt ảnh" }
+                    </button>
+                    <button type="button" class="ns-btn ns-danger ns-sm" disabled={!can_changes} onclick={click_of(&on_changes)}>
+                        { "Yêu cầu sửa" }
+                    </button>
+                </div>
+            </section>
+        }
+    } else {
+        html! {}
     };
 
     // ── tab: Storyboard / Ảnh / Video / Giọng đọc / QC ──────────────────────
@@ -1430,7 +1688,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                                 </div>
                             }
                         } else {
-                            html! { <div class="ns-scene-grid">{ for filtered.iter().map(|s| scene_card(s)) }</div> }
+                            html! { <div class="ns-scene-grid">{ for filtered.iter().map(|s| scene_card(s, image_review)) }</div> }
                         }}
                     </section>
                 }
@@ -1442,10 +1700,13 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                 mode_b_images(media, &on_pick)
             }
             None => html! {
-                <section class="ns-card ns-card-pad">
-                    <div class="ns-section-head"><h2 class="ns-h2">{ "Ảnh" }</h2></div>
-                    { storyboard_unavailable(Tab::Images, active_tab, mode.as_deref(), storyboard.loading, &storyboard.error, &on_pick) }
-                </section>
+                <>
+                    { assets_gate.clone() }
+                    <section class="ns-card ns-card-pad">
+                        <div class="ns-section-head"><h2 class="ns-h2">{ "Ảnh" }</h2></div>
+                        { storyboard_unavailable(Tab::Images, active_tab, mode.as_deref(), storyboard.loading, &storyboard.error, &on_pick) }
+                    </section>
+                </>
             },
             Some(sb) => {
                 let done = sb.total_scenes.saturating_sub(sb.missing_image_count);
@@ -1455,56 +1716,26 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                     format_vn_int(sb.total_scenes as usize),
                     format_vn_int(sb.missing_image_count as usize)
                 );
-                let gate = if status == "awaiting_asset_review" {
-                    let on_approve = actions.review(
-                        "assets",
-                        "approved",
-                        Some(note.clone()),
-                        "Duyệt bộ ảnh từ màn Tập chi tiết",
-                    );
-                    let on_changes = actions.review("assets", "changes_requested", Some(note.clone()), "");
-                    let can_changes = !note.trim().is_empty() && !is_busy;
-                    html! {
-                        <section class="ns-card ns-card-pad" style="border-color: rgba(226, 166, 76, 0.4)">
-                            <div class="ns-section-head">
-                                <h2 class="ns-h2">{ "Duyệt ảnh" }</h2>
-                                <span class="ns-eyebrow">{ "cổng: Storyboard · Ảnh" }</span>
-                            </div>
-                            <p class="ns-note">
-                                { "Tập đang chờ bạn duyệt bộ ảnh. Duyệt để tiếp tục tạo giọng đọc và video." }
-                            </p>
-                            <textarea
-                                class="ns-note-input"
-                                rows="2"
-                                placeholder="Ghi chú (bắt buộc khi yêu cầu sửa)…"
-                                value={(*note).clone()}
-                                oninput={on_note.clone()}
-                                aria-label="Ghi chú duyệt ảnh"
-                            ></textarea>
-                            <div class="ns-actions" style="margin-top:10px">
-                                <button type="button" class="ns-btn ns-primary ns-sm" disabled={is_busy} onclick={click_of(&on_approve)}>
-                                    { "Duyệt ảnh" }
-                                </button>
-                                <button type="button" class="ns-btn ns-danger ns-sm" disabled={!can_changes} onclick={click_of(&on_changes)}>
-                                    { "Yêu cầu sửa" }
-                                </button>
-                            </div>
-                        </section>
-                    }
-                } else {
-                    html! {}
-                };
                 html! {
                     <>
-                        { gate }
+                        { assets_gate.clone() }
                         <section class="ns-card ns-card-pad">
                             <div class="ns-tab-bar">
                                 <span class="ns-eyebrow">{ stats }</span>
                             </div>
+                            { if !image_review && !sb.scenes.is_empty() {
+                                html! {
+                                    <p class="ns-note ns-change-hint">
+                                        { "Chưa tới bước duyệt ảnh — nút duyệt chỉ mở khi tập chuyển sang trạng thái chờ duyệt ảnh." }
+                                    </p>
+                                }
+                            } else {
+                                html! {}
+                            }}
                             { if sb.scenes.is_empty() {
                                 html! { <p class="ns-note">{ "Chưa có scene nào trong storyboard." }</p> }
                             } else {
-                                html! { <div class="ns-scene-grid ns-four">{ for sb.scenes.iter().map(image_tile) }</div> }
+                                html! { <div class="ns-scene-grid ns-four">{ for sb.scenes.iter().map(|s| image_tile(s, image_review)) }</div> }
                             }}
                         </section>
                     </>
@@ -1663,7 +1894,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                             let vlabel = verdict
                                 .and_then(|v| v.verdict.as_deref())
                                 .filter(|s| !s.trim().is_empty())
-                                .map(|s| label_for(Some(s)))
+                                .map(|s| verdict_display(s).0.to_string())
                                 .unwrap_or_else(|| if pass { "Đạt".to_string() } else { "Không đạt".to_string() });
                             html! {
                                 <>
@@ -1731,8 +1962,8 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                             <section class="ns-card ns-card-pad">
                                 <div class="ns-section-head">
                                     <h2 class="ns-h2">{ "Đóng gói · SEO" }</h2>
-                                    <Chip tone={AttrValue::from(if p.score >= 8.0 { "sage" } else { "gold" })}>
-                                        { format!("{} · {:.1}/10", label_for(Some(p.verdict.as_str())), p.score) }
+                                    <Chip tone={AttrValue::from(verdict_display(&p.verdict).1)}>
+                                        { format!("{} · {:.1}/10", verdict_display(&p.verdict).0, p.score) }
                                     </Chip>
                                 </div>
                                 { if p.critique_notes.trim().is_empty() {
@@ -1781,12 +2012,12 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                                 { for list.iter().map(|c| {
                                     let mut parts: Vec<String> = Vec::new();
                                     if let Some(h) = c.diagnosis.health.as_deref().filter(|s| !s.trim().is_empty()) {
-                                        parts.push(format!("Sức khoẻ: {}", crate::views::channel::health_display(Some(h)).0));
+                                        parts.push(format!("Sức khoẻ: {}", health_display(Some(h)).0));
                                     }
-                                    if let Some(a) = c.diagnosis.recommended_action.as_deref().filter(|s| !s.trim().is_empty()) {
+                                    if let Some(a) = c.diagnosis.recommended_action.as_deref().map(recommended_action_label).filter(|s| !s.is_empty()) {
                                         parts.push(format!("Đề xuất: {a}"));
                                     }
-                                    if let Some(l) = c.diagnosis.learning_summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                                    if let Some(l) = c.diagnosis.learning_summary.as_deref().map(learning_summary_label).filter(|s| !s.is_empty()) {
                                         parts.push(format!("Bài học: {l}"));
                                     }
                                     let detail = if parts.is_empty() { "Chưa có chẩn đoán.".to_string() } else { parts.join(" · ") };
@@ -1841,12 +2072,25 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                                 <span class="ns-eyebrow">{ format!("{} mục", payload.decisions.len()) }</span>
                             </div>
                             <ul class="ns-log">
-                                { for payload.decisions.iter().take(10).map(|d| html! {
-                                    <li key={d.id.clone()}>
-                                        <time>{ format!("{} · {}", date_dmy(&d.created_at, off), d.scope.as_deref().unwrap_or("tập")) }</time>
-                                        <b>{ label_for(Some(&d.decision_type)) }</b>
-                                        { if d.rationale.trim().is_empty() { String::new() } else { format!(" — {}", d.rationale.trim()) } }
-                                    </li>
+                                { for payload.decisions.iter().take(10).map(|d| {
+                                    let (rationale, raw_detail) = rationale_display(&d.rationale);
+                                    html! {
+                                        <li key={d.id.clone()}>
+                                            <time>{ format!("{} · {}", date_dmy(&d.created_at, off), scope_label(d.scope.as_deref())) }</time>
+                                            <b>{ decision_type_label(&d.decision_type) }</b>
+                                            { if rationale.is_empty() { String::new() } else { format!(" — {rationale}") } }
+                                            { if let Some(raw) = raw_detail {
+                                                html! {
+                                                    <details class="ns-details">
+                                                        <summary>{ "Chi tiết kỹ thuật" }</summary>
+                                                        <p class="ns-details-body">{ raw }</p>
+                                                    </details>
+                                                }
+                                            } else {
+                                                html! {}
+                                            }}
+                                        </li>
+                                    }
                                 })}
                             </ul>
                         </section>
@@ -1888,17 +2132,22 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
     };
 
     // ── right column: Chỉ số + Nhật ký ──────────────────────────────────────
-    let mut log_rows: Vec<(String, String, &'static str)> = Vec::new();
+    // (thời gian, nhãn tiếng Việt, tone, nội dung kỹ thuật gốc nếu khác nhãn)
+    let mut log_rows: Vec<(String, String, &'static str, Option<String>)> = Vec::new();
     if let Some(p) = review.data.as_ref() {
         let mut acts: Vec<&ActivityEntry> = p.activity.iter().collect();
         acts.sort_by_key(|a| {
             std::cmp::Reverse(parse_iso_epoch_secs(&a.created_at).unwrap_or(i64::MIN))
         });
-        for a in acts.into_iter().take(8) {
+        for a in acts.into_iter().take(5) {
+            let raw = a.message.trim();
+            let label = humanize_activity(&a.level, raw, off);
+            let detail = if raw != label { Some(raw.to_string()) } else { None };
             log_rows.push((
                 time_label(&a.created_at, off),
-                a.message.clone(),
+                label,
                 log_tone(&a.level, &a.message),
+                detail,
             ));
         }
         if log_rows.is_empty() {
@@ -1911,7 +2160,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                         .unwrap_or(i64::MIN),
                 )
             });
-            for j in jobs.into_iter().take(8) {
+            for j in jobs.into_iter().take(5) {
                 let when = j
                     .created_at
                     .as_deref()
@@ -1925,7 +2174,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                 if let Some(p) = j.progress.filter(|p| p.is_finite()) {
                     msg.push_str(&format!(" · {:.0}%", p));
                 }
-                log_rows.push((when, msg, log_tone(&j.status, &j.kind)));
+                log_rows.push((when, msg, log_tone(&j.status, &j.kind), None));
             }
         }
     }
@@ -1934,10 +2183,20 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
     } else {
         html! {
             <ul class="ns-log">
-                { for log_rows.iter().map(|(when, msg, tone)| html! {
+                { for log_rows.iter().map(|(when, msg, tone, detail)| html! {
                     <li class={tone.to_string()}>
                         <time>{ when.clone() }</time>
                         { msg.clone() }
+                        { if let Some(raw) = detail {
+                            html! {
+                                <details class="ns-details">
+                                    <summary>{ "Chi tiết kỹ thuật" }</summary>
+                                    <p class="ns-details-body">{ raw.clone() }</p>
+                                </details>
+                            }
+                        } else {
+                            html! {}
+                        }}
                     </li>
                 })}
             </ul>
@@ -2187,17 +2446,80 @@ mod tests {
         let mut s = scene(7, true, false);
         assert!(SbFilter::MissingVideo.matches(&s));
         assert!(!SbFilter::MissingImage.matches(&s));
-        assert_eq!(image_chip(&s), ("Ảnh xong", "sage"));
+        assert_eq!(image_chip(&s, false), ("Ảnh xong", "sage"));
         assert_eq!(video_chip(&s), ("Video chờ", "muted"));
         s.needs_manual = true;
         assert!(SbFilter::Manual.matches(&s));
-        assert_eq!(image_chip(&s), ("Chờ duyệt", "gold"));
+        // FIX-09: chỉ hiện chip "Chờ duyệt ảnh" khi tập thực sự ở bước duyệt ảnh.
+        assert_eq!(image_chip(&s, true), ("Chờ duyệt ảnh", "gold"));
+        assert_eq!(image_chip(&s, false), ("Ảnh xong", "sage"));
         let missing = scene(8, false, false);
         assert!(SbFilter::MissingImage.matches(&missing));
-        assert_eq!(image_chip(&missing), ("Thiếu ảnh", "gold"));
+        assert_eq!(image_chip(&missing, true), ("Chờ ảnh", "muted"));
         let full = scene(9, true, true);
         assert_eq!(video_chip(&full), ("Video xong", "sage"));
         assert!(SbFilter::All.matches(&missing));
+    }
+
+    #[test]
+    fn activity_humanizer_hides_technical_strings() {
+        let uuid = "a7491079-1234-4abc-8def-0123456789ab";
+        assert!(looks_like_uuid(uuid));
+        assert!(!looks_like_uuid("not-a-uuid"));
+        assert_eq!(scope_label(Some("project")), "kênh");
+        assert_eq!(scope_label(Some("episode")), "tập");
+        assert_eq!(scope_label(None), "tập");
+
+        let blocked = "BLOCKED flow_quota_wait:video:1798640139: scenes 19, 20 chờ quota Google Flow (video), tự resume lúc 2026-12-30T14:15:39+00:00";
+        assert_eq!(
+            humanize_activity("blocked", blocked, 420),
+            "Tạm dừng: chờ quota Google Flow."
+        );
+        assert_eq!(
+            humanize_activity("blocked", "BLOCKED manual_media_required: scenes 16 have no starting frame", 0),
+            "Tạm dừng: thiếu ảnh nền — cần xử lý thủ công."
+        );
+        assert_eq!(
+            humanize_activity("blocked", "BLOCKED mystery_code: something", 0),
+            "Tạm dừng: mystery code."
+        );
+        assert_eq!(
+            humanize_activity("info", "Master assembled and ready for final review", 0),
+            "Đã dựng xong bản cuối — chờ bạn duyệt."
+        );
+        assert_eq!(
+            humanize_activity("info", "Final review approved", 0),
+            "Đã duyệt bản cuối."
+        );
+        assert_eq!(
+            humanize_activity("info", "Script written via Gemini", 0),
+            "Đã viết kịch bản bằng Gemini."
+        );
+        assert_eq!(
+            humanize_activity("error", "Provider error: HTTP 402 insufficient credits", 0),
+            "Có lỗi trong bước sản xuất — xem chi tiết kỹ thuật."
+        );
+
+        let vi = format!("Đã tự phục hồi episode {uuid} (trạng thái audio_ready).");
+        let ok = humanize_activity("info", &vi, 420);
+        assert_eq!(ok, "Tập đã được tự phục hồi — tiếp tục sản xuất.");
+        assert!(!ok.contains(uuid) && !ok.contains("audio_ready"));
+        let fail = format!("Lỗi tự phục hồi episode {uuid}: audio job failed: Provider error: HTTP 402");
+        assert_eq!(
+            humanize_activity("error", &fail, 420),
+            "Lỗi tự phục hồi tập — xem chi tiết kỹ thuật."
+        );
+        let mode_c = "Mode C bị chặn ở stage assets (gemini_quota) — resume được khi provider sống lại.";
+        let out = humanize_activity("blocked", mode_c, 0);
+        assert!(out.contains("bước ảnh"));
+        assert!(out.contains("hết quota Gemini"));
+        assert!(out.contains("nhà cung cấp"));
+        assert!(!out.contains("stage"));
+
+        let scrubbed = scrub_technical(&format!("Xong {uuid} lúc 2026-12-30T14:15:39+00:00"), 420);
+        assert!(scrubbed.contains("a7491079"));
+        assert!(!scrubbed.contains(uuid));
+        assert!(scrubbed.contains("21:15 30/12"));
     }
 
     #[test]

@@ -58,7 +58,7 @@ impl Tab {
 
     fn label(self) -> &'static str {
         match self {
-            Tab::Provider => "Provider",
+            Tab::Provider => "Nhà cung cấp",
             Tab::Youtube => "YouTube",
             Tab::Budget => "Ngân sách",
             Tab::Advanced => "Nâng cao",
@@ -177,12 +177,51 @@ fn ready_state(configured: bool, alive: Option<bool>) -> (bool, &'static str) {
 }
 
 fn prov_state_class(row: &ProvRow) -> Option<&'static str> {
-    if row.ready {
+    if row.ready || row.state == "Chưa rõ" {
         None
     } else if row.state == "Không khả dụng" {
         Some("ns-set-gold")
     } else {
         Some("ns-off")
+    }
+}
+
+/// FIX-11: VoiceStudio "Sẵn sàng" khi provider TTS/local đã cấu hình (kể cả khi
+/// `audio.configured=false` nhưng mode là giọng máy nhà như `mrkane`); thiếu dữ liệu → "Chưa rõ".
+pub(crate) fn tts_state(providers: &Providers) -> (bool, &'static str) {
+    let audio = providers.get("audio");
+    let local = providers.get("local");
+    let audio_cfg = audio.and_then(|p| p.configured);
+    let local_cfg = local.and_then(|p| p.configured);
+    let mode = audio
+        .and_then(|p| p.mode.as_deref())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let local_mode = matches!(
+        mode.as_str(),
+        "voice_studio" | "voicestudio" | "mrkane" | "omnivoice" | "local" | "local workflow services"
+    );
+    let has_voice = audio
+        .and_then(|p| p.voice.as_deref())
+        .is_some_and(|v| !v.trim().is_empty());
+    if audio_cfg == Some(true) || local_cfg == Some(true) || local_mode || has_voice {
+        (true, "Sẵn sàng")
+    } else if audio_cfg.is_none() && local_cfg.is_none() {
+        (false, "Chưa rõ")
+    } else {
+        (false, "Chưa cấu hình")
+    }
+}
+
+fn youtube_mode_label(raw: &str) -> String {
+    let t = raw.trim();
+    let lower = t.to_ascii_lowercase();
+    match lower.as_str() {
+        "" => "—".to_string(),
+        "manual approval required" => "Duyệt thủ công trước khi đăng".to_string(),
+        "auto" | "automatic" | "auto publish" => "Tự động đăng".to_string(),
+        _ => t.to_string(),
     }
 }
 
@@ -265,10 +304,7 @@ fn provider_rows(
 
     let audio = providers.get("audio");
     let voice = audio.and_then(|p| p.voice.clone()).unwrap_or_default();
-    let (ready, state) = ready_state(
-        audio.and_then(|p| p.configured).unwrap_or(false),
-        None,
-    );
+    let (ready, state) = tts_state(providers);
     rows.push(ProvRow {
         icon: "TTS",
         tone: "s",
@@ -282,21 +318,7 @@ fn provider_rows(
         state,
     });
 
-    let yt_configured = provider_configured(providers, &["youtube"]);
-    let (ready, state) = ready_state(yt_configured, None);
-    rows.push(ProvRow {
-        icon: "YT",
-        tone: "e",
-        title: "YouTube Data API".to_string(),
-        sub: if yt_configured {
-            format!("OAuth · duyệt: {}", youtube_approval_label(providers))
-        } else {
-            "OAuth · chưa cấu hình".to_string()
-        },
-        ready,
-        state,
-    });
-
+    // FIX-11: bỏ dòng YouTube trùng lặp — đã có thẻ YouTube riêng ở tab YouTube.
     rows
 }
 
@@ -333,7 +355,11 @@ fn service_rows(providers: &Providers, flow: Option<&FlowAccountsState>) -> Vec<
         .and_then(value_text);
     let flow_configured =
         provider_configured(providers, &["flowkit", "google_flow"]) || flow_account.is_some();
-    let audio_configured = providers.get("audio").and_then(|p| p.configured);
+    let audio_configured = if providers.get("audio").is_some() || providers.get("local").is_some() {
+        Some(tts_state(providers).0)
+    } else {
+        None
+    };
     let muse_configured = providers
         .get("muse2api")
         .or_else(|| providers.get("media"))
@@ -345,7 +371,7 @@ fn service_rows(providers: &Providers, flow: Option<&FlowAccountsState>) -> Vec<
             port: "8100",
             name: "flowkit",
             detail: match &flow_account {
-                Some(acc) => format!("Chrome CDP 9222 · 1 instance · account #{acc}"),
+                Some(acc) => format!("Chrome CDP 9222 · 1 instance · tài khoản #{acc}"),
                 None => "Chrome CDP 9222 · 1 instance".to_string(),
             },
             configured: Some(flow_configured),
@@ -496,7 +522,7 @@ fn kill_summary(state: Option<&KillSwitchState>) -> (&'static str, &'static str)
     match state {
         None => ("muted", "Chưa rõ"),
         Some(k) if k.active => ("ember", "Đang tạm dừng"),
-        Some(_) => ("sage", "Đang hoạt động"),
+        Some(_) => ("sage", "Sẵn sàng"),
     }
 }
 
@@ -1170,7 +1196,7 @@ pub fn settings_noir_view() -> Html {
             }
             let next_active = !kill_active;
             let prompt = if next_active {
-                "Dừng TẤT CẢ pipeline? Hệ thống sẽ tạm dừng sản xuất tự động (kill switch) cho tới khi bạn mở lại."
+                "Dừng TẤT CẢ pipeline? Hệ thống sẽ tạm dừng sản xuất tự động (công tắc dừng khẩn) cho tới khi bạn mở lại."
             } else {
                 "Mở lại hệ thống sản xuất tự động?"
             };
@@ -1204,7 +1230,7 @@ pub fn settings_noir_view() -> Html {
                         r_settings.emit(());
                     }
                     Err(msg) => error.set(if msg.is_empty() {
-                        "Không gửi được lệnh kill switch.".to_string()
+                        "Không gửi được lệnh dừng khẩn.".to_string()
                     } else {
                         msg
                     }),
@@ -1360,6 +1386,7 @@ pub fn settings_noir_view() -> Html {
             .as_ref()
             .and_then(|s| s.safety.as_ref())
             .and_then(|s| s.detail.clone())
+            .map(|d| d.replace("Kill switch", "Công tắc dừng khẩn"))
             .filter(|d| !d.trim().is_empty());
 
         html! {
@@ -1367,8 +1394,8 @@ pub fn settings_noir_view() -> Html {
                 <div class="ns-stack">
                     <section class="ns-card ns-card-pad">
                         <div class="ns-section-head">
-                            <h3 class="ns-h2">{ "Provider đang dùng" }</h3>
-                            <span class="ns-eyebrow">{ "providers · models" }</span>
+                            <h3 class="ns-h2">{ "Nhà cung cấp đang dùng" }</h3>
+                            <span class="ns-eyebrow">{ "nhà cung cấp · model" }</span>
                         </div>
                         { for rows.iter().map(|row| html! {
                             <div class="ns-prov" key={row.icon}>
@@ -1383,7 +1410,7 @@ pub fn settings_noir_view() -> Html {
                                 </span>
                             </div>
                         }) }
-                        <div class="ns-grp-label">{ "Model Mode A" }</div>
+                        <div class="ns-grp-label">{ "Model cho Mode A" }</div>
                         { model_select_row("ns-set-llm", "LLM", ModelKind::Llm, &llm_ids, &form_cfg.mode_a_llm_model, model_opt, !has_form, &on_field) }
                         { model_select_row("ns-set-img", "Ảnh", ModelKind::Image, &img_ids, &form_cfg.mode_a_image_model, model_opt, !has_form, &on_field) }
                         { model_select_row("ns-set-vid", "Video", ModelKind::Video, &vid_ids, &form_cfg.mode_a_video_model, model_opt, !has_form, &on_field) }
@@ -1474,7 +1501,7 @@ pub fn settings_noir_view() -> Html {
 
                     <section class="ns-card ns-card-pad ns-danger-card">
                         <div class="ns-section-head">
-                            <h3 class="ns-h2">{ "Kill switch" }</h3>
+                            <h3 class="ns-h2">{ "Công tắc dừng khẩn" }</h3>
                             <Chip tone={kill_tone} dot={true}>{ kill_label }</Chip>
                         </div>
                         <p class="ns-set-note">
@@ -1506,11 +1533,12 @@ pub fn settings_noir_view() -> Html {
     let youtube_tab = {
         let status = oauth.data.as_ref();
         let pending_url = oauth_sum.pending_url.clone();
-        let yt_mode_raw = providers
-            .get("youtube")
-            .and_then(|p| p.mode.clone())
-            .filter(|m| !m.trim().is_empty())
-            .unwrap_or_else(|| "—".to_string());
+        let yt_mode_raw = youtube_mode_label(
+            providers
+                .get("youtube")
+                .and_then(|p| p.mode.as_deref())
+                .unwrap_or(""),
+        );
         let flags = oauth_env_chips(status);
 
         html! {
@@ -1606,7 +1634,7 @@ pub fn settings_noir_view() -> Html {
                         <span class="ns-eyebrow">{ "chỉ đọc" }</span>
                     </div>
                     <ul class="ns-kv">
-                        <li><span>{ "Chế độ provider" }</span><b class="ns-kv-wrap">{ yt_mode_raw }</b></li>
+                        <li><span>{ "Chế độ nhà cung cấp" }</span><b class="ns-kv-wrap">{ yt_mode_raw }</b></li>
                         <li>
                             <span>{ "Duyệt trước khi đăng" }</span>
                             <b class={classes!((approval == "Bắt buộc").then_some("ns-warn"))}>{ approval.clone() }</b>
@@ -2257,7 +2285,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_rows_cover_five_rows_with_honest_state() {
+    fn provider_rows_cover_four_rows_with_honest_state() {
         let cfg = sample_cfg();
         let models = sample_models();
         let mut providers: HashMap<String, ProviderState> = HashMap::new();
@@ -2267,7 +2295,8 @@ mod tests {
         providers.insert("youtube".to_string(), state(Some(true), Some("manual approval required"), None));
 
         let rows = provider_rows(&cfg, &providers, Some(&models));
-        assert_eq!(rows.len(), 5);
+        // FIX-11: bỏ dòng YouTube trùng lặp (đã có thẻ YouTube riêng).
+        assert_eq!(rows.len(), 4);
         assert_eq!(rows[0].icon, "LLM");
         assert_eq!(rows[0].title, "muse2api · muse-spark");
         assert!(rows[0].ready);
@@ -2277,13 +2306,26 @@ mod tests {
         assert_eq!(rows[2].title, "flow-video");
         assert!(rows[2].ready);
         assert_eq!(rows[3].title, "VoiceStudio · mrkane");
-        assert!(!rows[3].ready);
-        assert_eq!(rows[3].state, "Chưa cấu hình");
-        assert_eq!(prov_state_class(&rows[3]), Some("ns-off"));
-        assert_eq!(rows[4].title, "YouTube Data API");
-        assert!(rows[4].ready);
-        assert_eq!(rows[4].sub, "OAuth · duyệt: Bắt buộc");
+        // audio.configured=false nhưng mode mrkane là giọng máy nhà → vẫn "Sẵn sàng".
+        assert!(rows[3].ready);
+        assert_eq!(rows[3].state, "Sẵn sàng");
+        assert_eq!(prov_state_class(&rows[3]), None);
         assert_eq!(youtube_approval_label(&providers), "Bắt buộc");
+        assert_eq!(youtube_mode_label("manual approval required"), "Duyệt thủ công trước khi đăng");
+        assert_eq!(youtube_mode_label(""), "—");
+        // Thiếu dữ liệu audio/local → "Chưa rõ".
+        let mut partial: HashMap<String, ProviderState> = HashMap::new();
+        partial.insert("audio".to_string(), state(None, None, None));
+        assert_eq!(tts_state(&partial), (false, "Chưa rõ"));
+        assert_eq!(tts_state(&HashMap::new()), (false, "Chưa rõ"));
+        assert_eq!(
+            tts_state(&{
+                let mut p = HashMap::new();
+                p.insert("local".to_string(), state(Some(true), Some("local workflow services"), None));
+                p
+            }),
+            (true, "Sẵn sàng")
+        );
     }
 
     #[test]
@@ -2299,7 +2341,9 @@ mod tests {
         assert_eq!(prov_state_class(&rows[1]), Some("ns-set-gold"));
         // Không có model list hay provider: vẫn giữ trạng thái "Chưa cấu hình".
         let empty = provider_rows(&cfg, &HashMap::new(), None);
-        assert!(empty.iter().all(|r| !r.ready && r.state == "Chưa cấu hình"));
+        assert!(empty.iter().all(|r| !r.ready));
+        assert_eq!(empty[0].state, "Chưa cấu hình");
+        assert_eq!(empty[3].state, "Chưa rõ");
         // Model chưa có trong danh sách thì không kết luận là chết.
         cfg.mode_a_image_model = "custom-image".to_string();
         let rows = provider_rows(&cfg, &providers, Some(&models));
@@ -2322,7 +2366,7 @@ mod tests {
         assert_eq!(rows.len(), 4);
         assert_eq!(rows.iter().map(|r| r.port).collect::<Vec<_>>(), vec!["8100", "3900", "18610", "20128"]);
         assert_eq!(rows[0].state, "Có cấu hình");
-        assert!(rows[0].detail.contains("account #7"));
+        assert!(rows[0].detail.contains("tài khoản #7"));
         assert_eq!(rows[1].state, "Chưa cấu hình");
         assert_eq!(rows[2].state, "Có cấu hình");
         assert_eq!(rows[3].configured, None);
@@ -2424,7 +2468,7 @@ mod tests {
         assert_eq!(kill_summary(Some(&halted)), ("ember", "Đang tạm dừng"));
         let running: KillSwitchState =
             serde_json::from_str(r#"{"active":false,"reason":"","updated_at":""}"#).unwrap();
-        assert_eq!(kill_summary(Some(&running)), ("sage", "Đang hoạt động"));
+        assert_eq!(kill_summary(Some(&running)), ("sage", "Sẵn sàng"));
     }
 
     #[test]

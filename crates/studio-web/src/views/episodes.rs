@@ -17,7 +17,7 @@ use crate::components::ui::noir::{
 };
 use crate::format::format_vn_int;
 use crate::routes::Route;
-use crate::types::{ControlPayload, EpisodeBrief};
+use crate::types::{AutomationMode, ControlPayload, EpisodeBrief, SchedulePayload};
 use crate::views::status_counts::{bucket_of, counts, Bucket};
 
 const PAGE_SIZE: usize = 8;
@@ -337,6 +337,17 @@ impl CreateMode {
     }
 }
 
+/// Mode mặc định cho dialog tạo tập: lấy mode đang bật trong `/api/schedule`
+/// (ưu tiên Flow, rồi Gemini; không có dữ liệu → Flow).
+pub(crate) fn default_create_mode(modes: &[AutomationMode]) -> CreateMode {
+    let enabled = |slug: &str| modes.iter().any(|m| m.enabled && m.mode == slug);
+    if enabled("flow") || !enabled("gemini") {
+        CreateMode::Flow
+    } else {
+        CreateMode::Gemini
+    }
+}
+
 pub fn validate_create_input(title: &str, source_text: &str) -> &'static str {
     if title.trim().is_empty() {
         return "Cần có tiêu đề tập.";
@@ -374,16 +385,28 @@ struct CreatedEpisode {
 struct CreateDialogProps {
     on_close: Callback<()>,
     on_created: Callback<CreatedEpisode>,
+    default_mode: CreateMode,
 }
 
 #[function_component(CreateDialog)]
 fn create_dialog(props: &CreateDialogProps) -> Html {
-    let mode = use_state(|| CreateMode::Flow);
+    let mode = use_state(|| props.default_mode);
     let title = use_state(String::new);
     let source_url = use_state(String::new);
     let source_text = use_state(String::new);
     let busy = use_state(|| false);
     let error = use_state(String::new);
+    let title_ref = use_node_ref();
+
+    {
+        let title_ref = title_ref.clone();
+        use_effect_with((), move |_| {
+            if let Some(input) = title_ref.cast::<HtmlInputElement>() {
+                let _ = input.focus();
+            }
+            || ()
+        });
+    }
 
     let on_mode = {
         let mode = mode.clone();
@@ -494,16 +517,18 @@ fn create_dialog(props: &CreateDialogProps) -> Html {
                     <h2 class="ns-h2">{ "Tập mới" }</h2>
                     <span class="ns-eyebrow">{ "nhập truyện để bắt đầu" }</span>
                 </div>
-                <label class="ns-create-field">
-                    <span>{ "Cách sản xuất" }</span>
-                    <select class="ns-edit-input ns-create-input" value={mode.slug()} onchange={on_mode}>
-                        <option value="flow">{ "Mode A · Google Flow" }</option>
-                        <option value="gemini">{ "Mode C · Gemini (code + LLM)" }</option>
+                <div class="ns-create-field">
+                    <label for="create-mode">{ "Cách sản xuất" }</label>
+                    <select id="create-mode" class="ns-edit-input ns-create-input" onchange={on_mode}>
+                        <option value="flow" selected={*mode == CreateMode::Flow}>{ "Mode A · Google Flow" }</option>
+                        <option value="gemini" selected={*mode == CreateMode::Gemini}>{ "Mode C · Gemini (code + LLM)" }</option>
                     </select>
-                </label>
-                <label class="ns-create-field">
-                    <span>{ "Tiêu đề tập" }</span>
+                </div>
+                <div class="ns-create-field">
+                    <label for="create-title">{ "Tiêu đề tập" }</label>
                     <input
+                        ref={title_ref}
+                        id="create-title"
                         class="ns-edit-input ns-create-input"
                         type="text"
                         required={true}
@@ -512,20 +537,22 @@ fn create_dialog(props: &CreateDialogProps) -> Html {
                         oninput={on_title}
                         placeholder="Tiêu đề horror episode"
                     />
-                </label>
-                <label class="ns-create-field">
-                    <span>{ "URL nguồn (tuỳ chọn)" }</span>
+                </div>
+                <div class="ns-create-field">
+                    <label for="create-source-url">{ "URL nguồn (tuỳ chọn)" }</label>
                     <input
+                        id="create-source-url"
                         class="ns-edit-input ns-create-input"
                         type="text"
                         maxlength="2000"
                         value={(*source_url).clone()}
                         oninput={on_url}
                     />
-                </label>
-                <label class="ns-create-field">
-                    <span>{ "Nội dung truyện" }</span>
+                </div>
+                <div class="ns-create-field">
+                    <label for="create-content">{ "Nội dung truyện" }</label>
                     <textarea
+                        id="create-content"
                         class="ns-edit-input ns-create-input ns-create-text"
                         rows="8"
                         required={true}
@@ -534,7 +561,7 @@ fn create_dialog(props: &CreateDialogProps) -> Html {
                         oninput={on_text}
                         placeholder="Dán nội dung truyện hoặc brief episode"
                     ></textarea>
-                </label>
+                </div>
                 { if error.is_empty() { html! {} } else { html! { <p class="ns-create-err" role="alert">{ (*error).clone() }</p> } } }
                 <div class="ns-create-actions">
                     <button type="button" class="ns-btn ns-ghost" onclick={on_close}>{ "Huỷ" }</button>
@@ -552,6 +579,7 @@ fn create_dialog(props: &CreateDialogProps) -> Html {
 #[function_component(EpisodesView)]
 pub fn episodes_view() -> Html {
     let control = use_resource::<ControlPayload>(Some("control".to_string()), Some(30_000));
+    let schedule = use_resource::<SchedulePayload>(Some("schedule".to_string()), Some(60_000));
     let create_open = use_state(|| false);
     let navigator = use_navigator();
     let q_status = use_query_param("trangthai");
@@ -648,7 +676,15 @@ pub fn episodes_view() -> Html {
                 let _ = ep.title;
             })
         };
-        html! { <CreateDialog on_close={on_close} on_created={on_created} /> }
+        let default_mode = default_create_mode(
+            &schedule
+                .data
+                .as_ref()
+                .and_then(|s| s.automation.as_ref())
+                .map(|a| a.modes.as_slice())
+                .unwrap_or(&[]),
+        );
+        html! { <CreateDialog on_close={on_close} on_created={on_created} default_mode={default_mode} /> }
     } else {
         html! {}
     };
@@ -794,7 +830,7 @@ pub fn episodes_view() -> Html {
                 class="ns-t-row"
             >
                 <span class="ns-t-title">
-                    <b>{ ep.title.clone() }</b>
+                    <b title={ep.title.clone()}>{ ep.title.clone() }</b>
                     <span>{ format!("{} · {}", short_id(&ep.id), mode_txt) }</span>
                 </span>
                 <span>
@@ -1048,6 +1084,20 @@ mod tests {
     }
 
     #[test]
+    fn default_mode_follows_enabled_schedule() {
+        let mode = |m: &str, enabled: bool| AutomationMode {
+            mode: m.to_string(),
+            enabled,
+            ..Default::default()
+        };
+        assert_eq!(default_create_mode(&[]), CreateMode::Flow);
+        assert_eq!(default_create_mode(&[mode("flow", true), mode("gemini", true)]), CreateMode::Flow);
+        assert_eq!(default_create_mode(&[mode("flow", false), mode("gemini", true)]), CreateMode::Gemini);
+        assert_eq!(default_create_mode(&[mode("flow", false), mode("gemini", false)]), CreateMode::Flow);
+        assert_eq!(default_create_mode(&[mode("code", true)]), CreateMode::Flow);
+    }
+
+    #[test]
     fn local_date_format() {
         let epoch = parse_iso_epoch_secs("2026-12-30T17:32:18+00:00").expect("epoch");
         assert_eq!(ddmm_local(epoch, 420), "31/12");
@@ -1057,3 +1107,4 @@ mod tests {
         assert_eq!(short_id("d61b0c1f-385f"), "d61b0c1f");
     }
 }
+

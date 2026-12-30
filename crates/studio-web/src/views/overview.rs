@@ -299,6 +299,10 @@ pub(crate) fn humanize_blocker(reason: &str, now_secs: i64) -> Option<String> {
         "Đang giữ thủ công"
     } else if lower.starts_with("manual_media_required") {
         "Cần xử lý media thủ công"
+    } else if lower.contains("insufficient credits") || lower.contains("http 402") {
+        "Hết credit nhà cung cấp"
+    } else if lower.contains("provider error") {
+        "Lỗi nhà cung cấp"
     } else if lower.contains("failed") {
         "Tập đang ở trạng thái lỗi"
     } else {
@@ -373,7 +377,7 @@ pub fn overview_view() -> Html {
             }
             let next_active = !kill_active;
             let prompt = if next_active {
-                "Dừng pipeline? Hệ thống sẽ tạm dừng tự động (kill switch) cho tới khi bạn mở lại."
+                "Dừng pipeline? Hệ thống sẽ tạm dừng tự động (công tắc dừng khẩn) cho tới khi bạn mở lại."
             } else {
                 "Mở lại hệ thống sản xuất tự động?"
             };
@@ -676,7 +680,7 @@ pub fn overview_view() -> Html {
                         html! {}
                     }}
                     { if kill_active {
-                        html! { <span class="ns-warn">{ "⚠ Hệ thống đang tạm dừng (kill switch)" }</span> }
+                        html! { <span class="ns-warn">{ "⚠ Hệ thống đang tạm dừng (công tắc dừng khẩn)" }</span> }
                     } else {
                         html! {}
                     }}
@@ -1009,7 +1013,7 @@ pub fn overview_view() -> Html {
                                     class="ns-t-row"
                                 >
                                     <span class="ns-t-title">
-                                        <b>{ ep.title.clone() }</b>
+                                        <b title={ep.title.clone()}>{ ep.title.clone() }</b>
                                         <span>{ format!("{} · {}", short_id(&ep.id), mode_txt) }</span>
                                     </span>
                                     <span>
@@ -1177,6 +1181,14 @@ mod tests {
         assert_eq!(
             humanize_blocker("episode status is failed", 0).as_deref(),
             Some("Tập đang ở trạng thái lỗi")
+        );
+        assert_eq!(
+            humanize_blocker(
+                "Provider error: HTTP 402 từ https://api.example/v1/tts: {\"error\":\"insufficient credits\"}",
+                0
+            )
+            .as_deref(),
+            Some("Hết credit nhà cung cấp")
         );
         assert_eq!(stage_class("done"), "ns-done");
         assert_eq!(stage_class("current"), "ns-active");

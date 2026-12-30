@@ -12,8 +12,10 @@
 
 use std::collections::HashMap;
 
+use gloo_timers::callback::Timeout;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 use yew::prelude::*;
 
@@ -23,7 +25,7 @@ use crate::components::ui::noir::{
 };
 use crate::types::{
     AutomationCurrentEpisode, AutomationGate, AutomationLastRun, AutomationMode,
-    AutomationProgress, ScheduleItem, ScheduleListBlock,
+    AutomationProgress, ControlPayload, ScheduleItem, ScheduleListBlock,
 };
 use crate::views::overview::{
     countdown_label, ddmm_local, hhmm_local, humanize_blocker, local_offset_minutes,
@@ -167,7 +169,7 @@ pub(crate) fn validate_cron_local(enabled: bool, raw: &str) -> Result<(), String
 
 fn gate_label(code: &str) -> &'static str {
     match code {
-        "kill_switch" => "Kill switch đang bật",
+        "kill_switch" => "Công tắc dừng khẩn đang bật",
         "invalid_cron" => "Cron không hợp lệ",
         "pipeline_busy" => "Pipeline khác đang chạy",
         "mode_in_flight" => "Mode đang có episode chạy",
@@ -192,8 +194,13 @@ pub(crate) fn gate_text(gate: &AutomationGate) -> Option<String> {
     match code {
         Some("pipeline_busy") => Some("Pipeline khác đang chạy — tự chạy khi xong".to_string()),
         Some("flow_quota_wait") => Some("Chờ quota Google Flow".to_string()),
-        Some(c) => detail.map(str::to_string).or_else(|| Some(gate_label(c).to_string())),
-        None => detail.map(str::to_string),
+        Some(c) => detail
+            .filter(|d| d.chars().any(|ch| !ch.is_ascii()))
+            .map(str::to_string)
+            .or_else(|| Some(gate_label(c).to_string())),
+        None => detail
+            .filter(|d| d.chars().any(|ch| !ch.is_ascii()))
+            .map(str::to_string),
     }
 }
 
@@ -405,14 +412,21 @@ pub(crate) fn active_task_note(item: &ScheduleItem) -> Option<(String, bool)> {
     }
 }
 
-/// Bucket explanation: server `detail` when present, else the mockup's calm default.
-pub(crate) fn bucket_detail(kind: BucketKind, detail: Option<&str>, publish_hour: u32) -> String {
-    if let Some(d) = detail.map(str::trim).filter(|s| !s.is_empty()) {
-        return d.to_string();
-    }
+/// FIX-08: "Sẵn sàng đóng gói" chỉ gồm tập đã duyệt bản cuối (có master); tập chưa duyệt
+/// (`awaiting_final_review`) hay còn thiếu ảnh/audio không được có nút "Tải lên YouTube".
+pub(crate) fn ready_bucket_status(status: &str) -> bool {
+    matches!(status, "final_approved" | "completed")
+}
+
+/// Bucket explanation — mô tả theo đúng điều kiện lọc của bucket (bỏ `detail` server vì
+/// server gộp cả tập chưa duyệt vào "Sẵn sàng đóng gói").
+pub(crate) fn bucket_detail(kind: BucketKind, _detail: Option<&str>, publish_hour: u32) -> String {
     match kind {
         BucketKind::Due => format!("Đã upload YouTube, chờ tới {publish_hour:02}:00 để tự public."),
-        BucketKind::Ready => "Đã có master — tạo SEO, thumbnail A/B rồi lên lịch đăng.".to_string(),
+        BucketKind::Ready => {
+            "Tập đã duyệt bản cuối & có master video — tạo gói SEO, thumbnail A/B rồi lên lịch đăng."
+                .to_string()
+        }
         BucketKind::Published => {
             "Video đã public trên kênh — theo dõi 12h · 24h · 48h.".to_string()
         }
@@ -739,6 +753,8 @@ fn thumb_class(idx: usize) -> &'static str {
 #[function_component(ScheduleNoirView)]
 pub fn schedule_noir_view() -> Html {
     let schedule = use_resource::<ScheduleEnvelope>(Some("schedule".to_string()), Some(30_000));
+    let control = use_resource::<ControlPayload>(Some("control".to_string()), Some(30_000));
+    let edit_ref = use_node_ref();
     let edit_open = use_state(|| false);
     let draft = use_state(|| None::<ScheduleDraft>);
     let save_busy = use_state(|| false);
@@ -915,11 +931,39 @@ pub fn schedule_noir_view() -> Html {
     let modes_for_draft = modes.to_vec();
     let cadence_for_draft = cadence.cloned();
 
+    // FIX-15: cuộn tới form sửa lịch + focus ô đầu tiên sau khi form được render.
+    let focus_edit = {
+        let edit_ref = edit_ref.clone();
+        Callback::from(move |_: ()| {
+            let edit_ref = edit_ref.clone();
+            let _ = Timeout::new(60, move || {
+                let Some(el) = edit_ref.cast::<web_sys::HtmlElement>() else {
+                    return;
+                };
+                el.scroll_into_view();
+                let target = el
+                    .query_selector("input, select, textarea")
+                    .ok()
+                    .flatten()
+                    .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
+                match target {
+                    Some(input) => {
+                        let _ = input.focus();
+                    }
+                    None => {
+                        let _ = el.focus();
+                    }
+                }
+            });
+        })
+    };
+
     let toggle_edit = {
         let edit_open = edit_open.clone();
         let draft = draft.clone();
         let modes = modes_for_draft.clone();
         let cadence = cadence_for_draft.clone();
+        let focus_edit = focus_edit.clone();
         Callback::from(move |_: MouseEvent| {
             if *edit_open {
                 edit_open.set(false);
@@ -927,6 +971,7 @@ pub fn schedule_noir_view() -> Html {
             } else {
                 draft.set(Some(draft_from(&modes, cadence.as_ref(), "")));
                 edit_open.set(true);
+                focus_edit.emit(());
             }
         })
     };
@@ -936,6 +981,7 @@ pub fn schedule_noir_view() -> Html {
         let draft = draft.clone();
         let modes = modes_for_draft.clone();
         let cadence = cadence_for_draft.clone();
+        let focus_edit = focus_edit.clone();
         Callback::from(move |focus: String| {
             let same = *edit_open
                 && (*draft)
@@ -948,6 +994,7 @@ pub fn schedule_noir_view() -> Html {
             } else {
                 draft.set(Some(draft_from(&modes, cadence.as_ref(), &focus)));
                 edit_open.set(true);
+                focus_edit.emit(());
             }
         })
     };
@@ -1228,7 +1275,14 @@ pub fn schedule_noir_view() -> Html {
 
     let ready_block = env.ready.as_ref();
     let due_block = env.due.as_ref();
-    let ready_items: &[ScheduleItem] = ready_block.map(|b| b.items.as_slice()).unwrap_or(&[]);
+    let ready_items: Vec<&ScheduleItem> = ready_block
+        .map(|b| {
+            b.items
+                .iter()
+                .filter(|i| ready_bucket_status(&i.status))
+                .collect()
+        })
+        .unwrap_or_default();
     let due_items: &[ScheduleItem] = due_block.map(|b| b.items.as_slice()).unwrap_or(&[]);
     let published_items: &[ScheduleItem] = env.published.items.as_slice();
 
@@ -1357,7 +1411,21 @@ pub fn schedule_noir_view() -> Html {
                                     .unwrap_or_else(|| html! {});
                                 let cur_html = match m.current_episode.as_ref() {
                                     Some(ep) => current_episode_html(ep, now),
-                                    None => stalled_html(m),
+                                    None => {
+                                        let blocked = m
+                                            .stalled_episodes
+                                            .first()
+                                            .and_then(|s| {
+                                                control.data.as_ref().and_then(|c| {
+                                                    c.episodes
+                                                        .iter()
+                                                        .find(|e| e.id == s.id)
+                                                        .map(|e| e.blocked_reason.clone())
+                                                })
+                                            })
+                                            .unwrap_or_default();
+                                        stalled_html(m, &blocked, now)
+                                    }
                                 };
                                 let last_html = m
                                     .last_run
@@ -1451,7 +1519,7 @@ pub fn schedule_noir_view() -> Html {
                                     .map(|h| format!("→ {h:02}:00 mỗi ngày"))
                                     .unwrap_or_else(|| "0–23".to_string());
                                 html! {
-                                    <section class="ns-card ns-card-pad ns-edit-card" aria-label="Sửa lịch sản xuất">
+                                    <section ref={edit_ref.clone()} tabindex="-1" class="ns-card ns-card-pad ns-edit-card" aria-label="Sửa lịch sản xuất">
                                         <div class="ns-section-head">
                                             <h3 class="ns-h2">{ "Sửa lịch" }</h3>
                                             <span class="ns-eyebrow">{ "Mode A/B/C · nhịp đăng YouTube" }</span>
@@ -1773,31 +1841,33 @@ fn current_episode_html(ep: &AutomationCurrentEpisode, now: i64) -> Html {
         .unwrap_or_else(|| "—".to_string());
     // Always use the Vietnamese dictionary; server `status_label` is English ("Assets Approved").
     let label = status_label(&ep.status);
+    // Một dòng trạng thái duy nhất: ưu tiên blocker đã humanize thay vì lặp status + blocker.
+    let state = match blocked {
+        Some(b) => html! { <span class="ns-gold-text">{ format!("{pct_text} · {b}") }</span> },
+        None => html! { <span>{ format!("{pct_text} · {label}") }</span> },
+    };
     html! {
         <>
             <b><a class="ns-m-ep" href={href.clone()}>{ &ep.title }</a></b>
-            <span>{ format!("{pct_text} · {label}") }</span>
-            { if let Some(b) = blocked {
-                html! { <><span>{ " · " }</span><span class="ns-gold-text">{ b }</span></> }
-            } else {
-                html! {}
-            }}
-            { " " }
-            <a class="ns-link ns-m-more" href={href}>{ "xem →" }</a>
+            { state }
         </>
     }
 }
 
-fn stalled_html(mode: &AutomationMode) -> Html {
+fn stalled_html(mode: &AutomationMode, blocked: &str, now: i64) -> Html {
     let stalled = &mode.stalled_episodes;
+    let reason = humanize_blocker(blocked, now).unwrap_or_else(|| "chưa rõ lý do".to_string());
     html! {
         <>
             <b>{ "Chưa có tập nào đang chạy" }</b>
             { match stalled.first() {
                 Some(first) => html! {
-                    <a class="ns-link ns-m-stalled" href={format!("/episodes/{}", first.id)}>
-                        { format!("{} tập kẹt · {}", stalled.len(), first.title) }
-                    </a>
+                    <>
+                        <a class="ns-link ns-m-stalled" href={format!("/episodes/{}", first.id)}>
+                            { format!("{} tập kẹt · {}", stalled.len(), first.title) }
+                        </a>
+                        <span class="ns-gold-text">{ format!(" · {reason}") }</span>
+                    </>
                 },
                 None => html! { <span>{ "Sẵn sàng khi tới lịch." }</span> },
             }}
@@ -1916,13 +1986,22 @@ mod tests {
             detail: Some("cron_local: bad".to_string()),
             retry_at: None,
         };
-        assert_eq!(gate_text(&other).as_deref(), Some("cron_local: bad"));
+        assert_eq!(gate_text(&other).as_deref(), Some("Cron không hợp lệ"));
+        let vi_detail = AutomationGate {
+            code: Some("invalid_cron".to_string()),
+            detail: Some("Cron phải là 5 trường".to_string()),
+            retry_at: None,
+        };
+        assert_eq!(gate_text(&vi_detail).as_deref(), Some("Cron phải là 5 trường"));
         let code_only = AutomationGate {
             code: Some("kill_switch".to_string()),
             detail: None,
             retry_at: None,
         };
-        assert_eq!(gate_text(&code_only).as_deref(), Some("Kill switch đang bật"));
+        assert_eq!(
+            gate_text(&code_only).as_deref(),
+            Some("Công tắc dừng khẩn đang bật")
+        );
         assert_eq!(gate_text(&AutomationGate::default()), None);
     }
 
@@ -2020,20 +2099,18 @@ mod tests {
     }
 
     #[test]
-    fn bucket_detail_prefers_server_detail_else_default() {
-        assert_eq!(
-            bucket_detail(BucketKind::Ready, None, 17),
-            "Đã có master — tạo SEO, thumbnail A/B rồi lên lịch đăng."
-        );
+    fn bucket_detail_matches_bucket_filter() {
+        assert!(bucket_detail(BucketKind::Ready, None, 17).contains("duyệt bản cuối"));
         assert_eq!(
             bucket_detail(BucketKind::Due, None, 17),
             "Đã upload YouTube, chờ tới 17:00 để tự public."
         );
+        // Mô tả server bị bỏ qua vì không khớp điều kiện lọc.
         assert_eq!(
             bucket_detail(BucketKind::Due, Some("server text"), 17),
-            "server text"
+            "Đã upload YouTube, chờ tới 17:00 để tự public."
         );
-        assert_eq!(bucket_detail(BucketKind::Published, Some("  "), 17).contains("public"), true);
+        assert!(bucket_detail(BucketKind::Published, Some("  "), 17).contains("public"));
     }
 
     #[test]
@@ -2117,7 +2194,7 @@ mod tests {
         assert!(blocked.contains("mode flow đang giữ guard"));
         assert!(run_now_verdict(&json!({ "gate_code": "kill_switch" }))
             .expect_err("must be blocked")
-            .contains("Kill switch"));
+            .contains("Công tắc dừng khẩn"));
         assert!(run_now_verdict(&json!({ "status": "waiting", "detail": "chờ cổng" }))
             .expect_err("waiting is not started")
             .contains("chờ cổng"));

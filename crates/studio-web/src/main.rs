@@ -12,7 +12,7 @@ pub mod views;
 use yew::prelude::*;
 use yew_router::prelude::*;
 
-use components::app_shell::AppShell;
+use components::app_shell::{AppLink, AppShell};
 use routes::Route;
 use views::channel::ChannelView;
 use views::episode_detail::EpisodeDetailView;
@@ -33,6 +33,9 @@ fn switch(route: Route) -> Html {
             <div class="ns-card ns-card-pad ns-empty">
                 <strong>{ "Không tìm thấy màn hình" }</strong>
                 <p>{ "Đường dẫn này không tồn tại trong Nightmare Studio." }</p>
+                <AppLink route={Route::Overview} class={AttrValue::from("ns-btn ns-primary")}>
+                    { "Về Tổng quan" }
+                </AppLink>
             </div>
         },
     }

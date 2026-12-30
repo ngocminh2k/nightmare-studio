@@ -891,3 +891,58 @@ button { cursor: pointer; }
 
 /* ---------- P0 FIX-01: video tổng ở tab Video (Mode B) ---------- */
 .ns-video-full { display: block; width: 100%; max-height: 420px; margin-top: 10px; background: #000; border: 1px solid var(--line); border-radius: 10px; }
+
+/* ---------- P1/P2 polish (FIX-05..19) ---------- */
+/* FIX-19: contrast --dim cho log + mono tối thiểu 10.5px */
+.ns-app { --dim: #8F867E; }
+.ns-log time { color: var(--muted); font-size: 10.5px; }
+.ns-eyebrow, .ns-chip, .ns-hero-pct span, .ns-st-sub, .ns-frame span, .ns-ruler-tick span,
+.ns-marker em, .ns-mode-row .ns-mtime, .ns-kpi .ns-k-label, .ns-kpi .ns-k-val small,
+.ns-t-row.ns-head, .ns-t-title span, .ns-bar-row span, .ns-crumbs, .ns-tabs2 a small,
+.ns-scene-no, .ns-scene-dur, .ns-seg a small, .ns-pager, .ns-m-title span, .ns-day .ns-dow,
+.ns-day .ns-dnote, .ns-bucket-head .ns-n, .ns-bm, .ns-wide-tabs a small, .ns-char .ns-role,
+.ns-sw-pill, .ns-mini-row em, .ns-p-ic, .ns-p-tx span, .ns-p-state, .ns-grp-label,
+.ns-seg button small, .ns-pager button, .ns-m-last, .ns-edit-hint, .ns-b-seo, .ns-recovery,
+.ns-rel-more, .ns-env-foot, .ns-row.ns-head, .ns-tpl-ph, .ns-an-meta, .ns-feed-date,
+.ns-set-sel-row > label, .ns-set-field > label, .ns-set-svc-note, .ns-key,
+.ns-palette-item small, .ns-palette-foot, .ns-create-field { font-size: 10.5px; }
+
+/* FIX-12: cột tiến độ đủ rộng ở desktop (mobile giữ nguyên) */
+@media (min-width: 721px) {
+  .ns-t-row { grid-template-columns: minmax(0, 1fr) 76px 150px 150px 58px; }
+}
+
+/* FIX-13: chip không cắt chữ */
+.ns-scene-top, .ns-scene-foot { flex-wrap: wrap; }
+.ns-scene .ns-chip { white-space: normal; }
+
+/* FIX-05: lore markdown */
+.ns-lore-md::first-letter { float: none; font-size: inherit; line-height: inherit; padding: 0; color: inherit; }
+.ns-lore-h { font-family: var(--serif); color: var(--paper); line-height: 1.2; margin: 18px 0 8px; }
+.ns-lore-h1 { font-size: 24px; }
+.ns-lore-h2 { font-size: 20px; }
+.ns-lore-h3 { font-size: 17px; }
+.ns-lore-p { margin: 0 0 10px; }
+.ns-lore-list { margin: 0 0 10px; padding-left: 22px; }
+.ns-lore-quote { margin: 0 0 12px; padding: 8px 14px; border-left: 2px solid var(--ember); color: var(--muted); font-style: italic; }
+.ns-lore-code { font-family: var(--mono); font-size: 12.5px; background: rgba(255, 255, 255, 0.06); padding: 1px 5px; border-radius: 4px; }
+.ns-lore-table-wrap { overflow-x: auto; margin: 0 0 12px; }
+table.ns-table { display: table; width: 100%; border-collapse: collapse; font-family: var(--sans); font-size: 12.5px; }
+table.ns-table th, table.ns-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.ns-table thead th { font-family: var(--mono); font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+
+/* FIX-06: chi tiết kỹ thuật gập lại */
+.ns-details { margin-top: 4px; font-size: 11px; color: var(--dim); }
+.ns-details summary { cursor: pointer; font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+.ns-details-body { margin: 4px 0 0; font-family: var(--mono); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); }
+
+/* FIX-07: menu ⋯ thao tác khác */
+.ns-menu { position: relative; display: inline-flex; }
+.ns-menu-btn { min-width: 32px; }
+.ns-menu-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 140px; padding: 4px; background: var(--ink2); border: 1px solid var(--line2); border-radius: 10px; box-shadow: 0 12px 30px rgba(0, 0, 0, .5); display: flex; flex-direction: column; gap: 2px; }
+.ns-menu-item { text-align: left; background: transparent; border: 0; color: var(--paper); font-size: 12.5px; padding: 8px 10px; border-radius: 7px; }
+.ns-menu-item:hover { background: var(--ink3); }
+.ns-menu-item.ns-danger { color: #F7B1A6; }
+
+/* FIX-18: số lần lặp bài học */
+.ns-learn-count { margin-left: 6px; font-family: var(--mono); font-size: 10.5px; color: var(--ember2); padding: 1px 6px; border: 1px solid rgba(229, 86, 59, .35); border-radius: 999px; }

@@ -181,12 +181,319 @@ fn publish_cell(raw: Option<&str>, off: i64) -> String {
     }
 }
 
-/// Drop cap chỉ hợp với văn xuôi; lore dạng markdown (bắt đầu bằng `#`, `>`, `|`…) thì tắt.
-fn has_drop_cap(lore: &str) -> bool {
-    lore.trim_start()
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_alphanumeric())
+/// FIX-05: block-level markdown subset cho lore kênh (heading, đoạn, list, quote, bảng pipe).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum LoreBlock {
+    Heading { level: u8, text: String },
+    Para(String),
+    Bullet(Vec<String>),
+    Numbered(Vec<String>),
+    Quote(Vec<String>),
+    Table(Vec<Vec<String>>),
+}
+
+fn split_table_row(line: &str) -> Vec<String> {
+    let s = line.trim();
+    let s = s.strip_prefix('|').unwrap_or(s);
+    let s = s.strip_suffix('|').unwrap_or(s);
+    s.split('|').map(|c| c.trim().to_string()).collect()
+}
+
+fn is_table_sep(line: &str) -> bool {
+    let cells = split_table_row(line);
+    !cells.is_empty()
+        && cells.iter().all(|c| {
+            let t = c.trim();
+            !t.is_empty() && t.contains('-') && t.chars().all(|ch| matches!(ch, '-' | ':'))
+        })
+}
+
+fn heading_of(line: &str) -> Option<(u8, String)> {
+    let hashes = line.chars().take_while(|c| *c == '#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let rest = line[hashes..].trim();
+    if rest.is_empty() && line.len() == hashes {
+        return None;
+    }
+    // Yêu cầu dấu cách sau `#` để `#tag` không bị coi là heading.
+    if !line[hashes..].starts_with(' ') {
+        return None;
+    }
+    Some((hashes as u8, rest.trim_end_matches('#').trim().to_string()))
+}
+
+fn numbered_item(line: &str) -> Option<String> {
+    let digits = line.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 {
+        return None;
+    }
+    let rest = &line[digits..];
+    let item = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") "))?;
+    Some(item.trim().to_string())
+}
+
+fn bullet_item(line: &str) -> Option<String> {
+    for marker in ["- ", "* ", "+ "] {
+        if let Some(rest) = line.strip_prefix(marker) {
+            return Some(rest.trim().to_string());
+        }
+    }
+    None
+}
+
+fn starts_block(line: &str) -> bool {
+    heading_of(line).is_some()
+        || line.starts_with('>')
+        || bullet_item(line).is_some()
+        || numbered_item(line).is_some()
+        || line.trim_start().starts_with('|')
+}
+
+/// FIX-05: parse markdown thô của lore thành các block sạch để render HTML.
+pub(crate) fn parse_lore_blocks(text: &str) -> Vec<LoreBlock> {
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    let mut blocks = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i].trim();
+        if line.is_empty() {
+            i += 1;
+            continue;
+        }
+        if let Some((level, heading)) = heading_of(line) {
+            blocks.push(LoreBlock::Heading { level, text: heading });
+            i += 1;
+            continue;
+        }
+        // Bảng pipe: dòng hiện tại + dòng kế là separator `|---|`.
+        if line.contains('|') && i + 1 < lines.len() && is_table_sep(lines[i + 1].trim()) {
+            let mut rows = vec![split_table_row(line)];
+            i += 2;
+            while i < lines.len() {
+                let row = lines[i].trim();
+                if row.is_empty() || !row.contains('|') {
+                    break;
+                }
+                rows.push(split_table_row(row));
+                i += 1;
+            }
+            blocks.push(LoreBlock::Table(rows));
+            continue;
+        }
+        if line.starts_with('>') {
+            let mut quote = Vec::new();
+            while i < lines.len() {
+                let row = lines[i].trim();
+                let Some(rest) = row.strip_prefix('>') else { break };
+                let rest = rest.strip_prefix(' ').unwrap_or(rest).trim();
+                if !rest.is_empty() {
+                    quote.push(rest.to_string());
+                }
+                i += 1;
+            }
+            if !quote.is_empty() {
+                blocks.push(LoreBlock::Quote(quote));
+            }
+            continue;
+        }
+        if bullet_item(line).is_some() {
+            let mut items = Vec::new();
+            while i < lines.len() {
+                let Some(item) = bullet_item(lines[i].trim()) else { break };
+                if !item.is_empty() {
+                    items.push(item);
+                }
+                i += 1;
+            }
+            blocks.push(LoreBlock::Bullet(items));
+            continue;
+        }
+        if numbered_item(line).is_some() {
+            let mut items = Vec::new();
+            while i < lines.len() {
+                let Some(item) = numbered_item(lines[i].trim()) else { break };
+                if !item.is_empty() {
+                    items.push(item);
+                }
+                i += 1;
+            }
+            blocks.push(LoreBlock::Numbered(items));
+            continue;
+        }
+        // Đoạn văn: gom các dòng liền nhau tới dòng trống / block mới.
+        let mut para = line.to_string();
+        i += 1;
+        while i < lines.len() {
+            let next = lines[i].trim();
+            if next.is_empty() || starts_block(next) {
+                break;
+            }
+            para.push(' ');
+            para.push_str(next);
+            i += 1;
+        }
+        blocks.push(LoreBlock::Para(para));
+    }
+    blocks
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum InlineSeg {
+    Text(String),
+    Bold(String),
+    Italic(String),
+    Code(String),
+}
+
+fn find_closing(bytes: &[u8], from: usize, marker: &[u8]) -> Option<usize> {
+    if marker.len() == 1 {
+        (from..bytes.len()).find(|&j| bytes[j] == marker[0] && bytes.get(j + 1) != Some(&marker[0]))
+    } else {
+        bytes
+            .windows(marker.len())
+            .enumerate()
+            .skip(from)
+            .find(|(_, w)| *w == marker)
+            .map(|(idx, _)| idx)
+    }
+}
+
+/// Inline markdown cơ bản: `**bold**`/`__bold__`, `*italic*`/`_italic_`, `` `code` ``.
+pub(crate) fn inline_segments(text: &str) -> Vec<InlineSeg> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut plain_start = 0usize;
+    let mut i = 0usize;
+    let push_text = |out: &mut Vec<InlineSeg>, from: usize, to: usize| {
+        if to > from {
+            out.push(InlineSeg::Text(text[from..to].to_string()));
+        }
+    };
+    while i < bytes.len() {
+        let b = bytes[i];
+        let (marker, kind): (&[u8], u8) = if b == b'*' && bytes.get(i + 1) == Some(&b'*') {
+            (b"**", 1)
+        } else if b == b'_' && bytes.get(i + 1) == Some(&b'_') {
+            (b"__", 1)
+        } else if b == b'`' {
+            (b"`", 3)
+        } else if b == b'*' || b == b'_' {
+            // `_` giữa chữ (snake_case) không phải italic.
+            let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let next_ok = bytes.get(i + 1).is_some_and(|c| !c.is_ascii_whitespace());
+            if b == b'_' && (!prev_ok || !next_ok) {
+                i += 1;
+                continue;
+            }
+            if !next_ok {
+                i += 1;
+                continue;
+            }
+            (if b == b'*' { b"*" } else { b"_" }, 2)
+        } else {
+            i += 1;
+            continue;
+        };
+        let content_start = i + marker.len();
+        let Some(close) = find_closing(bytes, content_start, marker) else {
+            i += marker.len();
+            continue;
+        };
+        if close == content_start {
+            i = close + marker.len();
+            continue;
+        }
+        // Với `_italic_` yêu cầu ký tự sau marker đóng không phải chữ/số.
+        if marker == b"_" && bytes.get(close + 1).is_some_and(|c| c.is_ascii_alphanumeric()) {
+            i += 1;
+            continue;
+        }
+        if close < bytes.len() {
+            let content = &text[content_start..close];
+            push_text(&mut out, plain_start, i);
+            match kind {
+                1 => out.push(InlineSeg::Bold(content.to_string())),
+                2 => out.push(InlineSeg::Italic(content.to_string())),
+                _ => out.push(InlineSeg::Code(content.to_string())),
+            }
+            plain_start = close + marker.len();
+            i = plain_start;
+        } else {
+            i += 1;
+        }
+    }
+    push_text(&mut out, plain_start, bytes.len());
+    out
+}
+
+fn render_inline(text: &str) -> Html {
+    html! {
+        { for inline_segments(text).into_iter().map(|seg| match seg {
+            InlineSeg::Text(t) => html! { <>{ t }</> },
+            InlineSeg::Bold(t) => html! { <strong>{ t }</strong> },
+            InlineSeg::Italic(t) => html! { <em>{ t }</em> },
+            InlineSeg::Code(t) => html! { <code class="ns-lore-code">{ t }</code> },
+        })}
+    }
+}
+
+/// FIX-05: render lore markdown thành HTML Yew sạch (không còn `#`, `**`, `|---|` thô).
+fn render_lore(text: &str) -> Html {
+    html! {
+        <div class="ns-lore ns-lore-md">
+            { for parse_lore_blocks(text).into_iter().map(|block| match block {
+                LoreBlock::Heading { level, text } => match level {
+                    1 => html! { <h2 class="ns-lore-h ns-lore-h1">{ render_inline(&text) }</h2> },
+                    2 => html! { <h3 class="ns-lore-h ns-lore-h2">{ render_inline(&text) }</h3> },
+                    _ => html! { <h4 class="ns-lore-h ns-lore-h3">{ render_inline(&text) }</h4> },
+                },
+                LoreBlock::Para(text) => html! { <p class="ns-lore-p">{ render_inline(&text) }</p> },
+                LoreBlock::Bullet(items) => html! {
+                    <ul class="ns-lore-list">
+                        { for items.iter().map(|it| html! { <li>{ render_inline(it) }</li> }) }
+                    </ul>
+                },
+                LoreBlock::Numbered(items) => html! {
+                    <ol class="ns-lore-list">
+                        { for items.iter().map(|it| html! { <li>{ render_inline(it) }</li> }) }
+                    </ol>
+                },
+                LoreBlock::Quote(lines) => html! {
+                    <blockquote class="ns-lore-quote">
+                        { for lines.iter().map(|l| html! { <p>{ render_inline(l) }</p> }) }
+                    </blockquote>
+                },
+                LoreBlock::Table(rows) => html! {
+                    <div class="ns-lore-table-wrap">
+                        <table class="ns-table ns-lore-table">
+                            { if let Some((head, body)) = rows.split_first() {
+                                html! {
+                                    <>
+                                        <thead>
+                                            <tr>
+                                                { for head.iter().map(|c| html! { <th>{ render_inline(c) }</th> }) }
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            { for body.iter().map(|row| html! {
+                                                <tr>
+                                                    { for row.iter().map(|c| html! { <td>{ render_inline(c) }</td> }) }
+                                                </tr>
+                                            }) }
+                                        </tbody>
+                                    </>
+                                }
+                            } else {
+                                html! {}
+                            }}
+                        </table>
+                    </div>
+                },
+            })}
+        </div>
+    }
 }
 
 fn lore_source(d: &BiblePayload) -> (&str, &'static str) {
@@ -199,6 +506,24 @@ fn lore_source(d: &BiblePayload) -> (&str, &'static str) {
         return (desc, "description");
     }
     ("", "brand_bible")
+}
+
+fn lore_source_label(src: &str) -> &'static str {
+    if src == "description" {
+        "Mô tả kênh"
+    } else {
+        "Lore kênh"
+    }
+}
+
+/// FIX-17: chỉ tên thư mục cuối để không hiện đường dẫn tuyệt đối bị cắt.
+pub(crate) fn last_path_segment(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+    trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_string()
 }
 
 fn initial_of(name: &str) -> String {
@@ -427,48 +752,81 @@ fn variants_label(thumbnail: Option<&str>, title: Option<&str>) -> String {
     }
 }
 
-fn category_label(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
+/// Chuẩn hoá khoá: lowercase, `_`/`-` → cách, gộp khoảng trắng (để "weak response" == "weak_response").
+pub(crate) fn key_norm(raw: &str) -> String {
+    raw.trim()
+        .to_ascii_lowercase()
+        .replace(['_', '-'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(crate) fn category_label(raw: &str) -> String {
+    match key_norm(raw).as_str() {
         "" | "general" => "Chung".to_string(),
         "cadence" => "Nhịp đăng".to_string(),
-        "content_strategy" => "Chiến lược nội dung".to_string(),
+        "content strategy" => "Chiến lược nội dung".to_string(),
         "packaging" => "Đóng gói".to_string(),
         "retention" => "Giữ chân".to_string(),
-        "needs_hook_fix" => "Cần sửa hook".to_string(),
-        "low_distribution" => "Phân phối yếu".to_string(),
+        "needs hook fix" | "needs hook repair" => "Cần sửa mở đầu".to_string(),
+        "low distribution" => "Phân phối thấp".to_string(),
+        "weak response" => "Phản hồi yếu".to_string(),
         _ => "Khác".to_string(),
     }
 }
 
 fn category_tone(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
+    match key_norm(raw).as_str() {
         "cadence" => "steel",
-        "content_strategy" => "violet",
+        "content strategy" => "violet",
         "packaging" => "gold",
         "retention" => "sage",
-        "needs_hook_fix" | "low_distribution" => "ember",
+        "needs hook fix" | "needs hook repair" | "low distribution" | "weak response" => "ember",
         _ => "muted",
     }
 }
 
-fn verdict_display(raw: &str) -> (String, &'static str) {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "pass" | "passed" | "ok" | "approved" => ("Đạt".to_string(), "sage"),
-        "warn" | "warning" | "needs_work" | "revise" => ("Cần chỉnh".to_string(), "gold"),
+pub(crate) fn verdict_display(raw: &str) -> (String, &'static str) {
+    match key_norm(raw).as_str() {
+        "pass" | "passed" | "ok" | "approved" | "approve" => ("Đạt".to_string(), "sage"),
+        "warn" | "warning" | "needs work" | "revise" => ("Cần chỉnh".to_string(), "gold"),
         "fail" | "failed" | "reject" | "rejected" => ("Chưa đạt".to_string(), "ember"),
         "" => ("—".to_string(), "muted"),
         _ => ("Chưa rõ".to_string(), "muted"),
     }
 }
 
-fn decision_type_label(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
+pub(crate) fn decision_type_label(raw: &str) -> String {
+    match key_norm(raw).as_str() {
         "" => "Quyết định".to_string(),
-        "strategy_update" => "Cập nhật chiến lược".to_string(),
-        "packaging_update" => "Cập nhật đóng gói".to_string(),
-        "retention_directive" => "Điều chỉnh giữ chân".to_string(),
+        "strategy update" => "Cập nhật chiến lược".to_string(),
+        "packaging update" => "Cập nhật đóng gói".to_string(),
+        "retention directive" => "Điều chỉnh giữ chân".to_string(),
         _ => "Quyết định khác".to_string(),
     }
+}
+
+/// FIX-06: lý do tiếng Anh dạng thao tác cấu hình → "Nguồn: thao tác cấu hình" (raw trong `<details>`).
+/// Text khác giữ nguyên văn nhưng gắn nhãn "Ghi chú".
+pub(crate) fn rationale_display(raw: &str) -> (String, Option<String>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (String::new(), None);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("operator updated studio configuration")
+        || lower.contains("updated studio configuration")
+    {
+        return ("Nguồn: thao tác cấu hình".to_string(), Some(trimmed.to_string()));
+    }
+    (format!("Ghi chú: {}", truncate_chars(trimmed, 180)), None)
+}
+
+/// FIX-06: tên chỉ số kỹ thuật của YouTube Analytics → tiếng Việt trên mặt tiền.
+pub(crate) fn humanize_retention_detail(raw: &str) -> String {
+    raw.replace("audienceWatchRatio", "tỷ lệ xem trung bình mỗi khán giả")
+        .replace(" sau ~24h Public", " sau ~24h công khai")
 }
 
 fn state_label(raw: &str) -> (String, &'static str) {
@@ -486,14 +844,85 @@ pub(crate) fn health_display(health: Option<&str>) -> (String, &'static str) {
     let Some(raw) = health.map(str::trim).filter(|s| !s.is_empty()) else {
         return ("—".to_string(), "muted");
     };
-    match raw.to_ascii_lowercase().as_str() {
+    match key_norm(raw).as_str() {
         "monitoring" => ("Đang theo dõi".to_string(), "steel"),
-        "low_distribution" => ("Phân phối yếu".to_string(), "gold"),
-        "needs_hook_fix" => ("Cần sửa hook".to_string(), "ember"),
+        "low distribution" => ("Phân phối thấp".to_string(), "gold"),
+        "needs hook fix" | "needs hook repair" => ("Cần sửa mở đầu".to_string(), "ember"),
+        "weak response" => ("Phản hồi yếu".to_string(), "ember"),
         "healthy" | "good" | "ok" | "strong" => ("Tốt".to_string(), "sage"),
-        "critical" | "bad" | "poor" => ("Kém".to_string(), "ember"),
+        "critical" | "bad" | "poor" | "fail" | "failed" => ("Kém".to_string(), "ember"),
+        "pass" | "passed" | "approve" | "approved" => ("Đạt".to_string(), "sage"),
         _ => ("Chưa rõ".to_string(), "muted"),
     }
+}
+
+/// FIX-06: gom nhãn kỹ thuật của checkpoint thành câu tiếng Việt ngắn.
+pub(crate) fn recommended_action_label(raw: &str) -> String {
+    match key_norm(raw).as_str() {
+        "" => String::new(),
+        "continue monitoring next checkpoint" => "Tiếp tục theo dõi ở checkpoint sau".to_string(),
+        "refresh packaging and topic seo" => "Làm mới đóng gói & SEO chủ đề".to_string(),
+        "audit opening hook 30s" => "Rà soát 30 giây mở đầu".to_string(),
+        "rework thumbnail contrast, title hook & seo keywords" => {
+            "Làm lại tương phản thumbnail, tiêu đề & từ khoá SEO".to_string()
+        }
+        other => format!("Hành động: {}", truncate_chars(other, 120)),
+    }
+}
+
+/// FIX-06: learning_summary tiếng Anh của checkpoint → câu tiếng Việt (khớp mẫu, không bịa số liệu).
+pub(crate) fn learning_summary_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("collected baseline metrics") {
+        return "Đã thu chỉ số nền; đánh giá lại ở checkpoint sau.".to_string();
+    }
+    if lower.contains("video stalled") {
+        return "Video chững lại — làm lại tương phản thumbnail, tiêu đề & từ khoá SEO.".to_string();
+    }
+    if lower.contains("severe early drop-off") {
+        return "Rớt người xem sớm — siết lại 30 giây mở đầu & nhịp hình ảnh.".to_string();
+    }
+    // Đã là tiếng Việt (có dấu) → giữ nguyên; tiếng Anh lạ → nhãn chung.
+    if trimmed.chars().any(|c| !c.is_ascii()) {
+        truncate_chars(trimmed, 180)
+    } else {
+        "Đã ghi nhận chẩn đoán — xem chi tiết kỹ thuật.".to_string()
+    }
+}
+
+/// FIX-18: gom bài học trùng category + gần nội dung (bỏ khác biệt số liệu/dấu câu) thành 1 dòng.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LessonGroup<'a> {
+    pub item: &'a AnalyticsLearning,
+    pub count: usize,
+    pub key: String,
+}
+
+fn lesson_key(category: &str, lesson: &str) -> String {
+    let cat = key_norm(category);
+    let text: String = lesson
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphabetic())
+        .collect();
+    format!("{cat}\u{1}{text}")
+}
+
+pub(crate) fn group_learnings<'a>(sorted: &[&'a AnalyticsLearning]) -> Vec<LessonGroup<'a>> {
+    let mut out: Vec<LessonGroup<'a>> = Vec::new();
+    for item in sorted {
+        let key = lesson_key(&item.category, &item.lesson);
+        if let Some(group) = out.iter_mut().find(|g| g.key == key) {
+            group.count += 1;
+        } else {
+            out.push(LessonGroup { item, count: 1, key });
+        }
+    }
+    out
 }
 
 fn checkpoint_hours_label(hours: f64) -> String {
@@ -808,11 +1237,11 @@ pub fn channel_view() -> Html {
             spawn_local(async move {
                 match post_json::<_, Value>("analytics/watchdog/run", &json!({})).await {
                     Ok(_) => {
-                        notice.set("Đã chạy watchdog.".to_string());
+                        notice.set("Đã chạy canh gác tự động.".to_string());
                         refresh.emit(());
                     }
                     Err(msg) => an_error.set(if msg.is_empty() {
-                        "Không chạy được watchdog.".to_string()
+                        "Không chạy được canh gác tự động.".to_string()
                     } else {
                         msg
                     }),
@@ -840,11 +1269,11 @@ pub fn channel_view() -> Html {
             spawn_local(async move {
                 match post_empty_json::<Value>("analytics/benchmarks/refresh").await {
                     Ok(_) => {
-                        notice.set("Đã làm mới benchmarks.".to_string());
+                        notice.set("Đã làm mới kênh tham chiếu.".to_string());
                         refresh.emit(());
                     }
                     Err(msg) => an_error.set(if msg.is_empty() {
-                        "Không làm mới được benchmarks.".to_string()
+                        "Không làm mới được kênh tham chiếu.".to_string()
                     } else {
                         msg
                     }),
@@ -1215,10 +1644,10 @@ fn render_bible(
             } else {
                 html! {
                     <>
-                        <p class={classes!("ns-lore", "ns-pre", (!has_drop_cap(lore)).then_some("ns-plain"))}>{ lore }</p>
+                        { render_lore(lore) }
                         <div class="ns-hero-meta">
                             <span>{ "Cập nhật " }<b>{ stamp(Some(data.project.updated_at.as_str())) }</b></span>
-                            <span>{ "Nguồn " }<b>{ lore_src }</b></span>
+                            <span>{ "Nguồn " }<b>{ lore_source_label(lore_src) }</b></span>
                         </div>
                     </>
                 }
@@ -1611,16 +2040,25 @@ fn render_library(data: &LibraryPayload, off: i64) -> Html {
                 </div>
                 <div class="ns-k-foot">{ format!("{action_templates} mẫu hành động") }</div>
             </div>
-            <div class="ns-card ns-kpi">
-                <div class="ns-k-label">{ "Nhạc nền" }</div>
-                <div class="ns-k-val">
-                    <b>{ format_vn_int(tracks.len()) }</b>
-                    <small>{ "bản" }</small>
-                </div>
-                <div class="ns-k-foot ns-ellipsis" title={data.music_dir.clone().unwrap_or_default()}>
-                    { data.music_dir.as_deref().map(|d| format!("Thư mục: {d}")).unwrap_or_default() }
-                </div>
-            </div>
+            // FIX-17: ẩn KPI "Nhạc nền" khi chưa có bản nào; chỉ hiện tên thư mục cuối.
+            { if !tracks.is_empty() {
+                let full_dir = data.music_dir.clone().unwrap_or_default();
+                let short_dir = last_path_segment(&full_dir);
+                html! {
+                    <div class="ns-card ns-kpi">
+                        <div class="ns-k-label">{ "Nhạc nền" }</div>
+                        <div class="ns-k-val">
+                            <b>{ format_vn_int(tracks.len()) }</b>
+                            <small>{ "bản" }</small>
+                        </div>
+                        <div class="ns-k-foot ns-ellipsis" title={full_dir.clone()}>
+                            { if short_dir.is_empty() { String::new() } else { format!("Thư mục: {short_dir}") } }
+                        </div>
+                    </div>
+                }
+            } else {
+                html! {}
+            }}
         </div>
     };
 
@@ -1742,6 +2180,8 @@ fn render_library(data: &LibraryPayload, off: i64) -> Html {
         let hint = data
             .music_dir
             .as_deref()
+            .map(last_path_segment)
+            .filter(|d| !d.is_empty())
             .map(|d| format!("Thả tệp nhạc vào thư mục: {d}"))
             .unwrap_or_else(|| "Chưa cấu hình thư mục nhạc nền.".to_string());
         html! {
@@ -1828,11 +2268,11 @@ fn render_analytics(data: &AnalyticsPayload, ctx: &AnalyticsCtx, off: i64) -> Ht
                     { if watchdog.is_some() {
                         html! {
                             <Chip tone={if wd_auto { "sage" } else { "muted" }} dot={wd_auto}>
-                                { if wd_auto { "Watchdog tự động" } else { "Watchdog đang tắt" } }
+                                { if wd_auto { "Canh gác tự động" } else { "Canh gác đang tắt" } }
                             </Chip>
                         }
                     } else {
-                        html! { <Chip tone="muted">{ "Chưa có watchdog" }</Chip> }
+                        html! { <Chip tone="muted">{ "Chưa có canh gác tự động" }</Chip> }
                     }}
                 </div>
                 { if let Some(meta) = wd_meta.filter(|m| !m.is_empty()) {
@@ -1853,7 +2293,7 @@ fn render_analytics(data: &AnalyticsPayload, ctx: &AnalyticsCtx, off: i64) -> Ht
                     disabled={*ctx.wd_busy}
                     onclick={ctx.on_watchdog.clone()}
                 >
-                    { if *ctx.wd_busy { "Đang chạy…" } else { "Chạy watchdog" } }
+                    { if *ctx.wd_busy { "Đang chạy…" } else { "Chạy canh gác tự động" } }
                 </button>
                 <button
                     type="button"
@@ -1861,7 +2301,7 @@ fn render_analytics(data: &AnalyticsPayload, ctx: &AnalyticsCtx, off: i64) -> Ht
                     disabled={*ctx.bm_busy}
                     onclick={ctx.on_benchmarks.clone()}
                 >
-                    { if *ctx.bm_busy { "Đang làm mới…" } else { "Làm mới benchmarks" } }
+                    { if *ctx.bm_busy { "Đang làm mới…" } else { "Làm mới kênh tham chiếu" } }
                 </button>
             </div>
             { if !ctx.err.is_empty() {
@@ -1880,10 +2320,12 @@ fn render_analytics(data: &AnalyticsPayload, ctx: &AnalyticsCtx, off: i64) -> Ht
         let kb = parse_iso_epoch_secs(&b.created_at).unwrap_or(i64::MIN);
         kb.cmp(&ka)
     });
+    // FIX-18: gộp bài học trùng category + gần nội dung thành 1 dòng kèm "×N".
+    let lesson_groups = group_learnings(&sorted_learnings);
     let learn_limit = if *ctx.learn_all {
-        sorted_learnings.len()
+        lesson_groups.len()
     } else {
-        LEARN_PREVIEW_LIMIT.min(sorted_learnings.len())
+        LEARN_PREVIEW_LIMIT.min(lesson_groups.len())
     };
     let mut categories: Vec<String> = sorted_learnings
         .iter()
@@ -1961,39 +2403,47 @@ fn render_analytics(data: &AnalyticsPayload, ctx: &AnalyticsCtx, off: i64) -> Ht
                     html! {}
                 }}
             </div>
-            { if sorted_learnings.is_empty() {
+            { if lesson_groups.is_empty() {
                 html! { <p class="ns-note">{ "Chưa có bài học nào. Thêm bài học đầu tiên ở trên." }</p> }
             } else {
                 html! {
                     <>
-                        { for sorted_learnings.iter().take(learn_limit).map(|item| html! {
-                            <div class="ns-feed-item" key={item.id.clone()}>
-                                <div class="ns-feed-head">
-                                    <Chip tone={category_tone(&item.category)}>{ category_label(&item.category) }</Chip>
-                                    <em class="ns-feed-date">{ date_cell(&item.created_at, off) }</em>
-                                    { if !item.episode_id.trim().is_empty() {
-                                        html! {
-                                            <AppLink
-                                                route={Route::EpisodeDetail { id: item.episode_id.clone() }}
-                                                class="ns-link"
-                                            >
-                                                { format!("Tập {} →", short_id(&item.episode_id)) }
-                                            </AppLink>
-                                        }
-                                    } else {
-                                        html! {}
-                                    }}
+                        { for lesson_groups.iter().take(learn_limit).map(|group| {
+                            let item = group.item;
+                            html! {
+                                <div class="ns-feed-item" key={item.id.clone()}>
+                                    <div class="ns-feed-head">
+                                        <Chip tone={category_tone(&item.category)}>{ category_label(&item.category) }</Chip>
+                                        { if group.count > 1 {
+                                            html! { <span class="ns-learn-count" title={format!("Bài học lặp lại {} lần", group.count)}>{ format!("×{}", group.count) }</span> }
+                                        } else {
+                                            html! {}
+                                        }}
+                                        <em class="ns-feed-date">{ date_cell(&item.created_at, off) }</em>
+                                        { if !item.episode_id.trim().is_empty() {
+                                            html! {
+                                                <AppLink
+                                                    route={Route::EpisodeDetail { id: item.episode_id.clone() }}
+                                                    class="ns-link"
+                                                >
+                                                    { format!("Tập {} →", short_id(&item.episode_id)) }
+                                                </AppLink>
+                                            }
+                                        } else {
+                                            html! {}
+                                        }}
+                                    </div>
+                                    <p class="ns-feed-text">{ &item.lesson }</p>
                                 </div>
-                                <p class="ns-feed-text">{ &item.lesson }</p>
-                            </div>
+                            }
                         })}
-                        { if sorted_learnings.len() > LEARN_PREVIEW_LIMIT {
+                        { if lesson_groups.len() > LEARN_PREVIEW_LIMIT {
                             html! {
                                 <button type="button" class="ns-link-btn" onclick={on_toggle_learn}>
                                     { if *ctx.learn_all {
                                         "Thu gọn".to_string()
                                     } else {
-                                        format!("Xem tất cả {} bài học", sorted_learnings.len())
+                                        format!("Xem tất cả {} bài học", lesson_groups.len())
                                     } }
                                 </button>
                             }
@@ -2047,16 +2497,14 @@ fn render_analytics(data: &AnalyticsPayload, ctx: &AnalyticsCtx, off: i64) -> Ht
                                     .diagnosis
                                     .learning_summary
                                     .as_deref()
-                                    .map(str::trim)
+                                    .map(learning_summary_label)
                                     .filter(|s| !s.is_empty())
-                                    .map(str::to_string)
                                     .or_else(|| {
                                         cp.diagnosis
                                             .recommended_action
                                             .as_deref()
-                                            .map(str::trim)
+                                            .map(recommended_action_label)
                                             .filter(|s| !s.is_empty())
-                                            .map(humanize_key)
                                     });
                                 let title = cp
                                     .episode_title
@@ -2190,7 +2638,7 @@ fn render_analytics(data: &AnalyticsPayload, ctx: &AnalyticsCtx, off: i64) -> Ht
         html! {
             <EmptyNote
                 title="Chưa có kênh tham chiếu"
-                hint={Some(AttrValue::from("Bấm “Làm mới benchmarks” để tải danh sách kênh tham chiếu."))}
+                hint={Some(AttrValue::from("Bấm “Làm mới kênh tham chiếu” để tải danh sách."))}
             />
         }
     } else {
@@ -2322,7 +2770,7 @@ fn render_analytics(data: &AnalyticsPayload, ctx: &AnalyticsCtx, off: i64) -> Ht
                     <span class="ns-eyebrow">{ format!("{} quyết định", decisions.len()) }</span>
                 </div>
                 { for decisions.iter().take(DECISION_LIMIT).map(|dec| {
-                    let rationale = truncate_chars(&dec.rationale, 180);
+                    let (rationale, raw_detail) = rationale_display(&dec.rationale);
                     html! {
                         <div class="ns-feed-item" key={dec.id.clone()}>
                             <div class="ns-feed-head">
@@ -2343,6 +2791,16 @@ fn render_analytics(data: &AnalyticsPayload, ctx: &AnalyticsCtx, off: i64) -> Ht
                             </div>
                             { if !rationale.is_empty() {
                                 html! { <p class="ns-feed-text">{ rationale }</p> }
+                            } else {
+                                html! {}
+                            }}
+                            { if let Some(raw) = raw_detail {
+                                html! {
+                                    <details class="ns-details">
+                                        <summary>{ "Chi tiết kỹ thuật" }</summary>
+                                        <p class="ns-details-body">{ raw }</p>
+                                    </details>
+                                }
                             } else {
                                 html! {}
                             }}
@@ -2385,6 +2843,8 @@ fn render_analytics(data: &AnalyticsPayload, ctx: &AnalyticsCtx, off: i64) -> Ht
     let ret_detail = retention
         .and_then(|r| r.detail.as_deref())
         .map(strip_decision_refs)
+        .filter(|s| !s.is_empty())
+        .map(|s| humanize_retention_detail(&s))
         .filter(|s| !s.is_empty())
         .map(|s| truncate_chars(&s, 180));
     let cmp_detail = competitors
@@ -2620,10 +3080,6 @@ mod tests {
         assert_eq!(publish_cell(None, 420), "—");
         assert_eq!(when_cell("2026-12-30T13:46:38+00:00", 420), "30/12 20:46");
         assert_eq!(when_cell("not-a-date", 420), "");
-        assert!(has_drop_cap("Victor Kane điều tra…"));
-        assert!(!has_drop_cap("# THE VICTOR KANE CHRONICLES"));
-        assert!(!has_drop_cap("> **Nguồn sự thật**"));
-        assert!(!has_drop_cap(""));
     }
 
     #[test]
@@ -2709,18 +3165,25 @@ mod tests {
     #[test]
     fn learnings_categories_and_tones() {
         assert_eq!(category_label(""), "Chung");
-        assert_eq!(category_label("needs_hook_fix"), "Cần sửa hook");
+        assert_eq!(category_label("needs_hook_fix"), "Cần sửa mở đầu");
+        assert_eq!(category_label("needs hook fix"), "Cần sửa mở đầu");
+        assert_eq!(category_label("low_distribution"), "Phân phối thấp");
+        assert_eq!(category_label("weak response"), "Phản hồi yếu");
+        assert_eq!(category_label("weak_response"), "Phản hồi yếu");
+        assert_eq!(category_label("retention"), "Giữ chân");
         assert_eq!(category_tone("cadence"), "steel");
         assert_eq!(category_tone("content_strategy"), "violet");
         assert_eq!(category_tone("packaging"), "gold");
         assert_eq!(category_tone("retention"), "sage");
         assert_eq!(category_tone("needs_hook_fix"), "ember");
+        assert_eq!(category_tone("weak response"), "ember");
         assert_eq!(category_tone("other"), "muted");
     }
 
     #[test]
     fn verdicts_decisions_and_states_have_vietnamese_copy() {
         assert_eq!(verdict_display("pass"), ("Đạt".to_string(), "sage"));
+        assert_eq!(verdict_display("approve"), ("Đạt".to_string(), "sage"));
         assert_eq!(verdict_display("warning"), ("Cần chỉnh".to_string(), "gold"));
         assert_eq!(verdict_display("fail"), ("Chưa đạt".to_string(), "ember"));
         assert_eq!(decision_type_label("strategy_update"), "Cập nhật chiến lược");
@@ -2729,9 +3192,141 @@ mod tests {
         assert_eq!(state_label("ok").0, "Ổn");
         assert_eq!(state_label("weird_state").0, "Chưa rõ");
         assert_eq!(health_display(Some("monitoring")), ("Đang theo dõi".to_string(), "steel"));
-        assert_eq!(health_display(Some("needs_hook_fix")), ("Cần sửa hook".to_string(), "ember"));
-        assert_eq!(health_display(Some("low_distribution")), ("Phân phối yếu".to_string(), "gold"));
+        assert_eq!(health_display(Some("needs_hook_fix")), ("Cần sửa mở đầu".to_string(), "ember"));
+        assert_eq!(health_display(Some("low_distribution")), ("Phân phối thấp".to_string(), "gold"));
+        assert_eq!(health_display(Some("weak response")), ("Phản hồi yếu".to_string(), "ember"));
         assert_eq!(health_display(None), ("—".to_string(), "muted"));
+    }
+
+    #[test]
+    fn lore_blocks_parse_headings_paragraphs_lists_quotes_tables() {
+        let raw = "# Kênh kinh dị\n\nGiới thiệu **đậm** và *nghiêng*.\nDòng nối tiếp.\n\n- Một\n- Hai\n\n1. Đầu\n2. Sau\n\n> Trích dẫn\n> Dòng hai\n\n| Tên | Vai |\n|---|:---:|\n| Victor | Chính |\n| Mara | Phụ |\n";
+        let blocks = parse_lore_blocks(raw);
+        assert_eq!(
+            blocks,
+            vec![
+                LoreBlock::Heading { level: 1, text: "Kênh kinh dị".to_string() },
+                LoreBlock::Para("Giới thiệu **đậm** và *nghiêng*. Dòng nối tiếp.".to_string()),
+                LoreBlock::Bullet(vec!["Một".to_string(), "Hai".to_string()]),
+                LoreBlock::Numbered(vec!["Đầu".to_string(), "Sau".to_string()]),
+                LoreBlock::Quote(vec!["Trích dẫn".to_string(), "Dòng hai".to_string()]),
+                LoreBlock::Table(vec![
+                    vec!["Tên".to_string(), "Vai".to_string()],
+                    vec!["Victor".to_string(), "Chính".to_string()],
+                    vec!["Mara".to_string(), "Phụ".to_string()],
+                ]),
+            ]
+        );
+        assert!(parse_lore_blocks("").is_empty());
+        assert!(parse_lore_blocks("  \n\n ").is_empty());
+        assert_eq!(
+            parse_lore_blocks("### Sub ###"),
+            vec![LoreBlock::Heading { level: 3, text: "Sub".to_string() }]
+        );
+        // Không phải bảng khi thiếu separator.
+        assert_eq!(
+            parse_lore_blocks("a | b\nc | d"),
+            vec![LoreBlock::Para("a | b c | d".to_string())]
+        );
+    }
+
+    #[test]
+    fn inline_segments_handle_bold_italic_code_and_snake_case() {
+        assert_eq!(
+            inline_segments("A **B** *C* `D` _E_ snake_case"),
+            vec![
+                InlineSeg::Text("A ".to_string()),
+                InlineSeg::Bold("B".to_string()),
+                InlineSeg::Text(" ".to_string()),
+                InlineSeg::Italic("C".to_string()),
+                InlineSeg::Text(" ".to_string()),
+                InlineSeg::Code("D".to_string()),
+                InlineSeg::Text(" ".to_string()),
+                InlineSeg::Italic("E".to_string()),
+                InlineSeg::Text(" snake_case".to_string()),
+            ]
+        );
+        assert_eq!(inline_segments("**mở**"), vec![InlineSeg::Bold("mở".to_string())]);
+        assert_eq!(inline_segments("a ** b"), vec![InlineSeg::Text("a ** b".to_string())]);
+        assert_eq!(inline_segments(""), Vec::<InlineSeg>::new());
+    }
+
+    #[test]
+    fn rationale_and_retention_detail_are_humanised() {
+        assert_eq!(
+            rationale_display("Operator updated studio configuration via /settings UI"),
+            (
+                "Nguồn: thao tác cấu hình".to_string(),
+                Some("Operator updated studio configuration via /settings UI".to_string())
+            )
+        );
+        assert_eq!(rationale_display("  "), (String::new(), None));
+        assert_eq!(
+            rationale_display("Đổi hướng hình ảnh"),
+            ("Ghi chú: Đổi hướng hình ảnh".to_string(), None)
+        );
+        let detail = "Đã nối khép kín vào prompt kịch bản Mode C (D-127). YouTube Analytics trả biểu đồ audienceWatchRatio sau ~24h Public.";
+        let out = humanize_retention_detail(&strip_decision_refs(detail));
+        assert!(!out.contains("audienceWatchRatio"), "{out}");
+        assert!(!out.contains("Public"), "{out}");
+        assert!(out.contains("tỷ lệ xem trung bình mỗi khán giả"), "{out}");
+        assert!(out.contains("24h công khai"), "{out}");
+    }
+
+    #[test]
+    fn checkpoint_action_and_summary_labels_are_vietnamese() {
+        assert_eq!(
+            recommended_action_label("continue_monitoring_next_checkpoint"),
+            "Tiếp tục theo dõi ở checkpoint sau"
+        );
+        assert_eq!(
+            recommended_action_label("refresh_packaging_and_topic_seo"),
+            "Làm mới đóng gói & SEO chủ đề"
+        );
+        assert_eq!(recommended_action_label("audit_opening_hook_30s"), "Rà soát 30 giây mở đầu");
+        assert_eq!(
+            learning_summary_label("At 12h, collected baseline metrics (0 views); re-evaluate at next checkpoint."),
+            "Đã thu chỉ số nền; đánh giá lại ở checkpoint sau."
+        );
+        assert!(learning_summary_label("At 24h public, video stalled at 0 views (0 tracked impressions) -> rework thumbnail contrast, title hook & SEO keywords.").contains("chững lại"));
+        assert!(learning_summary_label("At 48h, severe early drop-off (AVP 4.9% across 6 views) -> tighten opening 15-30s hook & visual motion.").contains("mở đầu"));
+        assert_eq!(learning_summary_label("Đã ổn định."), "Đã ổn định.");
+        assert!(!learning_summary_label("Some unknown English sentence").contains("English"));
+        assert_eq!(learning_summary_label(""), "");
+    }
+
+    #[test]
+    fn lesson_groups_merge_duplicates_and_near_matches() {
+        let mk = |id: &str, cat: &str, lesson: &str, at: &str| AnalyticsLearning {
+            id: id.to_string(),
+            episode_id: "e1".to_string(),
+            category: cat.to_string(),
+            lesson: lesson.to_string(),
+            created_at: at.to_string(),
+        };
+        let a = mk("1", "low_distribution", "Rework thumbnail contrast; title hook & SEO keywords.", "2026-12-30T10:00:00Z");
+        let b = mk("2", "low_distribution", "rework thumbnail contrast, title hook & SEO keywords", "2026-12-29T10:00:00Z");
+        let c = mk("3", "retention", "AVP 4.9% across 6 views", "2026-12-28T10:00:00Z");
+        let d = mk("4", "retention", "AVP 5.3% across 9 views", "2026-12-27T10:00:00Z");
+        let e = mk("5", "retention", "AVP 4.9% across 6 views", "2026-12-26T10:00:00Z");
+        let all = [&a, &b, &c, &d, &e];
+        let groups = group_learnings(&all);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].item.id, "1");
+        assert_eq!(groups[0].count, 2);
+        assert_eq!(groups[1].item.id, "3");
+        assert_eq!(groups[1].count, 3);
+        assert!(group_learnings(&[]).is_empty());
+    }
+
+    #[test]
+    fn last_path_segment_handles_windows_and_unix_paths() {
+        assert_eq!(last_path_segment(r"F:\truyen_ma\nightmare_studio\assets\music"), "music");
+        assert_eq!(last_path_segment("/var/lib/music/"), "music");
+        assert_eq!(last_path_segment("music"), "music");
+        assert_eq!(last_path_segment(""), "");
+        assert_eq!(lore_source_label("description"), "Mô tả kênh");
+        assert_eq!(lore_source_label("brand_bible"), "Lore kênh");
     }
 
     #[test]
