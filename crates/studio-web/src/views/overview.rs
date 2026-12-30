@@ -142,7 +142,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
+pub(crate) fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;
@@ -157,7 +157,7 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 }
 
 /// Parse ISO-8601 `YYYY-MM-DDTHH:MM[:SS[.fff]](Z|±HH:MM)` into epoch seconds (UTC).
-fn parse_iso_epoch_secs(raw: &str) -> Option<i64> {
+pub(crate) fn parse_iso_epoch_secs(raw: &str) -> Option<i64> {
     let s = raw.trim();
     let (date_part, time_part) = s.split_once('T').or_else(|| s.split_once(' '))?;
     let mut d = date_part.split('-');
@@ -197,12 +197,12 @@ fn parse_iso_epoch_secs(raw: &str) -> Option<i64> {
     Some(days * 86_400 + hh * 3600 + mm * 60 + ss - offset_min * 60)
 }
 
-fn hhmm_local(epoch_secs: i64, offset_min: i64) -> String {
+pub(crate) fn hhmm_local(epoch_secs: i64, offset_min: i64) -> String {
     let sod = (epoch_secs + offset_min * 60).rem_euclid(86_400);
     format!("{:02}:{:02}", sod / 3600, (sod % 3600) / 60)
 }
 
-fn ddmm_local(epoch_secs: i64, offset_min: i64) -> String {
+pub(crate) fn ddmm_local(epoch_secs: i64, offset_min: i64) -> String {
     let days = (epoch_secs + offset_min * 60).div_euclid(86_400);
     let (_, month, day) = civil_from_days(days);
     format!("{day:02}/{month:02}")
@@ -262,7 +262,7 @@ fn mode_time_text(enabled: bool, next_run_at: Option<&str>, now_secs: i64, offse
 
 /// Humanize a `blocked_reason` (`flow_quota_wait:<kind>:<until_epoch>` → Vietnamese).
 /// Unknown reasons pass through unchanged; empty → None.
-fn humanize_blocker(reason: &str, now_secs: i64) -> Option<String> {
+pub(crate) fn humanize_blocker(reason: &str, now_secs: i64) -> Option<String> {
     let raw = reason.trim();
     if raw.is_empty() {
         return None;
@@ -305,7 +305,7 @@ fn in_pipeline_count(counts: &HashMap<String, u64>) -> u64 {
         .sum()
 }
 
-fn short_id(id: &str) -> &str {
+pub(crate) fn short_id(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }
 
@@ -325,21 +325,21 @@ fn attn_row(count: u64, tone: &'static str, title: String, sub: &str, href: &str
 }
 
 #[cfg(target_arch = "wasm32")]
-fn now_epoch_secs() -> i64 {
+pub(crate) fn now_epoch_secs() -> i64 {
     (js_sys::Date::now() / 1000.0).floor() as i64
 }
 #[cfg(not(target_arch = "wasm32"))]
-fn now_epoch_secs() -> i64 {
+pub(crate) fn now_epoch_secs() -> i64 {
     0
 }
 
 /// Minutes east of UTC for the viewer's local timezone (VN = 420).
 #[cfg(target_arch = "wasm32")]
-fn local_offset_minutes() -> i64 {
+pub(crate) fn local_offset_minutes() -> i64 {
     -(js_sys::Date::new_0().get_timezone_offset() as i64)
 }
 #[cfg(not(target_arch = "wasm32"))]
-fn local_offset_minutes() -> i64 {
+pub(crate) fn local_offset_minutes() -> i64 {
     420
 }
 

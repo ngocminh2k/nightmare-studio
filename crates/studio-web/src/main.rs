@@ -20,6 +20,7 @@ use components::ui::noir::{EmptyNote, PageHead};
 use routes::Route;
 use views::analytics::AnalyticsView;
 use views::bible::BibleView;
+use views::episode_detail::EpisodeDetailView;
 use views::episodes::EpisodesView;
 use views::library::LibraryView;
 use views::overview::OverviewView;
@@ -34,12 +35,7 @@ fn switch(route: Route) -> Html {
     match route {
         Route::Overview => html! { <OverviewView /> },
         Route::Episodes => html! { <EpisodesView /> },
-        Route::EpisodeDetail { id } => html! {
-            <>
-                <PageHead title="Tập" sub={Some(AttrValue::from(format!("Mã tập: {id}")))} />
-                <EmptyNote title={AttrValue::from(format!("Chi tiết tập {id} sẽ có ở bước tiếp theo"))} />
-            </>
-        },
+        Route::EpisodeDetail { id } => html! { <EpisodeDetailView id={id} /> },
         Route::Schedule => html! { <ScheduleView /> },
         Route::Channel => html! {
             <>

@@ -1,6 +1,7 @@
 pub mod analytics;
 pub mod bible;
 pub mod control;
+pub mod episode_detail;
 pub mod episodes;
 pub mod library;
 pub mod mode_a;

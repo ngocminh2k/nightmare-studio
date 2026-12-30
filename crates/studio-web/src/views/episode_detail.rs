@@ -1,0 +1,2083 @@
+//! Tập chi tiết (`/episodes/:id`) — "Tập": tiến trình, storyboard quanh scene đang làm,
+//! ảnh, video, giọng đọc, QC & duyệt, chỉ số và nhật ký (mockup 02).
+//!
+//! Data sources (live, no hardcoded numbers):
+//! - `GET /api/episodes/{id}/review`          → episode, media, acting_direction, verdict,
+//!   packaging_review, checkpoints, reviews, decisions, jobs, activity, agent_tasks (30s poll)
+//! - `GET /api/episodes/{id}/storyboard-view` → scene-level ảnh/video + narration (Mode A)
+//! - `GET /api/control`                       → fallback header khi review lỗi + nhận diện id lạ
+//!
+//! Hành động: duyệt & phát hành (`POST .../reviews` gate "final" rồi `POST .../youtube/publish`),
+//! tiếp tục sản xuất (`POST .../resume`), duyệt ảnh (gate "assets"), yêu cầu sửa (kèm ghi chú),
+//! xoá tập (`DELETE .../episodes/{id}`).
+
+use gloo_events::EventListener;
+use serde::Serialize;
+use serde_json::Value;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::spawn_local;
+use web_sys::{HtmlElement, HtmlTextAreaElement, KeyboardEvent};
+use yew::prelude::*;
+use yew_router::prelude::use_navigator;
+
+use crate::api::{delete_json, post_json, use_query_param, use_resource};
+use crate::components::app_shell::AppLink;
+use crate::components::ui::noir::{Chip, EmptyNote, ErrorNote, LoadingNote, StatusChip};
+use crate::format::{format_vn_int, label_for, label_for_job, quota_wait_parts};
+use crate::mode_a::{StoryboardScene, StoryboardView};
+use crate::routes::Route;
+use crate::types::{
+    ActivityEntry, ControlPayload, Episode, EpisodeBrief, Job, Review, ReviewPayload,
+};
+use crate::views::episodes::mode_chip;
+use crate::views::overview::{
+    civil_from_days, ddmm_local, hhmm_local, humanize_blocker, local_offset_minutes,
+    now_epoch_secs, parse_iso_epoch_secs, short_id,
+};
+
+// ── pure helpers (unit-tested on host) ──────────────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    Overview,
+    Storyboard,
+    Images,
+    Video,
+    Voice,
+    Qc,
+}
+
+impl Tab {
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Overview => "tongquan",
+            Self::Storyboard => "storyboard",
+            Self::Images => "anh",
+            Self::Video => "video",
+            Self::Voice => "gioongdoc",
+            Self::Qc => "qc",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Tổng quan",
+            Self::Storyboard => "Storyboard",
+            Self::Images => "Ảnh",
+            Self::Video => "Video",
+            Self::Voice => "Giọng đọc",
+            Self::Qc => "QC",
+        }
+    }
+
+    fn from_param(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "storyboard" => Self::Storyboard,
+            "anh" | "images" => Self::Images,
+            "video" => Self::Video,
+            "gioongdoc" | "voice" => Self::Voice,
+            "qc" | "review" => Self::Qc,
+            _ => Self::Overview,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SbFilter {
+    All,
+    MissingImage,
+    MissingVideo,
+    Manual,
+}
+
+impl SbFilter {
+    const ALL: [SbFilter; 4] = [
+        Self::All,
+        Self::MissingImage,
+        Self::MissingVideo,
+        Self::Manual,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "Tất cả",
+            Self::MissingImage => "Thiếu ảnh",
+            Self::MissingVideo => "Thiếu video",
+            Self::Manual => "Cần thủ công",
+        }
+    }
+
+    fn matches(self, s: &StoryboardScene) -> bool {
+        match self {
+            Self::All => true,
+            Self::MissingImage => usable_image(s).is_none(),
+            Self::MissingVideo => usable_video(s).is_none(),
+            Self::Manual => s.needs_manual,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StageState {
+    Done,
+    Active,
+    Blocked,
+    Pending,
+}
+
+impl StageState {
+    fn class(self) -> &'static str {
+        match self {
+            Self::Done => "ns-done",
+            Self::Active => "ns-active",
+            Self::Blocked => "ns-blocked",
+            Self::Pending => "ns-pending",
+        }
+    }
+}
+
+/// 7 bước tiến trình của tập: Viết lời · Storyboard · Ảnh · Audio · Video · Dựng final · Đóng gói.
+fn stage_steps(
+    status: &str,
+    blocked_reason: &str,
+    sb: Option<&StoryboardView>,
+    episode_scene_count: u64,
+) -> Vec<(&'static str, String, StageState)> {
+    use StageState::*;
+    const NAMES: [&str; 7] = [
+        "Viết lời",
+        "Storyboard",
+        "Ảnh",
+        "Audio",
+        "Video",
+        "Dựng final",
+        "Đóng gói",
+    ];
+    let mut states: [StageState; 7] = match status {
+        "rewritten" | "script_approved" => [Done, Active, Pending, Pending, Pending, Pending, Pending],
+        "awaiting_script_review" => [Done, Blocked, Pending, Pending, Pending, Pending, Pending],
+        "storyboarded" => [Done, Done, Active, Pending, Pending, Pending, Pending],
+        "awaiting_asset_review" => [Done, Done, Blocked, Pending, Pending, Pending, Pending],
+        "assets_approved" => [Done, Done, Active, Pending, Pending, Pending, Pending],
+        "assets_ready" => [Done, Done, Done, Active, Pending, Pending, Pending],
+        "audio_ready" => [Done, Done, Done, Done, Active, Pending, Pending],
+        "video_ready" => [Done, Done, Done, Done, Done, Active, Pending],
+        "awaiting_final_review" => [Done, Done, Done, Done, Done, Done, Blocked],
+        "final_approved" | "completed" => [Done, Done, Done, Done, Done, Done, Active],
+        "published" => [Done, Done, Done, Done, Done, Done, Done],
+        "failed" | "error" | "blocked" => [Active, Pending, Pending, Pending, Pending, Pending, Pending],
+        // discovered / selected / script_ready / lạ → chưa bước nào chạy.
+        _ => [Pending; 7],
+    };
+
+    let sb_ctx = sb
+        .map(|v| {
+            let t = v.total_scenes;
+            (
+                t.saturating_sub(v.missing_image_count),
+                t,
+                t.saturating_sub(v.missing_video_count),
+            )
+        })
+        .filter(|(_, t, _)| *t > 0);
+    if let Some((img_done, total, vid_done)) = sb_ctx {
+        if states[1] == Active {
+            states[1] = Done;
+        }
+        if states[2] == Active {
+            states[2] = if img_done == total { Done } else { Active };
+        }
+        if states[4] == Active {
+            states[4] = if vid_done == total { Done } else { Active };
+        }
+    }
+
+    let quota = quota_wait_parts(blocked_reason);
+    let failure = matches!(status, "failed" | "error" | "blocked")
+        || (!blocked_reason.trim().is_empty() && quota.is_none());
+    let mut blocked_text = "chờ";
+    if let Some((kind, _)) = quota {
+        let idx = if kind == "video" { 4 } else { 2 };
+        states[idx] = Blocked;
+        blocked_text = "chờ quota";
+    } else if failure {
+        let idx = states.iter().position(|s| *s != Done).unwrap_or(6);
+        states[idx] = Blocked;
+        blocked_text = if matches!(status, "failed" | "error") {
+            "lỗi"
+        } else {
+            "bị chặn"
+        };
+    } else if states.contains(&Blocked) {
+        blocked_text = "chờ duyệt";
+    }
+
+    let scene_n = sb_ctx.map(|(_, t, _)| t).unwrap_or(episode_scene_count);
+    let img_sub = sb_ctx.map(|(d, t, _)| format!("{d}/{t} ảnh"));
+    let vid_sub = sb_ctx.map(|(_, t, d)| format!("{d}/{t} video"));
+    let sub_for = |i: usize, state: StageState| -> String {
+        match state {
+            Blocked => blocked_text.to_string(),
+            Pending => match i {
+                5 => "EDL".to_string(),
+                6 => "SEO".to_string(),
+                _ => "chờ".to_string(),
+            },
+            Done => match i {
+                1 if scene_n > 0 => format!("{scene_n} scene"),
+                2 => img_sub.clone().unwrap_or_else(|| "xong".to_string()),
+                4 => vid_sub.clone().unwrap_or_else(|| "xong".to_string()),
+                5 => "EDL".to_string(),
+                _ => "xong".to_string(),
+            },
+            Active => match i {
+                0 => "đang viết".to_string(),
+                1 => {
+                    if scene_n > 0 {
+                        format!("{scene_n} scene")
+                    } else {
+                        "đang chia".to_string()
+                    }
+                }
+                2 => img_sub.clone().unwrap_or_else(|| "đang tạo".to_string()),
+                3 => "đang tạo".to_string(),
+                4 => vid_sub.clone().unwrap_or_else(|| "đang render".to_string()),
+                5 => "EDL".to_string(),
+                _ => "SEO".to_string(),
+            },
+        }
+    };
+    NAMES
+        .iter()
+        .enumerate()
+        .map(|(i, name)| (*name, sub_for(i, states[i]), states[i]))
+        .collect()
+}
+
+fn usable_image(scene: &StoryboardScene) -> Option<&str> {
+    scene
+        .image_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && !scene.image_missing)
+}
+
+fn usable_video(scene: &StoryboardScene) -> Option<&str> {
+    scene
+        .video_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && !scene.video_missing)
+}
+
+fn image_chip(scene: &StoryboardScene) -> (&'static str, &'static str) {
+    if scene.needs_manual {
+        ("Chờ duyệt", "gold")
+    } else if usable_image(scene).is_some() {
+        ("Ảnh xong", "sage")
+    } else {
+        ("Thiếu ảnh", "gold")
+    }
+}
+
+fn video_chip(scene: &StoryboardScene) -> (&'static str, &'static str) {
+    if usable_video(scene).is_some() {
+        ("Video xong", "sage")
+    } else {
+        ("Video chờ", "muted")
+    }
+}
+
+/// Cắt lời dẫn còn tối đa `max_chars` ký tự, dừng ở ranh giới từ, thêm "…".
+fn truncate_excerpt(text: &str, max_chars: usize) -> String {
+    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() <= max_chars {
+        return clean;
+    }
+    let limit = max_chars.saturating_sub(1);
+    let mut out = String::new();
+    let mut len = 0usize;
+    for word in clean.split(' ') {
+        let wlen = word.chars().count();
+        let extra = if out.is_empty() { wlen } else { wlen + 1 };
+        if len + extra > limit {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+        len += extra;
+    }
+    if out.is_empty() {
+        out = clean.chars().take(limit).collect();
+    }
+    out.push('…');
+    out
+}
+
+fn scene_incomplete(s: &StoryboardScene) -> bool {
+    usable_image(s).is_none() || usable_video(s).is_none()
+}
+
+fn focus_scene_number(scenes: &[StoryboardScene]) -> Option<i64> {
+    scenes
+        .iter()
+        .find(|s| scene_incomplete(s))
+        .map(|s| s.scene_number)
+}
+
+/// Các scene quanh scene chưa xong đầu tiên (hoặc `count` scene cuối nếu mọi scene đã xong).
+fn pick_focus_scenes(scenes: &[StoryboardScene], count: usize) -> Vec<&StoryboardScene> {
+    if scenes.is_empty() || count == 0 {
+        return Vec::new();
+    }
+    let n = scenes.len();
+    let take = count.min(n);
+    let start = match scenes.iter().position(scene_incomplete) {
+        Some(f) => f.saturating_sub(1).min(n - take),
+        None => n - take,
+    };
+    scenes[start..start + take].iter().collect()
+}
+
+fn gate_label(gate: &str) -> &str {
+    match gate {
+        "script" => "Kịch bản",
+        "assets" => "Storyboard · Ảnh",
+        "final" => "Bản cuối",
+        "operator_feedback" => "Góp ý vận hành",
+        other => other,
+    }
+}
+
+fn decision_label(decision: &str) -> &str {
+    match decision {
+        "approved" => "Đã duyệt",
+        "changes_requested" => "Yêu cầu sửa",
+        other => other,
+    }
+}
+
+const GATES: [&str; 3] = ["script", "assets", "final"];
+
+/// (số cổng đã duyệt, tổng số cổng) từ lịch sử reviews.
+fn gate_progress(reviews: &[Review]) -> (usize, usize) {
+    let approved = GATES
+        .iter()
+        .filter(|g| {
+            reviews
+                .iter()
+                .any(|r| r.gate == **g && r.decision == "approved")
+        })
+        .count();
+    (approved, GATES.len())
+}
+
+fn pending_gates(reviews: &[Review]) -> Vec<&'static str> {
+    GATES
+        .iter()
+        .filter(|g| {
+            !reviews
+                .iter()
+                .any(|r| r.gate == **g && r.decision == "approved")
+        })
+        .map(|g| gate_label(g))
+        .collect()
+}
+
+fn date_dmy(iso: &str, offset_min: i64) -> String {
+    let Some(epoch) = parse_iso_epoch_secs(iso) else {
+        return "—".to_string();
+    };
+    let days = (epoch + offset_min * 60).div_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    format!("{d:02}/{m:02}/{y:04}")
+}
+
+fn time_label(iso: &str, offset_min: i64) -> String {
+    let Some(epoch) = parse_iso_epoch_secs(iso) else {
+        return "—".to_string();
+    };
+    format!("{} {}", hhmm_local(epoch, offset_min), ddmm_local(epoch, offset_min))
+}
+
+fn format_duration(secs: f64) -> String {
+    if !secs.is_finite() || secs < 0.0 {
+        return "—".to_string();
+    }
+    let total = secs.round() as i64;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+fn format_cost(cost: Option<f64>) -> String {
+    match cost {
+        Some(c) if c.is_finite() => format!("${c:.2}"),
+        _ => "—".to_string(),
+    }
+}
+
+fn format_scene_duration(d: Option<f64>) -> String {
+    match d {
+        Some(v) if v.is_finite() && v >= 0.0 => format!("{v:.1}s"),
+        _ => "—".to_string(),
+    }
+}
+
+fn frame_variant(scene_number: i64) -> &'static str {
+    match scene_number.rem_euclid(4) {
+        0 => "ns-f2",
+        1 => "ns-f3",
+        2 => "ns-f4",
+        _ => "ns-f5",
+    }
+}
+
+fn resumable_status(status: &str) -> bool {
+    matches!(status, "audio_ready" | "assets_ready" | "failed")
+}
+
+fn publishable_status(status: &str) -> bool {
+    matches!(status, "awaiting_final_review" | "final_approved" | "completed")
+}
+
+/// Heuristic class for a log row: sự cố → `ns-warn`, hoàn tất → `ns-ok`.
+fn log_tone(level: &str, message: &str) -> &'static str {
+    let combined = format!("{level} {message}").to_lowercase();
+    const WARN: [&str; 7] = ["blocked", "fail", "error", "quota", "throttle", "cancel", "unusual"];
+    const OK: [&str; 8] = [
+        "approved",
+        "completed",
+        "finished",
+        "quality_gate",
+        "published",
+        "success",
+        "ready",
+        "pass",
+    ];
+    if WARN.iter().any(|k| combined.contains(k)) {
+        "ns-warn"
+    } else if OK.iter().any(|k| combined.contains(k)) {
+        "ns-ok"
+    } else {
+        ""
+    }
+}
+
+fn score_value(v: &Value) -> String {
+    match v.as_f64() {
+        Some(n) => format!("{n:.1}"),
+        None => v.to_string(),
+    }
+}
+
+fn kv_row(label: &str, value: String, class: Option<&'static str>) -> Html {
+    html! {
+        <li>
+            <span>{ label.to_string() }</span>
+            <b class={classes!(class)}>{ value }</b>
+        </li>
+    }
+}
+
+fn frame_html(scene: &StoryboardScene) -> Html {
+    if let Some(url) = usable_image(scene) {
+        html! {
+            <div class="ns-frame ns-scene-img">
+                <img
+                    src={url.to_string()}
+                    alt={format!("Ảnh scene {}", scene.scene_number)}
+                    loading="lazy"
+                />
+            </div>
+        }
+    } else {
+        html! {
+            <div class={classes!("ns-frame", frame_variant(scene.scene_number))}>
+                <span>{ format!("scene {}", scene.scene_number) }</span>
+            </div>
+        }
+    }
+}
+
+fn scene_card(scene: &StoryboardScene) -> Html {
+    let (img_label, img_tone) = image_chip(scene);
+    let (vid_label, vid_tone) = video_chip(scene);
+    html! {
+        <article class="ns-card ns-scene" key={scene.scene_number}>
+            { frame_html(scene) }
+            <div class="ns-scene-body">
+                <div class="ns-scene-top">
+                    <span class="ns-scene-no">{ format!("SCENE {}", scene.scene_number) }</span>
+                    <span class="ns-scene-dur">{ format_scene_duration(scene.duration_seconds) }</span>
+                </div>
+                <p class="ns-scene-text">{ truncate_excerpt(&scene.narration, 180) }</p>
+                <div class="ns-scene-foot">
+                    <Chip tone={AttrValue::from(img_tone)}>{ img_label }</Chip>
+                    <Chip tone={AttrValue::from(vid_tone)}>{ vid_label }</Chip>
+                </div>
+            </div>
+        </article>
+    }
+}
+
+fn image_tile(scene: &StoryboardScene) -> Html {
+    let (label, tone) = image_chip(scene);
+    html! {
+        <article class="ns-card ns-scene" key={scene.scene_number}>
+            { frame_html(scene) }
+            <div class="ns-scene-body" style="padding:8px 10px 10px">
+                <div class="ns-scene-top">
+                    <span class="ns-scene-no">{ format!("SCENE {}", scene.scene_number) }</span>
+                    <Chip tone={AttrValue::from(tone)}>{ label }</Chip>
+                </div>
+            </div>
+        </article>
+    }
+}
+
+fn video_tile(scene: &StoryboardScene) -> Html {
+    let (label, tone) = video_chip(scene);
+    html! {
+        <article class="ns-card ns-scene" key={scene.scene_number}>
+            { if let Some(url) = usable_video(scene) {
+                html! { <video class="ns-video" controls={true} preload="none" src={url.to_string()}></video> }
+            } else {
+                html! {
+                    <div class={classes!("ns-frame", frame_variant(scene.scene_number))}>
+                        <span>{ format!("scene {}", scene.scene_number) }</span>
+                    </div>
+                }
+            }}
+            <div class="ns-scene-body">
+                <div class="ns-scene-top">
+                    <span class="ns-scene-no">{ format!("SCENE {}", scene.scene_number) }</span>
+                    <span class="ns-scene-dur">{ format_scene_duration(scene.duration_seconds) }</span>
+                </div>
+                <div class="ns-scene-foot">
+                    <Chip tone={AttrValue::from(tone)}>{ label }</Chip>
+                </div>
+            </div>
+        </article>
+    }
+}
+
+fn storyboard_unavailable(mode: Option<&str>, loading: bool, err: &str) -> Html {
+    if loading && err.is_empty() {
+        return html! { <LoadingNote /> };
+    }
+    if err.is_empty() {
+        return html! {};
+    }
+    if matches!(mode, Some(m) if m != "flow") {
+        return html! {
+            <EmptyNote
+                title="Không có storyboard chi tiết cho mode này"
+                hint={Some(AttrValue::from("Endpoint storyboard-view chỉ hỗ trợ tập Mode A · Flow."))}
+            />
+        };
+    }
+    html! { <ErrorNote message={AttrValue::from(err.to_string())} /> }
+}
+
+fn tab_anchor(t: Tab, active: Tab, small: Option<String>, on_pick: &Callback<Tab>) -> Html {
+    let is_on = t == active;
+    let onclick = {
+        let on_pick = on_pick.clone();
+        Callback::from(move |e: MouseEvent| {
+            e.prevent_default();
+            on_pick.emit(t);
+        })
+    };
+    html! {
+        <a
+            href={format!("?tab={}", t.slug())}
+            class={classes!(is_on.then_some("ns-on"))}
+            role="tab"
+            aria-selected={is_on.to_string()}
+            onclick={onclick}
+        >
+            { t.label() }
+            { if let Some(s) = small { html! { <small>{ s }</small> } } else { html! {} }}
+        </a>
+    }
+}
+
+fn click_of(cb: &Callback<()>) -> Callback<MouseEvent> {
+    let cb = cb.clone();
+    Callback::from(move |_: MouseEvent| cb.emit(()))
+}
+
+fn is_typing_target() -> bool {
+    let Some(active) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.active_element())
+    else {
+        return false;
+    };
+    let tag = active.tag_name().to_ascii_lowercase();
+    if matches!(tag.as_str(), "input" | "textarea" | "select") {
+        return true;
+    }
+    active
+        .dyn_ref::<HtmlElement>()
+        .map(|el| el.is_content_editable())
+        .unwrap_or(false)
+}
+
+#[derive(Serialize)]
+struct GateReviewBody {
+    gate: String,
+    decision: String,
+    note: String,
+}
+
+#[derive(Serialize)]
+struct PublishBody {
+    thumbnail_variant: &'static str,
+    title_variant: &'static str,
+    privacy: &'static str,
+    schedule_vn_hour: u32,
+}
+
+#[derive(Serialize)]
+struct ResumeBody {
+    approve_all: bool,
+}
+
+/// Bộ handle dùng chung cho các nút gửi review (QC, duyệt ảnh).
+#[derive(Clone)]
+struct ReviewActions {
+    id: String,
+    busy: UseStateHandle<String>,
+    error: UseStateHandle<String>,
+    notice: UseStateHandle<String>,
+    refreshers: Vec<Callback<()>>,
+}
+
+impl ReviewActions {
+    fn review(
+        &self,
+        gate: &'static str,
+        decision: &'static str,
+        note: Option<UseStateHandle<String>>,
+        default_note: &'static str,
+    ) -> Callback<()> {
+        let ctx = self.clone();
+        Callback::from(move |()| {
+            if !ctx.busy.is_empty() {
+                return;
+            }
+            let typed = note
+                .as_ref()
+                .map(|n| n.trim().to_string())
+                .unwrap_or_default();
+            let text = if typed.is_empty() {
+                default_note.to_string()
+            } else {
+                typed
+            };
+            if decision == "changes_requested" && text.trim().is_empty() {
+                ctx.error
+                    .set("Vui lòng nhập ghi chú cho yêu cầu sửa.".to_string());
+                return;
+            }
+            let id = ctx.id.clone();
+            let busy = ctx.busy.clone();
+            let error = ctx.error.clone();
+            let notice = ctx.notice.clone();
+            let refreshers = ctx.refreshers.clone();
+            let body = GateReviewBody {
+                gate: gate.to_string(),
+                decision: decision.to_string(),
+                note: text,
+            };
+            busy.set(format!("review:{gate}"));
+            error.set(String::new());
+            notice.set(String::new());
+            spawn_local(async move {
+                match post_json::<_, Value>(&format!("episodes/{id}/reviews"), &body).await {
+                    Ok(_) => notice.set(if decision == "approved" {
+                        format!("Đã duyệt: {}.", gate_label(gate))
+                    } else {
+                        format!("Đã gửi yêu cầu sửa: {}.", gate_label(gate))
+                    }),
+                    Err(err) => error.set(err),
+                }
+                for r in refreshers {
+                    r.emit(());
+                }
+                busy.set(String::new());
+            });
+        })
+    }
+}
+
+// ── component ───────────────────────────────────────────────────────────────
+
+#[derive(Properties, PartialEq)]
+pub struct EpisodeDetailProps {
+    pub id: String,
+}
+
+#[function_component(EpisodeDetailView)]
+pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
+    let id = props.id.clone();
+    let review = use_resource::<ReviewPayload>(Some(format!("episodes/{id}/review")), Some(30_000));
+    let storyboard =
+        use_resource::<StoryboardView>(Some(format!("episodes/{id}/storyboard-view")), None);
+    let control = use_resource::<ControlPayload>(Some("control".to_string()), Some(30_000));
+
+    let q_tab = use_query_param("tab");
+    let tab = use_state(|| Tab::from_param(&q_tab));
+    {
+        let tab = tab.clone();
+        use_effect_with(q_tab.clone(), move |q| {
+            let next = Tab::from_param(q);
+            if *tab != next {
+                tab.set(next);
+            }
+        });
+    }
+    let active_tab = *tab;
+    let sb_filter = use_state(|| SbFilter::All);
+    let note = use_state(String::new);
+    let busy = use_state(String::new);
+    let action_error = use_state(String::new);
+    let action_notice = use_state(String::new);
+    let note_ref = use_node_ref();
+    let navigator = use_navigator();
+
+    let refreshers = vec![
+        review.refresh.clone(),
+        storyboard.refresh.clone(),
+        control.refresh.clone(),
+    ];
+    let actions = ReviewActions {
+        id: id.clone(),
+        busy: busy.clone(),
+        error: action_error.clone(),
+        notice: action_notice.clone(),
+        refreshers: refreshers.clone(),
+    };
+    let on_qc_approve = actions.review(
+        "final",
+        "approved",
+        Some(note.clone()),
+        "Duyệt từ màn Tập chi tiết",
+    );
+
+    // Bàn phím ở tab QC: A = duyệt, R = focus ghi chú (bỏ qua khi đang gõ trong ô nhập).
+    {
+        let approve = on_qc_approve.clone();
+        let note_ref = note_ref.clone();
+        let listen = active_tab == Tab::Qc && review.data.is_some();
+        use_effect_with(listen, move |listen| {
+            let listener = if *listen {
+                web_sys::window()
+                    .and_then(|w| w.document())
+                    .map(|document| {
+                        EventListener::new(&document, "keydown", move |event| {
+                            let Ok(kb) = event.clone().dyn_into::<KeyboardEvent>() else {
+                                return;
+                            };
+                            if kb.ctrl_key() || kb.meta_key() || kb.alt_key() || kb.repeat() {
+                                return;
+                            }
+                            if is_typing_target() {
+                                return;
+                            }
+                            match kb.key().as_str() {
+                                "a" | "A" => {
+                                    kb.prevent_default();
+                                    approve.emit(());
+                                }
+                                "r" | "R" => {
+                                    kb.prevent_default();
+                                    if let Some(el) = note_ref.cast::<HtmlTextAreaElement>() {
+                                        let _ = el.focus();
+                                    }
+                                }
+                                _ => {}
+                            }
+                        })
+                    })
+            } else {
+                None
+            };
+            move || drop(listener)
+        });
+    }
+
+    let crumbs = html! {
+        <nav class="ns-crumbs" aria-label="Đường dẫn">
+            <AppLink route={Route::Channel}>{ "Kênh" }</AppLink>
+            <span aria-hidden="true">{ "/" }</span>
+            <AppLink route={Route::Episodes}>{ "Tập" }</AppLink>
+            <span aria-hidden="true">{ "/" }</span>
+            <span class="ns-crumb-cur">{ short_id(&id) }</span>
+        </nav>
+    };
+
+    let brief: Option<&EpisodeBrief> = control
+        .data
+        .as_ref()
+        .and_then(|c| c.episodes.iter().find(|e| e.id == id));
+    let ep: Option<&Episode> = review.data.as_ref().map(|p| &p.episode);
+    let sb_data: Option<&StoryboardView> = storyboard.data.as_ref();
+
+    let not_found = review.data.is_none()
+        && !review.error.is_empty()
+        && !review.loading
+        && control.data.is_some()
+        && brief.is_none()
+        && storyboard.data.is_none();
+    if not_found {
+        return html! {
+            <>
+                { crumbs }
+                <ErrorNote message={AttrValue::from(format!("Không tìm thấy tập {}.", short_id(&id)))} />
+                <div class="ns-actions">
+                    <AppLink route={Route::Episodes} class="ns-btn ns-ghost">{ "← Danh sách tập" }</AppLink>
+                </div>
+            </>
+        };
+    }
+
+    if review.data.is_none() && sb_data.is_none() && brief.is_none() {
+        if review.error.is_empty() && control.error.is_empty() && (review.loading || control.loading) {
+            return html! { <>{ crumbs }<LoadingNote /></> };
+        }
+        if !review.error.is_empty() || !control.error.is_empty() {
+            let msg = if !review.error.is_empty() {
+                review.error.clone()
+            } else {
+                control.error.clone()
+            };
+            return html! {
+                <>
+                    { crumbs }
+                    <ErrorNote message={AttrValue::from(msg)} />
+                    <div class="ns-actions">
+                        <AppLink route={Route::Episodes} class="ns-btn ns-ghost">{ "← Danh sách tập" }</AppLink>
+                    </div>
+                </>
+            };
+        }
+        return html! { <>{ crumbs }<LoadingNote /></> };
+    }
+
+    // ── derived data (fallback episode → brief → storyboard) ────────────────
+    let off = local_offset_minutes();
+    let title = ep
+        .map(|e| e.title.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| brief.map(|b| b.title.trim().to_string()).filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| format!("Tập {}", short_id(&id)));
+    let status = ep
+        .map(|e| e.status.clone())
+        .filter(|s| !s.is_empty())
+        .or_else(|| brief.map(|b| b.status.clone()))
+        .unwrap_or_default();
+    let blocked = ep
+        .map(|e| e.blocked_reason.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            brief
+                .map(|b| b.blocked_reason.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default();
+    let mode = ep
+        .and_then(|e| e.production_mode.clone())
+        .filter(|m| !m.is_empty())
+        .or_else(|| brief.and_then(|b| b.production_mode.clone()).filter(|m| !m.is_empty()));
+    let cost = ep
+        .and_then(|e| e.cost_total)
+        .or_else(|| brief.map(|b| b.cost_total));
+    let updated = ep
+        .and_then(|e| e.updated_at.clone())
+        .or_else(|| brief.map(|b| b.updated_at.clone()))
+        .unwrap_or_default();
+    let scene_count: u64 = sb_data
+        .map(|s| s.total_scenes)
+        .filter(|n| *n > 0)
+        .or_else(|| {
+            ep.and_then(|e| e.storyboard.as_ref())
+                .map(|v| v.len() as u64)
+                .filter(|n| *n > 0)
+        })
+        .or_else(|| brief.map(|b| b.scene_count).filter(|n| *n > 0))
+        .unwrap_or(0);
+    let duration = review
+        .data
+        .as_ref()
+        .and_then(|p| p.media.as_ref())
+        .and_then(|m| m.duration_seconds)
+        .or_else(|| brief.and_then(|b| b.duration_seconds));
+    let qc_overall = review
+        .data
+        .as_ref()
+        .and_then(|p| p.verdict.as_ref())
+        .filter(|v| v.state.as_deref() != Some("empty"))
+        .and_then(|v| v.overall)
+        .or_else(|| brief.and_then(|b| b.qc_overall));
+    let script_words = ep
+        .and_then(|e| {
+            e.script_final
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or(e.script_draft.as_deref())
+        })
+        .map(|s| s.split_whitespace().count())
+        .unwrap_or(0);
+    let (mode_label, mode_tone) = mode_chip(mode.as_deref());
+    let human_blocker = humanize_blocker(&blocked, now_epoch_secs());
+    let is_busy = !busy.is_empty();
+
+    // ── handlers ────────────────────────────────────────────────────────────
+    let on_pick = {
+        let tab = tab.clone();
+        Callback::from(move |t: Tab| tab.set(t))
+    };
+    let on_note = {
+        let note = note.clone();
+        Callback::from(move |e: InputEvent| {
+            if let Some(el) = e.target_dyn_into::<HtmlTextAreaElement>() {
+                note.set(el.value());
+            }
+        })
+    };
+
+    let on_publish = {
+        let id = id.clone();
+        let status = status.clone();
+        let title = title.clone();
+        let busy = busy.clone();
+        let action_error = action_error.clone();
+        let action_notice = action_notice.clone();
+        let refreshers = refreshers.clone();
+        Callback::from(move |_: MouseEvent| {
+            if !busy.is_empty() {
+                return;
+            }
+            let needs_approve = status == "awaiting_final_review";
+            let msg = if needs_approve {
+                format!("Duyệt bản cuối và phát hành \"{title}\" lên YouTube (riêng tư, hẹn 17:00 giờ VN)?")
+            } else {
+                format!("Phát hành \"{title}\" lên YouTube (riêng tư, hẹn 17:00 giờ VN)?")
+            };
+            let confirmed = web_sys::window()
+                .and_then(|w| w.confirm_with_message(&msg).ok())
+                .unwrap_or(false);
+            if !confirmed {
+                return;
+            }
+            let id = id.clone();
+            let busy = busy.clone();
+            let action_error = action_error.clone();
+            let action_notice = action_notice.clone();
+            let refreshers = refreshers.clone();
+            busy.set("publish".to_string());
+            action_error.set(String::new());
+            action_notice.set(String::new());
+            spawn_local(async move {
+                let mut err = String::new();
+                let mut approved = false;
+                if needs_approve {
+                    let body = GateReviewBody {
+                        gate: "final".to_string(),
+                        decision: "approved".to_string(),
+                        note: "Duyệt từ màn Tập chi tiết".to_string(),
+                    };
+                    match post_json::<_, Value>(&format!("episodes/{id}/reviews"), &body).await {
+                        Ok(_) => approved = true,
+                        Err(e) => err = e,
+                    }
+                }
+                if err.is_empty() {
+                    let body = PublishBody {
+                        thumbnail_variant: "a",
+                        title_variant: "a",
+                        privacy: "private",
+                        schedule_vn_hour: 17,
+                    };
+                    match post_json::<_, Value>(&format!("episodes/{id}/youtube/publish"), &body).await {
+                        Ok(_) => {
+                            action_notice.set(if approved {
+                                "Đã duyệt bản cuối và gửi yêu cầu phát hành YouTube.".to_string()
+                            } else {
+                                "Đã gửi yêu cầu phát hành YouTube.".to_string()
+                            });
+                        }
+                        Err(e) => err = e,
+                    }
+                }
+                if !err.is_empty() {
+                    action_error.set(err);
+                }
+                for r in refreshers {
+                    r.emit(());
+                }
+                busy.set(String::new());
+            });
+        })
+    };
+
+    let on_resume = {
+        let id = id.clone();
+        let busy = busy.clone();
+        let action_error = action_error.clone();
+        let action_notice = action_notice.clone();
+        let refreshers = refreshers.clone();
+        Callback::from(move |_: MouseEvent| {
+            if !busy.is_empty() {
+                return;
+            }
+            let id = id.clone();
+            let busy = busy.clone();
+            let action_error = action_error.clone();
+            let action_notice = action_notice.clone();
+            let refreshers = refreshers.clone();
+            busy.set("resume".to_string());
+            action_error.set(String::new());
+            action_notice.set(String::new());
+            spawn_local(async move {
+                match post_json::<_, Value>(
+                    &format!("episodes/{id}/resume"),
+                    &ResumeBody { approve_all: true },
+                )
+                .await
+                {
+                    Ok(_) => action_notice.set("Đã yêu cầu tiếp tục sản xuất.".to_string()),
+                    Err(err) => action_error.set(err),
+                }
+                for r in refreshers {
+                    r.emit(());
+                }
+                busy.set(String::new());
+            });
+        })
+    };
+
+    let on_delete = {
+        let id = id.clone();
+        let title = title.clone();
+        let busy = busy.clone();
+        let action_error = action_error.clone();
+        let action_notice = action_notice.clone();
+        let control_refresh = control.refresh.clone();
+        let navigator = navigator.clone();
+        Callback::from(move |_: MouseEvent| {
+            if !busy.is_empty() {
+                return;
+            }
+            let msg = format!("Xoá vĩnh viễn tập \"{title}\"? Không thể hoàn tác.");
+            let confirmed = web_sys::window()
+                .and_then(|w| w.confirm_with_message(&msg).ok())
+                .unwrap_or(false);
+            if !confirmed {
+                return;
+            }
+            let id = id.clone();
+            let busy = busy.clone();
+            let action_error = action_error.clone();
+            let action_notice = action_notice.clone();
+            let control_refresh = control_refresh.clone();
+            let navigator = navigator.clone();
+            busy.set("delete".to_string());
+            action_error.set(String::new());
+            action_notice.set(String::new());
+            spawn_local(async move {
+                match delete_json::<Value>(&format!("episodes/{id}")).await {
+                    Ok(_) => {
+                        control_refresh.emit(());
+                        if let Some(nav) = navigator {
+                            nav.push(&Route::Episodes);
+                        } else {
+                            action_notice.set("Đã xoá tập.".to_string());
+                        }
+                    }
+                    Err(err) => action_error.set(err),
+                }
+                busy.set(String::new());
+            });
+        })
+    };
+
+    // ── header + tabs ───────────────────────────────────────────────────────
+    let updated_eyebrow = parse_iso_epoch_secs(&updated)
+        .map(|e| format!("cập nhật {} {}", hhmm_local(e, off), ddmm_local(e, off)))
+        .unwrap_or_default();
+    let updated_chip = if updated.is_empty() {
+        "—".to_string()
+    } else {
+        format!("cập nhật {}", date_dmy(&updated, off))
+    };
+
+    let mut cta: Vec<Html> = Vec::new();
+    if resumable_status(&status) {
+        cta.push(html! {
+            <button type="button" class="ns-btn ns-ghost" disabled={is_busy} onclick={on_resume.clone()}>
+                { if busy.as_str() == "resume" { "Đang gửi…" } else { "Tiếp tục sản xuất" } }
+            </button>
+        });
+    }
+    if publishable_status(&status) {
+        cta.push(html! {
+            <button type="button" class="ns-btn ns-primary" disabled={is_busy} onclick={on_publish.clone()}>
+                { if busy.as_str() == "publish" { "Đang xử lý…" } else { "Duyệt & phát hành →" } }
+            </button>
+        });
+    }
+    cta.push(html! {
+        <button type="button" class="ns-btn ns-ghost ns-danger ns-sm" disabled={is_busy} onclick={on_delete.clone()}>
+            { "Xoá tập" }
+        </button>
+    });
+
+    let head = html! {
+        <div class="ns-ep-head">
+            <div>
+                <h1 class="ns-ep-title">{ title.clone() }</h1>
+                <div class="ns-ep-chips">
+                    <Chip tone={AttrValue::from(mode_tone)}>{ mode_label }</Chip>
+                    <StatusChip status={AttrValue::from(status.clone())} blocked_reason={AttrValue::from(blocked.clone())} />
+                    <Chip tone="muted">{ format!("{} scene", format_vn_int(scene_count as usize)) }</Chip>
+                    <Chip tone="muted">{ format_cost(cost) }</Chip>
+                    <Chip tone="muted">{ updated_chip }</Chip>
+                </div>
+            </div>
+            <div class="ns-ep-cta">{ for cta }</div>
+        </div>
+    };
+
+    let sb_total = sb_data.map(|s| s.total_scenes).filter(|n| *n > 0);
+    let sb_video = sb_data
+        .filter(|s| s.total_scenes > 0)
+        .map(|s| (s.total_scenes.saturating_sub(s.missing_video_count), s.total_scenes));
+    let tabs_html = html! {
+        <nav class="ns-tabs2" role="tablist" aria-label="Mục của tập">
+            { tab_anchor(Tab::Overview, active_tab, None, &on_pick) }
+            { tab_anchor(Tab::Storyboard, active_tab, sb_total.map(|n| format_vn_int(n as usize)), &on_pick) }
+            { tab_anchor(Tab::Images, active_tab, sb_total.map(|n| format_vn_int(n as usize)), &on_pick) }
+            { tab_anchor(Tab::Video, active_tab, sb_video.map(|(d, t)| format!("{d}/{t}")), &on_pick) }
+            { tab_anchor(Tab::Voice, active_tab, None, &on_pick) }
+            { tab_anchor(Tab::Qc, active_tab, qc_overall.map(|s| format!("{s:.1}")), &on_pick) }
+        </nav>
+    };
+
+    // ── tab: Tổng quan ──────────────────────────────────────────────────────
+    let mut steps = stage_steps(&status, &blocked, sb_data, scene_count);
+    if script_words > 0 && steps.first().is_some_and(|s| s.2 != StageState::Pending) {
+        steps[0].1 = format!("{} từ", format_vn_int(script_words));
+    }
+    let spine = html! {
+        <div class="ns-spine-wrap">
+            <ol class="ns-spine">
+                { for steps.iter().map(|(name, sub, state)| html! {
+                    <li key={*name} class={classes!("ns-step", state.class())}>
+                        <span class="ns-node" aria-hidden="true"></span>
+                        <span class="ns-st-name">{ *name }</span>
+                        <span class="ns-st-sub">{ sub.clone() }</span>
+                    </li>
+                })}
+            </ol>
+        </div>
+    };
+    let mut meta: Vec<Html> = Vec::new();
+    if let Some(s) = sb_data.filter(|s| s.total_scenes > 0) {
+        meta.push(html! {
+            <span>
+                { "Video " }
+                <b>{ format!("{}/{}", s.total_scenes.saturating_sub(s.missing_video_count), s.total_scenes) }</b>
+            </span>
+        });
+    }
+    if let Some(text) = &human_blocker {
+        meta.push(html! { <span class="ns-warn">{ text.clone() }</span> });
+    }
+    if let Some(d) = duration {
+        meta.push(html! {
+            <span>
+                { if status == "published" { "Thời lượng " } else { "Thời lượng dự kiến " } }
+                <b>{ format_duration(d) }</b>
+            </span>
+        });
+    }
+    if scene_count > 0 {
+        meta.push(html! { <span><b>{ format!("{} scene", format_vn_int(scene_count as usize)) }</b></span> });
+    }
+
+    let overview_progress = html! {
+        <section class="ns-card ns-card-pad">
+            <div class="ns-section-head">
+                <h2 class="ns-h2">{ "Tiến trình" }</h2>
+                { if updated_eyebrow.is_empty() { html! {} } else { html! { <span class="ns-eyebrow">{ updated_eyebrow.clone() }</span> } } }
+            </div>
+            { spine }
+            { if meta.is_empty() { html! {} } else { html! { <div class="ns-hero-meta">{ for meta }</div> } } }
+        </section>
+    };
+
+    let overview_storyboard = if let Some(sb) = sb_data {
+        let picked = pick_focus_scenes(&sb.scenes, 4);
+        let heading = match focus_scene_number(&sb.scenes) {
+            Some(n) => format!("Storyboard · quanh scene {n}"),
+            None => match (picked.first(), picked.last()) {
+                (Some(a), Some(b)) => format!("Storyboard · scene {}–{}", a.scene_number, b.scene_number),
+                _ => "Storyboard".to_string(),
+            },
+        };
+        let goto_sb = {
+            let on_pick = on_pick.clone();
+            Callback::from(move |e: MouseEvent| {
+                e.prevent_default();
+                on_pick.emit(Tab::Storyboard);
+            })
+        };
+        html! {
+            <section class="ns-card ns-card-pad">
+                <div class="ns-section-head">
+                    <h2 class="ns-h2">{ heading }</h2>
+                    <a class="ns-link" href="?tab=storyboard" onclick={goto_sb}>{ "Mở toàn bộ storyboard →" }</a>
+                </div>
+                { if picked.is_empty() {
+                    html! { <p class="ns-note">{ "Chưa có scene nào trong storyboard." }</p> }
+                } else {
+                    html! { <div class="ns-scene-grid ns-four">{ for picked.iter().map(|s| scene_card(s)) }</div> }
+                }}
+            </section>
+        }
+    } else {
+        html! {
+            <section class="ns-card ns-card-pad">
+                <div class="ns-section-head"><h2 class="ns-h2">{ "Storyboard" }</h2></div>
+                { storyboard_unavailable(mode.as_deref(), storyboard.loading, &storyboard.error) }
+            </section>
+        }
+    };
+
+    // ── tab: Storyboard / Ảnh / Video / Giọng đọc / QC ──────────────────────
+    let main_col: Html = match active_tab {
+        Tab::Overview => html! { <>{ overview_progress }{ overview_storyboard }</> },
+        Tab::Storyboard => match sb_data {
+            None => html! {
+                <section class="ns-card ns-card-pad">
+                    <div class="ns-section-head"><h2 class="ns-h2">{ "Storyboard" }</h2></div>
+                    { storyboard_unavailable(mode.as_deref(), storyboard.loading, &storyboard.error) }
+                </section>
+            },
+            Some(sb) => {
+                let filter = *sb_filter;
+                let filtered: Vec<&StoryboardScene> =
+                    sb.scenes.iter().filter(|s| filter.matches(s)).collect();
+                let count_text = format!(
+                    "Hiển thị {} / {} scene",
+                    format_vn_int(filtered.len()),
+                    format_vn_int(sb.total_scenes as usize)
+                );
+                let filters_html = html! {
+                    <div class="ns-seg" role="group" aria-label="Lọc scene">
+                        { for SbFilter::ALL.iter().map(|f| {
+                            let on = filter == *f;
+                            let onclick = {
+                                let sb_filter = sb_filter.clone();
+                                let f = *f;
+                                Callback::from(move |_: MouseEvent| sb_filter.set(f))
+                            };
+                            html! {
+                                <button
+                                    key={f.label()}
+                                    type="button"
+                                    class={classes!(on.then_some("ns-on"))}
+                                    aria-pressed={on.to_string()}
+                                    onclick={onclick}
+                                >
+                                    { f.label() }
+                                </button>
+                            }
+                        })}
+                    </div>
+                };
+                html! {
+                    <section class="ns-card ns-card-pad">
+                        <div class="ns-tab-bar">
+                            <span class="ns-eyebrow">{ count_text }</span>
+                            { filters_html }
+                        </div>
+                        { if filtered.is_empty() {
+                            html! {
+                                <div class="ns-empty">
+                                    <strong>{ "Không có scene nào khớp bộ lọc" }</strong>
+                                    <p>{ "Chọn bộ lọc khác để xem toàn bộ storyboard." }</p>
+                                </div>
+                            }
+                        } else {
+                            html! { <div class="ns-scene-grid">{ for filtered.iter().map(|s| scene_card(s)) }</div> }
+                        }}
+                    </section>
+                }
+            }
+        },
+        Tab::Images => match sb_data {
+            None => html! {
+                <section class="ns-card ns-card-pad">
+                    <div class="ns-section-head"><h2 class="ns-h2">{ "Ảnh" }</h2></div>
+                    { storyboard_unavailable(mode.as_deref(), storyboard.loading, &storyboard.error) }
+                </section>
+            },
+            Some(sb) => {
+                let done = sb.total_scenes.saturating_sub(sb.missing_image_count);
+                let stats = format!(
+                    "{}/{} ảnh · {} thiếu",
+                    format_vn_int(done as usize),
+                    format_vn_int(sb.total_scenes as usize),
+                    format_vn_int(sb.missing_image_count as usize)
+                );
+                let gate = if status == "awaiting_asset_review" {
+                    let on_approve = actions.review(
+                        "assets",
+                        "approved",
+                        Some(note.clone()),
+                        "Duyệt bộ ảnh từ màn Tập chi tiết",
+                    );
+                    let on_changes = actions.review("assets", "changes_requested", Some(note.clone()), "");
+                    let can_changes = !note.trim().is_empty() && !is_busy;
+                    html! {
+                        <section class="ns-card ns-card-pad" style="border-color: rgba(226, 166, 76, 0.4)">
+                            <div class="ns-section-head">
+                                <h2 class="ns-h2">{ "Duyệt ảnh" }</h2>
+                                <span class="ns-eyebrow">{ "cổng: Storyboard · Ảnh" }</span>
+                            </div>
+                            <p class="ns-note">
+                                { "Tập đang chờ bạn duyệt bộ ảnh. Duyệt để tiếp tục tạo giọng đọc và video." }
+                            </p>
+                            <textarea
+                                class="ns-note-input"
+                                rows="2"
+                                placeholder="Ghi chú (bắt buộc khi yêu cầu sửa)…"
+                                value={(*note).clone()}
+                                oninput={on_note.clone()}
+                                aria-label="Ghi chú duyệt ảnh"
+                            ></textarea>
+                            <div class="ns-actions" style="margin-top:10px">
+                                <button type="button" class="ns-btn ns-primary ns-sm" disabled={is_busy} onclick={click_of(&on_approve)}>
+                                    { "Duyệt ảnh" }
+                                </button>
+                                <button type="button" class="ns-btn ns-danger ns-sm" disabled={!can_changes} onclick={click_of(&on_changes)}>
+                                    { "Yêu cầu sửa" }
+                                </button>
+                            </div>
+                        </section>
+                    }
+                } else {
+                    html! {}
+                };
+                html! {
+                    <>
+                        { gate }
+                        <section class="ns-card ns-card-pad">
+                            <div class="ns-tab-bar">
+                                <span class="ns-eyebrow">{ stats }</span>
+                            </div>
+                            { if sb.scenes.is_empty() {
+                                html! { <p class="ns-note">{ "Chưa có scene nào trong storyboard." }</p> }
+                            } else {
+                                html! { <div class="ns-scene-grid ns-four">{ for sb.scenes.iter().map(image_tile) }</div> }
+                            }}
+                        </section>
+                    </>
+                }
+            }
+        },
+        Tab::Video => match sb_data {
+            None => html! {
+                <section class="ns-card ns-card-pad">
+                    <div class="ns-section-head"><h2 class="ns-h2">{ "Video" }</h2></div>
+                    { storyboard_unavailable(mode.as_deref(), storyboard.loading, &storyboard.error) }
+                </section>
+            },
+            Some(sb) => {
+                let done = sb.total_scenes.saturating_sub(sb.missing_video_count);
+                let stats = format!(
+                    "{}/{} video · {} thiếu",
+                    format_vn_int(done as usize),
+                    format_vn_int(sb.total_scenes as usize),
+                    format_vn_int(sb.missing_video_count as usize)
+                );
+                html! {
+                    <section class="ns-card ns-card-pad">
+                        <div class="ns-tab-bar">
+                            <span class="ns-eyebrow">{ stats }</span>
+                        </div>
+                        { if sb.scenes.is_empty() {
+                            html! { <p class="ns-note">{ "Chưa có scene nào trong storyboard." }</p> }
+                        } else {
+                            html! { <div class="ns-scene-grid">{ for sb.scenes.iter().map(video_tile) }</div> }
+                        }}
+                    </section>
+                }
+            }
+        },
+        Tab::Voice => match review.data.as_ref() {
+            None => html! {
+                <section class="ns-card ns-card-pad">
+                    <div class="ns-section-head"><h2 class="ns-h2">{ "Giọng đọc" }</h2></div>
+                    { if review.loading {
+                        html! { <LoadingNote /> }
+                    } else if !review.error.is_empty() {
+                        html! { <ErrorNote message={AttrValue::from(review.error.clone())} /> }
+                    } else {
+                        html! { <p class="ns-note">{ "Chưa có dữ liệu giọng đọc cho tập này." }</p> }
+                    }}
+                </section>
+            },
+            Some(payload) => {
+                let ad = payload.acting_direction.as_ref();
+                let media = payload.media.as_ref();
+                let mut kv: Vec<Html> = Vec::new();
+                let mut scene_listed = false;
+                if let Some(ad) = ad {
+                    if !ad.summary.trim().is_empty() {
+                        kv.push(kv_row("Tóm tắt", ad.summary.trim().to_string(), None));
+                    }
+                    if ad.scene_count > 0 {
+                        kv.push(kv_row("Số scene", format_vn_int(ad.scene_count as usize), None));
+                        scene_listed = true;
+                    }
+                    if !ad.rig_counts.is_empty() {
+                        let mut rigs: Vec<(&String, &u64)> = ad.rig_counts.iter().collect();
+                        rigs.sort_by(|a, b| a.0.cmp(b.0));
+                        let joined = rigs
+                            .iter()
+                            .map(|(k, v)| format!("{k} ×{v}"))
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                        kv.push(kv_row("Rig", joined, None));
+                    }
+                }
+                if let Some(d) = duration {
+                    kv.push(kv_row("Thời lượng", format_duration(d), None));
+                }
+                if !scene_listed && scene_count > 0 {
+                    kv.push(kv_row("Số scene", format_vn_int(scene_count as usize), None));
+                }
+                kv.push(kv_row("Trạng thái", label_for(Some(status.as_str())), None));
+                match media
+                    .and_then(|m| m.master_video_url.as_deref())
+                    .filter(|u| !u.trim().is_empty())
+                {
+                    Some(_) => kv.push(kv_row("Master video", "Đã dựng".to_string(), Some("ns-good"))),
+                    None => kv.push(kv_row("Master video", "Chưa dựng".to_string(), None)),
+                }
+                if let Some(url) = media
+                    .and_then(|m| m.youtube.as_ref())
+                    .and_then(|y| y.watch_url.as_deref())
+                    .filter(|u| !u.trim().is_empty())
+                {
+                    kv.push(html! {
+                        <li>
+                            <span>{ "YouTube" }</span>
+                            <a class="ns-link" href={url.to_string()} target="_blank" rel="noopener noreferrer">
+                                { "Xem video ↗" }
+                            </a>
+                        </li>
+                    });
+                }
+                html! {
+                    <section class="ns-card ns-card-pad">
+                        <div class="ns-section-head">
+                            <h2 class="ns-h2">{ "Giọng đọc" }</h2>
+                            <span class="ns-eyebrow">{ "chỉ đọc" }</span>
+                        </div>
+                        { if ad.is_none() {
+                            html! { <p class="ns-note">{ "Chưa có dữ liệu giọng đọc cho tập này. Dưới đây là những thông tin hiện có của tập." }</p> }
+                        } else {
+                            html! {}
+                        }}
+                        <ul class="ns-kv">{ for kv }</ul>
+                    </section>
+                }
+            }
+        },
+        Tab::Qc => match review.data.as_ref() {
+            None => html! {
+                <section class="ns-card ns-card-pad">
+                    <div class="ns-section-head"><h2 class="ns-h2">{ "QC & duyệt" }</h2></div>
+                    { if review.loading {
+                        html! { <LoadingNote /> }
+                    } else if !review.error.is_empty() {
+                        html! { <ErrorNote message={AttrValue::from(review.error.clone())} /> }
+                    } else {
+                        html! { <p class="ns-note">{ "Chưa có dữ liệu QC cho tập này." }</p> }
+                    }}
+                </section>
+            },
+            Some(payload) => {
+                let verdict = payload
+                    .verdict
+                    .as_ref()
+                    .filter(|v| v.state.as_deref() != Some("empty"));
+                let overall = verdict.and_then(|v| v.overall);
+                let (gates_done, gates_total) = gate_progress(&payload.reviews);
+                let pending = pending_gates(&payload.reviews);
+                let mut scores_v: Vec<(&String, &Value)> = verdict
+                    .and_then(|v| v.scores.as_ref())
+                    .map(|m| m.iter().collect())
+                    .unwrap_or_default();
+                scores_v.sort_by(|a, b| a.0.cmp(b.0));
+
+                let verdict_card = html! {
+                    <section class="ns-card ns-card-pad">
+                        <div class="ns-section-head">
+                            <h2 class="ns-h2">{ "QC & duyệt" }</h2>
+                            <span class="ns-eyebrow">{ format!("Cổng đã duyệt {gates_done}/{gates_total}") }</span>
+                        </div>
+                        { if let Some(score) = overall {
+                            let pass = score >= 8.0;
+                            let vlabel = verdict
+                                .and_then(|v| v.verdict.as_deref())
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|s| label_for(Some(s)))
+                                .unwrap_or_else(|| if pass { "Đạt".to_string() } else { "Không đạt".to_string() });
+                            html! {
+                                <>
+                                    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+                                        <span class="ns-qc-score">{ format!("{score:.1}") }<small>{ "/10" }</small></span>
+                                        <Chip tone={AttrValue::from(if pass { "sage" } else { "ember" })} dot={true}>
+                                            { format!("{vlabel} · ngưỡng 8.0") }
+                                        </Chip>
+                                    </div>
+                                    { if scores_v.is_empty() {
+                                        html! {}
+                                    } else {
+                                        html! {
+                                            <ul class="ns-kv" style="margin-top:10px">
+                                                { for scores_v.iter().map(|(k, v)| kv_row(k.as_str(), score_value(v), None)) }
+                                            </ul>
+                                        }
+                                    }}
+                                    { if let Some(f) = verdict.and_then(|v| v.failing_scenes.as_ref()).filter(|f| !f.is_empty()) {
+                                        html! { <p class="ns-note" style="margin-top:10px">{ format!("Scene chưa đạt: {} scene", f.len()) }</p> }
+                                    } else {
+                                        html! {}
+                                    }}
+                                </>
+                            }
+                        } else {
+                            html! { <p class="ns-note">{ "Chưa có điểm QC cho tập này. Bạn vẫn có thể duyệt hoặc yêu cầu sửa bên dưới." }</p> }
+                        }}
+                        { if pending.is_empty() {
+                            html! {}
+                        } else {
+                            html! { <p class="ns-note">{ format!("Cổng còn thiếu duyệt: {}", pending.join(", ")) }</p> }
+                        }}
+                        <div class="ns-qc-actions">
+                            <textarea
+                                ref={note_ref.clone()}
+                                class="ns-note-input"
+                                rows="2"
+                                placeholder="Ghi chú — bắt buộc khi yêu cầu sửa"
+                                value={(*note).clone()}
+                                oninput={on_note.clone()}
+                                aria-label="Ghi chú duyệt QC"
+                            ></textarea>
+                            <button type="button" class="ns-btn ns-primary" disabled={is_busy} onclick={click_of(&on_qc_approve)}>
+                                { "Duyệt" }
+                            </button>
+                            <button
+                                type="button"
+                                class="ns-btn ns-danger"
+                                disabled={note.trim().is_empty() || is_busy}
+                                onclick={click_of(&actions.review("final", "changes_requested", Some(note.clone()), ""))}
+                            >
+                                { "Yêu cầu sửa" }
+                            </button>
+                            <span class="ns-eyebrow">{ "Phím tắt: A duyệt · R nhập ghi chú" }</span>
+                        </div>
+                    </section>
+                };
+
+                let packaging_card = match payload.packaging_review.as_ref() {
+                    Some(p) => {
+                        let violations = p.violations.as_deref().unwrap_or(&[]);
+                        let warnings = p.warnings.as_deref().unwrap_or(&[]);
+                        html! {
+                            <section class="ns-card ns-card-pad">
+                                <div class="ns-section-head">
+                                    <h2 class="ns-h2">{ "Đóng gói · SEO" }</h2>
+                                    <Chip tone={AttrValue::from(if p.score >= 8.0 { "sage" } else { "gold" })}>
+                                        { format!("{} · {:.1}/10", label_for(Some(p.verdict.as_str())), p.score) }
+                                    </Chip>
+                                </div>
+                                { if p.critique_notes.trim().is_empty() {
+                                    html! {}
+                                } else {
+                                    html! { <p class="ns-note">{ p.critique_notes.clone() }</p> }
+                                }}
+                                { if violations.is_empty() {
+                                    html! {}
+                                } else {
+                                    html! {
+                                        <ul class="ns-log">
+                                            { for violations.iter().map(|v| html! {
+                                                <li key={v.code.clone()} class="ns-warn">
+                                                    <b>{ v.code.clone() }</b>{ " — " }{ v.message.clone() }
+                                                </li>
+                                            })}
+                                        </ul>
+                                    }
+                                }}
+                                { if warnings.is_empty() {
+                                    html! {}
+                                } else {
+                                    html! {
+                                        <ul class="ns-log" style="margin-top:10px">
+                                            { for warnings.iter().map(|w| html! {
+                                                <li><b>{ "Cảnh báo" }</b>{ " — " }{ w.clone() }</li>
+                                            })}
+                                        </ul>
+                                    }
+                                }}
+                            </section>
+                        }
+                    }
+                    None => html! {},
+                };
+
+                let checkpoints_card = match payload.checkpoints.as_deref().filter(|c| !c.is_empty()) {
+                    Some(list) => html! {
+                        <section class="ns-card ns-card-pad">
+                            <div class="ns-section-head">
+                                <h2 class="ns-h2">{ "Checkpoint sau khi đăng" }</h2>
+                                <span class="ns-eyebrow">{ format!("{} mốc", list.len()) }</span>
+                            </div>
+                            <ul class="ns-log">
+                                { for list.iter().map(|c| {
+                                    let mut parts: Vec<String> = Vec::new();
+                                    if let Some(h) = c.diagnosis.health.as_deref().filter(|s| !s.trim().is_empty()) {
+                                        parts.push(format!("Sức khoẻ: {h}"));
+                                    }
+                                    if let Some(a) = c.diagnosis.recommended_action.as_deref().filter(|s| !s.trim().is_empty()) {
+                                        parts.push(format!("Đề xuất: {a}"));
+                                    }
+                                    if let Some(l) = c.diagnosis.learning_summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                                        parts.push(format!("Bài học: {l}"));
+                                    }
+                                    let detail = if parts.is_empty() { "Chưa có chẩn đoán.".to_string() } else { parts.join(" · ") };
+                                    html! {
+                                        <li key={c.id.clone()}>
+                                            <time>{ format!("+{}h · {}", c.checkpoint_hours, date_dmy(&c.captured_at, off)) }</time>
+                                            { detail }
+                                        </li>
+                                    }
+                                })}
+                            </ul>
+                        </section>
+                    },
+                    None => html! {},
+                };
+
+                let mut reviews_sorted: Vec<&Review> = payload.reviews.iter().collect();
+                reviews_sorted.sort_by_key(|r| {
+                    std::cmp::Reverse(parse_iso_epoch_secs(&r.created_at).unwrap_or(i64::MIN))
+                });
+                let reviews_card = html! {
+                    <section class="ns-card ns-card-pad">
+                        <div class="ns-section-head">
+                            <h2 class="ns-h2">{ "Lịch sử duyệt" }</h2>
+                            <span class="ns-eyebrow">{ format!("{} lượt", reviews_sorted.len()) }</span>
+                        </div>
+                        { if reviews_sorted.is_empty() {
+                            html! { <p class="ns-note">{ "Chưa có lượt duyệt nào." }</p> }
+                        } else {
+                            html! {
+                                <ul class="ns-log">
+                                    { for reviews_sorted.iter().take(15).map(|r| html! {
+                                        <li key={r.id.clone()} class={if r.decision == "approved" { "ns-ok" } else { "ns-warn" }}>
+                                            <time>{ format!("{} · {}", time_label(&r.created_at, off), gate_label(&r.gate)) }</time>
+                                            <b>{ decision_label(&r.decision) }</b>
+                                            { if r.note.trim().is_empty() { String::new() } else { format!(" — {}", r.note.trim()) } }
+                                        </li>
+                                    })}
+                                </ul>
+                            }
+                        }}
+                    </section>
+                };
+
+                let decisions_card = if payload.decisions.is_empty() {
+                    html! {}
+                } else {
+                    html! {
+                        <section class="ns-card ns-card-pad">
+                            <div class="ns-section-head">
+                                <h2 class="ns-h2">{ "Quyết định" }</h2>
+                                <span class="ns-eyebrow">{ format!("{} mục", payload.decisions.len()) }</span>
+                            </div>
+                            <ul class="ns-log">
+                                { for payload.decisions.iter().take(10).map(|d| html! {
+                                    <li key={d.id.clone()}>
+                                        <time>{ format!("{} · {}", date_dmy(&d.created_at, off), d.scope.as_deref().unwrap_or("tập")) }</time>
+                                        <b>{ label_for(Some(&d.decision_type)) }</b>
+                                        { if d.rationale.trim().is_empty() { String::new() } else { format!(" — {}", d.rationale.trim()) } }
+                                    </li>
+                                })}
+                            </ul>
+                        </section>
+                    }
+                };
+
+                let tasks_card = match payload.agent_tasks.as_deref().filter(|t| !t.is_empty()) {
+                    Some(list) => html! {
+                        <section class="ns-card ns-card-pad">
+                            <div class="ns-section-head">
+                                <h2 class="ns-h2">{ "Việc của agent" }</h2>
+                                <span class="ns-eyebrow">{ format!("{} việc", list.len()) }</span>
+                            </div>
+                            <ul class="ns-log">
+                                { for list.iter().take(12).map(|t| html! {
+                                    <li key={t.id.clone()}>
+                                        <time>{ format!("{} · {}", date_dmy(&t.updated_at, off), label_for(Some(&t.role))) }</time>
+                                        <b>{ label_for(Some(&t.kind)) }</b>{ " — " }{ label_for(Some(&t.status)) }
+                                    </li>
+                                })}
+                            </ul>
+                        </section>
+                    },
+                    None => html! {},
+                };
+
+                html! {
+                    <>
+                        { verdict_card }
+                        { packaging_card }
+                        { checkpoints_card }
+                        { reviews_card }
+                        { decisions_card }
+                        { tasks_card }
+                    </>
+                }
+            }
+        },
+    };
+
+    // ── right column: Chỉ số + Nhật ký ──────────────────────────────────────
+    let mut log_rows: Vec<(String, String, &'static str)> = Vec::new();
+    if let Some(p) = review.data.as_ref() {
+        let mut acts: Vec<&ActivityEntry> = p.activity.iter().collect();
+        acts.sort_by_key(|a| {
+            std::cmp::Reverse(parse_iso_epoch_secs(&a.created_at).unwrap_or(i64::MIN))
+        });
+        for a in acts.into_iter().take(8) {
+            log_rows.push((
+                time_label(&a.created_at, off),
+                a.message.clone(),
+                log_tone(&a.level, &a.message),
+            ));
+        }
+        if log_rows.is_empty() {
+            let mut jobs: Vec<&Job> = p.jobs.iter().collect();
+            jobs.sort_by_key(|j| {
+                std::cmp::Reverse(
+                    j.created_at
+                        .as_deref()
+                        .and_then(parse_iso_epoch_secs)
+                        .unwrap_or(i64::MIN),
+                )
+            });
+            for j in jobs.into_iter().take(8) {
+                let when = j
+                    .created_at
+                    .as_deref()
+                    .map(|c| time_label(c, off))
+                    .unwrap_or_else(|| "—".to_string());
+                let mut msg = format!(
+                    "{} · {}",
+                    label_for_job(Some(&j.kind)),
+                    label_for(Some(&j.status))
+                );
+                if let Some(p) = j.progress.filter(|p| p.is_finite()) {
+                    msg.push_str(&format!(" · {:.0}%", p));
+                }
+                log_rows.push((when, msg, log_tone(&j.status, &j.kind)));
+            }
+        }
+    }
+    let log_html = if log_rows.is_empty() {
+        html! { <p class="ns-note">{ "Chưa có hoạt động nào cho tập này." }</p> }
+    } else {
+        html! {
+            <ul class="ns-log">
+                { for log_rows.iter().map(|(when, msg, tone)| html! {
+                    <li class={tone.to_string()}>
+                        <time>{ when.clone() }</time>
+                        { msg.clone() }
+                    </li>
+                })}
+            </ul>
+        }
+    };
+
+    let side_col = html! {
+        <>
+            <section class="ns-card ns-card-pad">
+                <div class="ns-section-head">
+                    <h2 class="ns-h2">{ "Chỉ số" }</h2>
+                </div>
+                <ul class="ns-kv">
+                    { kv_row("Số scene", if scene_count > 0 { format_vn_int(scene_count as usize) } else { "—".to_string() }, None) }
+                    { kv_row("Trạng thái", label_for(Some(status.as_str())), None) }
+                    { kv_row("Thời lượng", duration.map(format_duration).unwrap_or_else(|| "—".to_string()), None) }
+                    { kv_row("QC điểm", qc_overall.map(|s| format!("{s:.1}/10")).unwrap_or_else(|| "—".to_string()), qc_overall.map(|s| if s >= 8.0 { "ns-good" } else { "ns-warn" })) }
+                    { kv_row("Chi phí", format_cost(cost), None) }
+                    { kv_row("Cập nhật", if updated.is_empty() { "—".to_string() } else { date_dmy(&updated, off) }, None) }
+                    { if let Some(text) = &human_blocker {
+                        html! {
+                            <li>
+                                <span>{ "Blocker" }</span>
+                                <b class="ns-warn ns-kv-wrap">{ text.clone() }</b>
+                            </li>
+                        }
+                    } else {
+                        html! {}
+                    }}
+                </ul>
+            </section>
+            <section class="ns-card ns-card-pad">
+                <div class="ns-section-head">
+                    <h2 class="ns-h2">{ "Nhật ký" }</h2>
+                    { if log_rows.is_empty() { html! {} } else { html! { <span class="ns-eyebrow">{ format!("{} mục", log_rows.len()) }</span> } } }
+                </div>
+                { log_html }
+            </section>
+        </>
+    };
+
+    html! {
+        <>
+            { crumbs }
+            { head }
+            { if review.error.is_empty() { html! {} } else { html! { <ErrorNote message={AttrValue::from(review.error.clone())} /> } } }
+            { if action_error.is_empty() { html! {} } else { html! { <ErrorNote message={AttrValue::from((*action_error).clone())} /> } } }
+            { if action_notice.is_empty() { html! {} } else { html! { <p class="ns-notice" role="status">{ (*action_notice).clone() }</p> } } }
+            { tabs_html }
+            <div class="ns-grid-2">
+                <div class="ns-stack">{ main_col }</div>
+                <div class="ns-stack">{ side_col }</div>
+            </div>
+        </>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sb(total: u64, missing_img: u64, missing_vid: u64) -> StoryboardView {
+        StoryboardView {
+            total_scenes: total,
+            missing_image_count: missing_img,
+            missing_video_count: missing_vid,
+            ..Default::default()
+        }
+    }
+
+    fn scene(n: i64, has_img: bool, has_vid: bool) -> StoryboardScene {
+        StoryboardScene {
+            scene_number: n,
+            narration: format!("Lời dẫn scene {n}"),
+            image_url: has_img.then(|| format!("/img/{n}.png")),
+            video_url: has_vid.then(|| format!("/vid/{n}.mp4")),
+            image_missing: !has_img,
+            video_missing: !has_vid,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn stage_steps_published_and_awaiting_final() {
+        let done = stage_steps("published", "", None, 220);
+        assert_eq!(done.len(), 7);
+        assert_eq!(
+            done.iter().map(|s| s.0).collect::<Vec<_>>(),
+            vec!["Viết lời", "Storyboard", "Ảnh", "Audio", "Video", "Dựng final", "Đóng gói"]
+        );
+        assert!(done.iter().all(|s| s.2 == StageState::Done));
+        assert_eq!(done[1].1, "220 scene");
+
+        let awaiting = stage_steps("awaiting_final_review", "", None, 220);
+        assert_eq!(awaiting[6].2, StageState::Blocked);
+        assert_eq!(awaiting[6].1, "chờ duyệt");
+        assert!(awaiting[..6].iter().all(|s| s.2 == StageState::Done));
+    }
+
+    #[test]
+    fn stage_steps_audio_ready_uses_storyboard_counts_and_quota() {
+        let view = sb(220, 0, 202);
+        let steps = stage_steps("audio_ready", "", Some(&view), 220);
+        assert_eq!(steps[0].2, StageState::Done);
+        assert_eq!(steps[1].2, StageState::Done);
+        assert_eq!(steps[2].1, "220/220 ảnh");
+        assert_eq!(steps[3].2, StageState::Done);
+        assert_eq!(steps[4].2, StageState::Active);
+        assert_eq!(steps[4].1, "18/220 video");
+        assert_eq!(steps[5].1, "EDL");
+        assert_eq!(steps[6].1, "SEO");
+
+        let quota = stage_steps("audio_ready", "flow_quota_wait:video:1798640139", Some(&view), 220);
+        assert_eq!(quota[4].2, StageState::Blocked);
+        assert_eq!(quota[4].1, "chờ quota");
+
+        let img_quota = stage_steps("assets_ready", "flow_quota_wait:image:1798640139", Some(&sb(10, 4, 10)), 10);
+        assert_eq!(img_quota[2].2, StageState::Blocked);
+        assert_eq!(img_quota[2].1, "chờ quota");
+    }
+
+    #[test]
+    fn stage_steps_unknown_status_is_all_pending_and_failed_is_blocked() {
+        let discovered = stage_steps("discovered", "", None, 0);
+        assert!(discovered.iter().all(|s| s.2 == StageState::Pending));
+        assert_eq!(discovered[5].1, "EDL");
+        assert_eq!(discovered[6].1, "SEO");
+        assert_eq!(discovered[0].1, "chờ");
+
+        let ready = stage_steps("assets_ready", "", Some(&sb(10, 0, 10)), 10);
+        assert_eq!(ready[2].2, StageState::Done);
+        assert_eq!(ready[2].1, "10/10 ảnh");
+        assert_eq!(ready[3].2, StageState::Active);
+
+        let failed = stage_steps("failed", "", None, 0);
+        assert!(failed.iter().any(|s| s.2 == StageState::Blocked && s.1 == "lỗi"));
+        let blocked = stage_steps("audio_ready", "Google Flow throttle", None, 0);
+        assert!(blocked.iter().any(|s| s.2 == StageState::Blocked && s.1 == "bị chặn"));
+    }
+
+    #[test]
+    fn excerpt_truncates_on_word_boundary() {
+        assert_eq!(truncate_excerpt("  one   two  ", 20), "one two");
+        assert_eq!(truncate_excerpt("one two three four", 10), "one two…");
+        assert_eq!(truncate_excerpt("hello world", 11), "hello world");
+        assert_eq!(truncate_excerpt("supercalifragilistic", 6), "super…");
+    }
+
+    #[test]
+    fn focus_scene_selection_window() {
+        let scenes: Vec<StoryboardScene> = (1..=10)
+            .map(|n| scene(n, n <= 5, n <= 5))
+            .collect();
+        let picked = pick_focus_scenes(&scenes, 4);
+        assert_eq!(picked.iter().map(|s| s.scene_number).collect::<Vec<_>>(), vec![5, 6, 7, 8]);
+        assert_eq!(focus_scene_number(&scenes), Some(6));
+
+        let first_incomplete: Vec<StoryboardScene> = (1..=10)
+            .map(|n| scene(n, n != 1, n != 1))
+            .collect();
+        assert_eq!(
+            pick_focus_scenes(&first_incomplete, 4).iter().map(|s| s.scene_number).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4]
+        );
+
+        let all_done: Vec<StoryboardScene> = (1..=10).map(|n| scene(n, true, true)).collect();
+        assert_eq!(focus_scene_number(&all_done), None);
+        assert_eq!(
+            pick_focus_scenes(&all_done, 4).iter().map(|s| s.scene_number).collect::<Vec<_>>(),
+            vec![7, 8, 9, 10]
+        );
+        assert!(pick_focus_scenes(&[], 4).is_empty());
+        assert_eq!(pick_focus_scenes(&all_done[..2], 4).len(), 2);
+    }
+
+    #[test]
+    fn label_maps_and_log_tones() {
+        assert_eq!(gate_label("script"), "Kịch bản");
+        assert_eq!(gate_label("assets"), "Storyboard · Ảnh");
+        assert_eq!(gate_label("final"), "Bản cuối");
+        assert_eq!(gate_label("custom"), "custom");
+        assert_eq!(decision_label("approved"), "Đã duyệt");
+        assert_eq!(decision_label("changes_requested"), "Yêu cầu sửa");
+        assert_eq!(decision_label("other"), "other");
+
+        assert_eq!(log_tone("blocked", "Flow quota"), "ns-warn");
+        assert_eq!(log_tone("quality_gate", "Quality gate pass 8.4"), "ns-ok");
+        assert_eq!(log_tone("video", "Render clip"), "");
+    }
+
+    #[test]
+    fn gate_progress_and_pending() {
+        let reviews = vec![
+            Review { gate: "final".into(), decision: "approved".into(), ..Default::default() },
+            Review { gate: "operator_feedback".into(), decision: "changes_requested".into(), ..Default::default() },
+        ];
+        assert_eq!(gate_progress(&reviews), (1, 3));
+        assert_eq!(pending_gates(&reviews), vec!["Kịch bản", "Storyboard · Ảnh"]);
+        assert_eq!(gate_progress(&[]), (0, 3));
+        assert_eq!(pending_gates(&[]).len(), 3);
+    }
+
+    #[test]
+    fn formats_dates_currency_and_duration() {
+        assert_eq!(date_dmy("2026-12-30T17:32:18+00:00", 420), "31/12/2026");
+        assert_eq!(date_dmy("2026-12-30T17:32:18Z", 0), "30/12/2026");
+        assert_eq!(date_dmy("", 420), "—");
+        assert_eq!(time_label("2026-12-30T17:32:18Z", 420), "00:32 31/12");
+        assert_eq!(format_cost(Some(0.034)), "$0.03");
+        assert_eq!(format_cost(Some(1.5)), "$1.50");
+        assert_eq!(format_cost(None), "—");
+        assert_eq!(format_cost(Some(f64::NAN)), "—");
+        assert_eq!(format_duration(75.0), "1:15");
+        assert_eq!(format_duration(3661.0), "1:01:01");
+        assert_eq!(format_duration(9.0), "0:09");
+        assert_eq!(format_duration(-1.0), "—");
+        assert_eq!(format_scene_duration(Some(7.44)), "7.4s");
+        assert_eq!(format_scene_duration(None), "—");
+    }
+
+    #[test]
+    fn status_rules_tabs_and_frame_variants() {
+        assert!(resumable_status("audio_ready"));
+        assert!(resumable_status("assets_ready"));
+        assert!(resumable_status("failed"));
+        assert!(!resumable_status("published"));
+        assert!(publishable_status("awaiting_final_review"));
+        assert!(publishable_status("final_approved"));
+        assert!(publishable_status("completed"));
+        assert!(!publishable_status("audio_ready"));
+
+        assert_eq!(Tab::from_param(""), Tab::Overview);
+        assert_eq!(Tab::from_param("storyboard"), Tab::Storyboard);
+        assert_eq!(Tab::from_param("ANH"), Tab::Images);
+        assert_eq!(Tab::from_param("video"), Tab::Video);
+        assert_eq!(Tab::from_param("gioongdoc"), Tab::Voice);
+        assert_eq!(Tab::from_param("qc"), Tab::Qc);
+        assert_eq!(Tab::from_param("bogus"), Tab::Overview);
+        assert_eq!(Tab::Qc.slug(), "qc");
+
+        let variants: Vec<&str> = (1..=4).map(frame_variant).collect();
+        assert_eq!(variants, vec!["ns-f3", "ns-f4", "ns-f5", "ns-f2"]);
+    }
+
+    #[test]
+    fn scene_filters_and_chips() {
+        let mut s = scene(7, true, false);
+        assert!(SbFilter::MissingVideo.matches(&s));
+        assert!(!SbFilter::MissingImage.matches(&s));
+        assert_eq!(image_chip(&s), ("Ảnh xong", "sage"));
+        assert_eq!(video_chip(&s), ("Video chờ", "muted"));
+        s.needs_manual = true;
+        assert!(SbFilter::Manual.matches(&s));
+        assert_eq!(image_chip(&s), ("Chờ duyệt", "gold"));
+        let missing = scene(8, false, false);
+        assert!(SbFilter::MissingImage.matches(&missing));
+        assert_eq!(image_chip(&missing), ("Thiếu ảnh", "gold"));
+        let full = scene(9, true, true);
+        assert_eq!(video_chip(&full), ("Video xong", "sage"));
+        assert!(SbFilter::All.matches(&missing));
+    }
+}
