@@ -1,9 +1,15 @@
 # Nightmare Studio — Kế hoạch làm lại UI (2026-12-31)
 
-> Mockup tham chiếu: [`docs/design/ui-redesign-mockup.html`](../design/ui-redesign-mockup.html)
-> (bản tách: [1-overview](../design/ui-redesign-mockup-1-overview.html) ·
-> [2-episode](../design/ui-redesign-mockup-2-episode.html)).
-> Dữ liệu trong mockup là **dữ liệu thật** lấy từ `/api/dashboard` + `/api/schedule` ngày 31/12/2026.
+> Mockup tham chiếu (đủ 6 màn của 5 không gian):
+> [1 · Tổng quan](../design/ui-redesign-mockup-1-overview.html) ·
+> [2 · Tập chi tiết](../design/ui-redesign-mockup-2-episode.html) ·
+> [3 · Tập (danh sách)](../design/ui-redesign-mockup-3-episodes.html) ·
+> [4 · Lịch](../design/ui-redesign-mockup-4-schedule.html) ·
+> [5 · Kênh](../design/ui-redesign-mockup-5-channel.html) ·
+> [6 · Cài đặt](../design/ui-redesign-mockup-6-settings.html)
+> (gộp: [1–2](../design/ui-redesign-mockup.html) · [3–6](../design/ui-redesign-mockup-3-6.html)).
+> Dữ liệu trong mockup là **dữ liệu thật** lấy từ `/api/dashboard`, `/api/schedule`, `/api/episodes`,
+> `/api/projects`, `/api/providers`, `/api/library`, `/api/analytics` ngày 31/12/2026.
 
 ## 1. Nguyên tắc
 
