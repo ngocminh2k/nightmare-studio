@@ -4,6 +4,7 @@ pub mod control;
 pub mod library;
 pub mod mode_a;
 pub mod monitor;
+pub mod overview;
 pub mod review;
 pub mod schedule;
 pub mod settings;

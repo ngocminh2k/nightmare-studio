@@ -40,15 +40,10 @@ pub fn app_shell(props: &AppShellProps) -> Html {
             </a>
             <header class="ns-topbar">
                 <div class="ns-brand">
+                    // Solid amber: Yew lowercases `linearGradient` in markup, so a gradient ref would not resolve.
                     <svg viewBox="0 0 64 64" width="30" height="30" aria-hidden="true">
-                        <defs>
-                            <linearGradient id="eyeFill" x1="0" y1="0" x2="0" y2="1">
-                                <stop offset="0" stop-color="#FFD08A" />
-                                <stop offset="1" stop-color="#E07A2E" />
-                            </linearGradient>
-                        </defs>
                         <rect width="64" height="64" rx="15" fill="#141018" stroke="rgba(242,233,220,.16)" />
-                        <path d="M9 32 Q32 9 55 32 Q32 55 9 32Z" fill="url(#eyeFill)" />
+                        <path d="M9 32 Q32 9 55 32 Q32 55 9 32Z" fill="#F3A85C" />
                         <ellipse cx="32" cy="32" rx="6.5" ry="15" fill="#0B0A0D" />
                         <circle cx="34.6" cy="25.5" r="2" fill="#FFE7CC" opacity=".85" />
                     </svg>
