@@ -28,7 +28,7 @@ use views::mode_a::ModeAView;
 use views::monitor::MonitorView;
 use views::review::ReviewView;
 use views::schedule_noir::ScheduleNoirView;
-use views::settings::SettingsView;
+use views::settings_noir::SettingsNoirView;
 use views::studio::StudioView;
 
 fn switch(route: Route) -> Html {
@@ -38,7 +38,7 @@ fn switch(route: Route) -> Html {
         Route::EpisodeDetail { id } => html! { <EpisodeDetailView id={id} /> },
         Route::Schedule => html! { <ScheduleNoirView /> },
         Route::Channel => html! { <ChannelView /> },
-        Route::Settings => html! { <SettingsView /> },
+        Route::Settings => html! { <SettingsNoirView /> },
         Route::Studio => html! { <StudioView /> },
         Route::ModeA => html! { <ModeAView /> },
         Route::Monitor => html! { <MonitorView /> },
