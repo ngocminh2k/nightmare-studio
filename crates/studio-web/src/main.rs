@@ -16,15 +16,14 @@ use yew::prelude::*;
 use yew_router::prelude::*;
 
 use components::app_shell::AppShell;
-use components::ui::panel::Panel;
-use components::ui::state::EmptyState;
+use components::ui::noir::{EmptyNote, PageHead};
 use routes::Route;
 use views::analytics::AnalyticsView;
 use views::bible::BibleView;
 use views::control::ControlView;
 use views::library::LibraryView;
-use views::monitor::MonitorView;
 use views::mode_a::ModeAView;
+use views::monitor::MonitorView;
 use views::review::ReviewView;
 use views::schedule::ScheduleView;
 use views::settings::SettingsView;
@@ -32,23 +31,39 @@ use views::studio::StudioView;
 
 fn switch(route: Route) -> Html {
     match route {
-        Route::Control => html! { <ControlView /> },
+        Route::Overview => html! { <ControlView /> },
+        Route::Episodes => html! {
+            <>
+                <PageHead title="Tập" sub={Some(AttrValue::from("Danh sách tập"))} />
+                <EmptyNote title="Danh sách tập sẽ có ở bước tiếp theo" />
+            </>
+        },
+        Route::EpisodeDetail { id } => html! {
+            <>
+                <PageHead title="Tập" sub={Some(AttrValue::from(format!("Mã tập: {id}")))} />
+                <EmptyNote title={AttrValue::from(format!("Chi tiết tập {id} sẽ có ở bước tiếp theo"))} />
+            </>
+        },
+        Route::Schedule => html! { <ScheduleView /> },
+        Route::Channel => html! {
+            <>
+                <PageHead title="Kênh" sub={Some(AttrValue::from("Bible · thư viện · phân tích"))} />
+                <EmptyNote title="Kênh sẽ có ở bước tiếp theo" />
+            </>
+        },
+        Route::Settings => html! { <SettingsView /> },
         Route::Studio => html! { <StudioView /> },
         Route::ModeA => html! { <ModeAView /> },
         Route::Monitor => html! { <MonitorView /> },
         Route::Review => html! { <ReviewView /> },
         Route::Bible => html! { <BibleView /> },
         Route::Library => html! { <LibraryView /> },
-        Route::Schedule => html! { <ScheduleView /> },
         Route::Analytics => html! { <AnalyticsView /> },
-        Route::Settings => html! { <SettingsView /> },
         Route::NotFound => html! {
-            <Panel class_name="block" aria_label="Không tìm thấy trang">
-                <EmptyState
-                    title="Không tìm thấy màn hình"
-                    reason={Some("Đường dẫn này không tồn tại trong Nightmare Studio.".to_string())}
-                />
-            </Panel>
+            <div class="ns-card ns-card-pad ns-empty">
+                <strong>{ "Không tìm thấy màn hình" }</strong>
+                <p>{ "Đường dẫn này không tồn tại trong Nightmare Studio." }</p>
+            </div>
         },
     }
 }

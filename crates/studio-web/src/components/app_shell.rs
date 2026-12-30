@@ -1,12 +1,8 @@
-use gloo_events::EventListener;
-use wasm_bindgen::JsCast;
-use web_sys::{HtmlElement, KeyboardEvent, MouseEvent};
+use web_sys::MouseEvent;
 use yew::prelude::*;
 use yew_router::prelude::*;
 
 use crate::api::use_resource;
-use crate::components::ui::state::StateBadge;
-use crate::format::Tone;
 use crate::routes::{Route, NAV_ROUTES};
 use crate::types::Providers;
 
@@ -16,110 +12,85 @@ pub struct AppShellProps {
     pub children: Children,
 }
 
+fn active_nav(route: &Route) -> Option<Route> {
+    match route {
+        Route::Overview => Some(Route::Overview),
+        Route::Episodes | Route::EpisodeDetail { .. } | Route::ModeA | Route::Monitor | Route::Review => {
+            Some(Route::Episodes)
+        }
+        Route::Schedule => Some(Route::Schedule),
+        Route::Channel | Route::Bible | Route::Library | Route::Analytics => Some(Route::Channel),
+        Route::Settings | Route::Studio => Some(Route::Settings),
+        Route::NotFound => None,
+    }
+}
+
 #[function_component(AppShell)]
 pub fn app_shell(props: &AppShellProps) -> Html {
-    let current_route = use_route::<Route>().unwrap_or(Route::Control);
+    let current_route = use_route::<Route>().unwrap_or(Route::Overview);
+    let active = active_nav(&current_route);
     let navigator = use_navigator();
     let providers = use_resource::<Providers>(Some("providers".to_string()), Some(30_000));
-
-    {
-        let navigator = navigator.clone();
-        use_effect_with(navigator.clone(), move |nav| {
-            let nav = nav.clone();
-            let listener = web_sys::window()
-                .and_then(|win| win.document())
-                .map(|document| {
-                    EventListener::new(&document, "keydown", move |event| {
-                        let Ok(kb) = event.clone().dyn_into::<KeyboardEvent>() else {
-                            return;
-                        };
-                        if kb.meta_key() || kb.ctrl_key() || kb.alt_key() {
-                            return;
-                        }
-                        if let Some(target) = kb.target() {
-                            if let Ok(el) = target.dyn_into::<HtmlElement>() {
-                                let tag = el.tag_name();
-                                if matches!(tag.as_str(), "INPUT" | "TEXTAREA" | "SELECT") {
-                                    return;
-                                }
-                            }
-                        }
-                        if kb.key() == "m" {
-                            if let Some(nav) = &nav {
-                                nav.push(&Route::Monitor);
-                            }
-                        }
-                    })
-                });
-            move || drop(listener)
-        });
-    }
-
-    let media_mode = providers
-        .data
-        .as_ref()
-        .and_then(|p| p.get("media"))
-        .and_then(|m| m.mode.as_deref())
-        .unwrap_or("chưa rõ");
-    let llm_mode = providers
-        .data
-        .as_ref()
-        .and_then(|p| p.get("llm"))
-        .and_then(|m| m.mode.as_deref())
-        .unwrap_or("chưa rõ");
-    let api_online = providers.error.is_empty() && providers.data.is_some();
+    let api_online = providers.data.is_some() && providers.error.is_empty();
 
     html! {
-        <div class="app-shell">
-            <a class="skip" href="#main">
+        <div class="ns-app">
+            <a class="ns-skip" href="#main">
                 { "Tới nội dung chính" }
             </a>
-            <header class="app-header">
-                <div class="brand">
-                    <p class="eyebrow">{ "Nightmare Studio" }</p>
-                    <h1>{ "Agent dựng tập, người xem lại." }</h1>
-                </div>
-                <div class="header-status">
-                    <StateBadge tone={if api_online { Tone::Ok } else { Tone::Bad }}>
-                        { if api_online {
-                            "API studio hoạt động"
-                        } else {
-                            "API studio không phản hồi"
-                        }}
-                    </StateBadge>
-                    <span class="header-meta">
-                        { format!("Media: {media_mode} · LLM: {llm_mode}") }
+            <header class="ns-topbar">
+                <div class="ns-brand">
+                    <svg viewBox="0 0 64 64" width="30" height="30" aria-hidden="true">
+                        <defs>
+                            <linearGradient id="eyeFill" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0" stop-color="#FFD08A" />
+                                <stop offset="1" stop-color="#E07A2E" />
+                            </linearGradient>
+                        </defs>
+                        <rect width="64" height="64" rx="15" fill="#141018" stroke="rgba(242,233,220,.16)" />
+                        <path d="M9 32 Q32 9 55 32 Q32 55 9 32Z" fill="url(#eyeFill)" />
+                        <ellipse cx="32" cy="32" rx="6.5" ry="15" fill="#0B0A0D" />
+                        <circle cx="34.6" cy="25.5" r="2" fill="#FFE7CC" opacity=".85" />
+                    </svg>
+                    <span class="ns-brand-name">
+                        { "Nightmare Studio" }
+                        <i>{ "Phòng điều khiển" }</i>
                     </span>
                 </div>
+                <nav class="ns-nav" aria-label="Điều hướng chính">
+                    { for NAV_ROUTES.iter().map(|meta| {
+                        let is_active = active.as_ref() == Some(&meta.route);
+                        let target_route = meta.route.clone();
+                        let nav = navigator.clone();
+                        let onclick = Callback::from(move |e: MouseEvent| {
+                            if e.button() != 0 || e.meta_key() || e.ctrl_key() || e.shift_key() || e.alt_key() {
+                                return;
+                            }
+                            if let Some(nav) = &nav {
+                                e.prevent_default();
+                                nav.push(&target_route);
+                            }
+                        });
+                        html! {
+                            <a
+                                key={meta.path}
+                                href={meta.path}
+                                class={classes!(is_active.then_some("ns-on"))}
+                                aria-current={is_active.then_some("page")}
+                                title={meta.hint}
+                                onclick={onclick}
+                            >
+                                { meta.label }
+                            </a>
+                        }
+                    })}
+                </nav>
+                <div class={classes!("ns-online", (!api_online).then_some("ns-bad"))}>
+                    <span class="ns-dot" aria-hidden="true"></span>
+                    { if api_online { "Hệ thống ổn" } else { "Mất kết nối API" } }
+                </div>
             </header>
-            <nav class="route-nav" aria-label="Các màn hình">
-                { for NAV_ROUTES.iter().map(|meta| {
-                    let active = current_route == meta.route;
-                    let target_route = meta.route.clone();
-                    let nav = navigator.clone();
-                    let onclick = Callback::from(move |e: MouseEvent| {
-                        if e.button() != 0 || e.meta_key() || e.ctrl_key() || e.shift_key() || e.alt_key() {
-                            return;
-                        }
-                        if let Some(nav) = &nav {
-                            e.prevent_default();
-                            nav.push(&target_route);
-                        }
-                    });
-                    html! {
-                        <a
-                            key={meta.path}
-                            href={meta.path}
-                            aria-current={active.then_some("page")}
-                            title={meta.hint}
-                            onclick={onclick}
-                        >
-                            { meta.label }
-                        </a>
-                    }
-                })}
-            </nav>
-            <main id="main">{ for props.children.iter() }</main>
+            <main id="main" class="ns-main">{ for props.children.iter() }</main>
         </div>
     }
 }

@@ -3,7 +3,18 @@ use yew_router::prelude::*;
 #[derive(Clone, Routable, PartialEq, Eq, Debug)]
 pub enum Route {
     #[at("/")]
-    Control,
+    Overview,
+    #[at("/episodes")]
+    Episodes,
+    #[at("/episodes/:id")]
+    EpisodeDetail { id: String },
+    #[at("/schedule")]
+    Schedule,
+    #[at("/channel")]
+    Channel,
+    #[at("/settings")]
+    Settings,
+    // legacy routes kept reachable (old views still mounted); redirected in later phases
     #[at("/studio")]
     Studio,
     #[at("/mode-a")]
@@ -16,12 +27,8 @@ pub enum Route {
     Bible,
     #[at("/library")]
     Library,
-    #[at("/schedule")]
-    Schedule,
     #[at("/analytics")]
     Analytics,
-    #[at("/settings")]
-    Settings,
     #[not_found]
     #[at("/404")]
     NotFound,
@@ -37,63 +44,33 @@ pub struct RouteMeta {
 
 pub const NAV_ROUTES: &[RouteMeta] = &[
     RouteMeta {
-        route: Route::Control,
+        route: Route::Overview,
         path: "/",
-        label: "Control",
-        hint: "Tạo tập mới · tổng quan · lịch theo Mode",
+        label: "Tổng quan",
+        hint: "Đang sản xuất · việc cần bạn · nhịp hôm nay",
     },
     RouteMeta {
-        route: Route::Studio,
-        path: "/studio",
-        label: "Agent Runtime",
-        hint: "Mode B · Orchestrator ACP",
-    },
-    RouteMeta {
-        route: Route::ModeA,
-        path: "/mode-a",
-        label: "Mode A",
-        hint: "Tạo tập · prompt · reference · hỗ trợ upload",
-    },
-    RouteMeta {
-        route: Route::Monitor,
-        path: "/monitor",
-        label: "Monitor",
-        hint: "Tiến trình realtime",
-    },
-    RouteMeta {
-        route: Route::Review,
-        path: "/review",
-        label: "Review",
-        hint: "Hậu kiểm + góp ý",
-    },
-    RouteMeta {
-        route: Route::Bible,
-        path: "/bible",
-        label: "Bible",
-        hint: "Lore · nhân vật · art direction",
-    },
-    RouteMeta {
-        route: Route::Library,
-        path: "/library",
-        label: "Library",
-        hint: "Thư viện asset dùng chung",
+        route: Route::Episodes,
+        path: "/episodes",
+        label: "Tập",
+        hint: "Danh sách tập · tiến trình · duyệt",
     },
     RouteMeta {
         route: Route::Schedule,
         path: "/schedule",
-        label: "Schedule",
-        hint: "Tự động sản xuất theo Mode · lịch đăng",
+        label: "Lịch",
+        hint: "Mode A/B/C · nhịp đăng YouTube",
     },
     RouteMeta {
-        route: Route::Analytics,
-        path: "/analytics",
-        label: "Analytics",
-        hint: "Metrics · đối thủ · quyết định",
+        route: Route::Channel,
+        path: "/channel",
+        label: "Kênh",
+        hint: "Bible · thư viện · phân tích",
     },
     RouteMeta {
         route: Route::Settings,
         path: "/settings",
-        label: "Settings",
-        hint: "Provider · lịch sản xuất Mode · ngân sách",
+        label: "Cài đặt",
+        hint: "Provider · kết nối · an toàn",
     },
 ];
