@@ -44,17 +44,15 @@ function Test-PortListening([int]$Port) {
 function Start-StudioProcess([string]$Name, [string]$Arguments) {
     $outLog = Join-Path $logDir "$Name.out.log"
     $errLog = Join-Path $logDir "$Name.err.log"
-    # Win32_Process.Create = fully detached process without a console window:
-    # closing this terminal never kills the service; cmd /s writes raw stdout/stderr to logs.
-    $cmdLine = 'cmd /s /c ""' + $rustBin + '" ' + $Arguments + ' 1>"' + $outLog + '" 2>"' + $errLog + '""'
-    $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
-        CommandLine      = $cmdLine
-        CurrentDirectory = $studioRoot
-    }
-    if ($res.ReturnValue -ne 0) {
-        throw "Failed to start $Name (Win32_Process.Create rc=$($res.ReturnValue))"
-    }
-    Write-Host ("[OK] Started {0} hidden (pid {1}), log: {2}" -f $Name, $res.ProcessId, $outLog) -ForegroundColor Green
+    # CreateNoWindow: no console window at all (detached from this terminal's console).
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = "cmd.exe"
+    $psi.Arguments = '/s /c ""' + $rustBin + '" ' + $Arguments + ' 1>"' + $outLog + '" 2>"' + $errLog + '""'
+    $psi.WorkingDirectory = $studioRoot
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    Write-Host ("[OK] Started {0} hidden (pid {1}), log: {2}" -f $Name, $proc.Id, $outLog) -ForegroundColor Green
 }
 
 if ($LegacyPython) {
