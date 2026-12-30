@@ -888,3 +888,6 @@ body { background: #0B0A0D; }
 html, body { margin: 0; padding: 0; }
 button, input, select, textarea { font-family: inherit; font-size: inherit; }
 button { cursor: pointer; }
+
+/* ---------- P0 FIX-01: video tổng ở tab Video (Mode B) ---------- */
+.ns-video-full { display: block; width: 100%; max-height: 420px; margin-top: 10px; background: #000; border: 1px solid var(--line); border-radius: 10px; }

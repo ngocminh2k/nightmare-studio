@@ -18,13 +18,14 @@ use yew::prelude::*;
 use crate::api::{post_json, use_resource};
 use crate::components::app_shell::AppLink;
 use crate::components::ui::noir::{
-    status_display, Chip, EmptyNote, ErrorNote, LoadingNote, StatusChip,
+    status_label, Chip, EmptyNote, ErrorNote, LoadingNote, StatusChip,
 };
 use crate::format::{quota_wait_parts, short_stamp};
 use crate::routes::Route;
 use crate::types::{
     AutomationMode, ControlPayload, EpisodeBrief, KillSwitchState, SchedulePayload,
 };
+use crate::views::status_counts::counts_from_map;
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -306,25 +307,6 @@ pub(crate) fn humanize_blocker(reason: &str, now_secs: i64) -> Option<String> {
     Some(label.to_string())
 }
 
-fn in_pipeline_count(counts: &HashMap<String, u64>) -> u64 {
-    counts
-        .iter()
-        .filter(|(k, _)| {
-            !matches!(
-                k.as_str(),
-                "discovered"
-                    | "selected"
-                    | "published"
-                    | "completed"
-                    | "final_approved"
-                    | "failed"
-                    | "error"
-            )
-        })
-        .map(|(_, v)| *v)
-        .sum()
-}
-
 pub(crate) fn short_id(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }
@@ -498,7 +480,7 @@ pub fn overview_view() -> Html {
             m
         }
     };
-    let sc = |key: &str| status_counts.get(key).copied().unwrap_or(0);
+    let sc = counts_from_map(&status_counts);
 
     let episode_count = ddata
         .map(|d| d.episode_count)
@@ -514,10 +496,10 @@ pub fn overview_view() -> Html {
         .map(|d| d.cost_total)
         .filter(|&c| c > 0.0)
         .unwrap_or_else(|| episodes.iter().map(|e| e.cost_total).sum());
-    let in_pipeline = in_pipeline_count(&status_counts);
+    let in_pipeline = sc.producing;
 
-    let awaiting_final = sc("awaiting_final_review");
-    let awaiting_asset = sc("awaiting_asset_review");
+    let awaiting_final = sc.awaiting_final_review as u64;
+    let awaiting_asset = sc.awaiting_asset_review as u64;
     let ready_count = sdata
         .and_then(|s| s.ready.as_ref())
         .map(|b| b.items.len() as u64)
@@ -925,7 +907,7 @@ pub fn overview_view() -> Html {
                     <small>{ format!("tập · {project_count} kênh") }</small>
                 </div>
                 <div class="ns-k-foot">
-                    { format!("{} đã đăng · {} sẵn sàng", sc("published"), sc("final_approved")) }
+                    { format!("{} đã đăng · {} sẵn sàng", sc.published, sc.ready) }
                 </div>
             </div>
             <div class="ns-card ns-kpi ns-ember">
@@ -935,12 +917,11 @@ pub fn overview_view() -> Html {
                     <small>{ "tập" }</small>
                 </div>
                 <div class="ns-k-foot">
-                    { format!(
-                        "{} chờ ảnh · {} chờ video · {} duyệt",
-                        sc("assets_ready"),
-                        sc("audio_ready"),
-                        sc("awaiting_final_review")
-                    ) }
+                    { if sc.producing == 0 {
+                        "Chưa có tập nào đang sản xuất".to_string()
+                    } else {
+                        sc.producing_breakdown()
+                    } }
                 </div>
             </div>
             <div class="ns-card ns-kpi ns-gold">
@@ -1006,7 +987,7 @@ pub fn overview_view() -> Html {
                                     .get(ep.id.as_str())
                                     .copied()
                                     .unwrap_or_else(|| status_percent(&ep.status));
-                                let (label, _, _) = status_display(&ep.status, &ep.blocked_reason);
+                                let label = status_label(&ep.status);
                                 let bar = if pct >= 95 {
                                     "ns-bar ns-sage"
                                 } else if !ep.blocked_reason.is_empty()
@@ -1212,8 +1193,8 @@ mod tests {
     }
 
     #[test]
-    fn pipeline_count_excludes_terminal_statuses() {
-        let mut counts = HashMap::new();
+    fn pipeline_count_uses_shared_buckets() {
+        let mut map = HashMap::new();
         for (k, v) in [
             ("discovered", 3u64),
             ("assets_ready", 8),
@@ -1224,9 +1205,16 @@ mod tests {
             ("final_approved", 7),
             ("published", 1),
         ] {
-            counts.insert(k.to_string(), v);
+            map.insert(k.to_string(), v);
         }
-        assert_eq!(in_pipeline_count(&counts), 24);
+        let c = counts_from_map(&map);
+        // Producing: discovered + assets_ready + assets_approved + audio_ready.
+        assert_eq!(c.producing, 17);
+        assert_eq!(c.review, 10);
+        assert_eq!(c.ready, 7);
+        assert_eq!(c.published, 1);
+        assert_eq!(c.awaiting_final_review, 8);
+        assert_eq!(c.awaiting_asset_review, 2);
         assert_eq!(short_id("d61b0c1f-385f-42bb"), "d61b0c1f");
         assert_eq!(short_id("abc"), "abc");
     }

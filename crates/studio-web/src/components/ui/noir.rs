@@ -39,19 +39,26 @@ pub fn chip(props: &ChipProps) -> Html {
     }
 }
 
-/// Maps an API status (+ blocked_reason) to (label, tone, dot). Pure, unit-tested.
-/// Unknown values never leak raw snake_case/English — they read as "Chưa rõ".
-pub(crate) fn status_display(status: &str, blocked_reason: &str) -> (String, &'static str, bool) {
-    if blocked_reason.contains("flow_quota_wait") {
-        return ("Chờ quota Google Flow".to_string(), "gold", true);
-    }
+/// True when the episode is paused on Google Flow quota (own gold chip).
+pub(crate) fn is_quota_wait(blocked_reason: &str) -> bool {
+    blocked_reason.contains("flow_quota_wait")
+}
+
+/// Base status dictionary (ignores `blocked_reason`): (label, tone, dot). Pure, unit-tested.
+/// Single dictionary for every noir view (FIX-02/FIX-03). Unknown values never leak raw
+/// snake_case/English — they read as "Chưa rõ". `steel`/`violet` are reserved for mode chips.
+pub(crate) fn status_base(status: &str) -> (String, &'static str, bool) {
     match status.trim() {
-        "discovered" | "queued" => ("Mới nhận".to_string(), "muted", false),
-        "script_ready" | "script_approved" | "rewritten" => ("Đã có lời".to_string(), "steel", false),
-        "storyboarded" | "assets_ready" | "generating_assets" => ("Chờ ảnh".to_string(), "muted", false),
-        "assets_approved" => ("Ảnh xong".to_string(), "muted", false),
-        "awaiting_asset_review" | "awaiting_images_review" => ("Chờ duyệt ảnh".to_string(), "gold", true),
-        "audio_ready" | "voice_ready" => ("Audio xong".to_string(), "sage", false),
+        "discovered" | "queued" | "selected" => ("Mới nhận".to_string(), "muted", false),
+        "script_ready" | "script_approved" | "rewritten" | "storyboarded" => {
+            ("Đã có lời".to_string(), "muted", false)
+        }
+        "assets_ready" | "generating_assets" => ("Chờ ảnh".to_string(), "muted", false),
+        "assets_approved" => ("Ảnh xong".to_string(), "sage", false),
+        "awaiting_asset_review" | "awaiting_images_review" => {
+            ("Chờ duyệt ảnh".to_string(), "gold", true)
+        }
+        "audio_ready" | "voice_ready" | "video_ready" => ("Audio xong".to_string(), "sage", false),
         "awaiting_final_review" => ("Chờ bạn duyệt".to_string(), "gold", true),
         "final_approved" => ("Sẵn sàng đóng gói".to_string(), "sage", false),
         "completed" | "scheduled" => ("Sẵn sàng đăng".to_string(), "sage", false),
@@ -59,10 +66,24 @@ pub(crate) fn status_display(status: &str, blocked_reason: &str) -> (String, &'s
         "failed" | "error" => ("Lỗi".to_string(), "ember", true),
         "cancelled" | "canceled" | "archived" => ("Đã huỷ".to_string(), "muted", false),
         "awaiting_script_review" | "script_review" => ("Chờ duyệt lời".to_string(), "gold", true),
-        "running" | "processing" | "in_progress" => ("Đang chạy".to_string(), "steel", false),
+        "running" | "processing" | "in_progress" => ("Đang chạy".to_string(), "ember", true),
         "" => ("Chưa rõ".to_string(), "muted", false),
         _ => ("Chưa rõ".to_string(), "muted", false),
     }
+}
+
+/// Episode status label only (never the quota override) — for Chỉ số, palette, library.
+pub(crate) fn status_label(status: &str) -> String {
+    status_base(status).0
+}
+
+/// Maps an API status (+ blocked_reason) to (label, tone, dot). A quota wait replaces the
+/// label here (single-chip convenience); `StatusChip` keeps the base label and adds a gold chip.
+pub(crate) fn status_display(status: &str, blocked_reason: &str) -> (String, &'static str, bool) {
+    if is_quota_wait(blocked_reason) {
+        return ("Chờ quota Google Flow".to_string(), "gold", true);
+    }
+    status_base(status)
 }
 
 /// Vietnamese label for a production mode key (`flow`/`code`/`gemini`).
@@ -86,12 +107,20 @@ pub struct StatusChipProps {
 
 #[function_component(StatusChip)]
 pub fn status_chip(props: &StatusChipProps) -> Html {
-    let (text, tone, dot) = status_display(props.status.as_str(), props.blocked_reason.as_str());
+    let (text, tone, dot) = status_base(props.status.as_str());
     let text = props.label.clone().unwrap_or_else(|| AttrValue::from(text));
+    let quota = is_quota_wait(props.blocked_reason.as_str());
     html! {
-        <Chip tone={AttrValue::from(tone)} dot={dot}>
-            { text }
-        </Chip>
+        <>
+            <Chip tone={AttrValue::from(tone)} dot={dot}>
+                { text }
+            </Chip>
+            { if quota {
+                html! { <Chip tone="gold" dot={true}>{ "Chờ quota Google Flow" }</Chip> }
+            } else {
+                html! {}
+            }}
+        </>
     }
 }
 
@@ -218,32 +247,51 @@ mod tests {
     fn status_display_covers_every_mapping() {
         let cases = [
             ("discovered", "Mới nhận", "muted", false),
-            ("script_ready", "Đã có lời", "steel", false),
+            ("queued", "Mới nhận", "muted", false),
+            ("selected", "Mới nhận", "muted", false),
+            ("script_ready", "Đã có lời", "muted", false),
+            ("script_approved", "Đã có lời", "muted", false),
+            ("rewritten", "Đã có lời", "muted", false),
+            ("storyboarded", "Đã có lời", "muted", false),
             ("assets_ready", "Chờ ảnh", "muted", false),
-            ("assets_approved", "Ảnh xong", "muted", false),
+            ("generating_assets", "Chờ ảnh", "muted", false),
+            ("assets_approved", "Ảnh xong", "sage", false),
             ("awaiting_asset_review", "Chờ duyệt ảnh", "gold", true),
+            ("awaiting_images_review", "Chờ duyệt ảnh", "gold", true),
             ("audio_ready", "Audio xong", "sage", false),
+            ("voice_ready", "Audio xong", "sage", false),
+            ("video_ready", "Audio xong", "sage", false),
             ("awaiting_final_review", "Chờ bạn duyệt", "gold", true),
+            ("awaiting_script_review", "Chờ duyệt lời", "gold", true),
             ("final_approved", "Sẵn sàng đóng gói", "sage", false),
             ("completed", "Sẵn sàng đăng", "sage", false),
+            ("scheduled", "Sẵn sàng đăng", "sage", false),
             ("published", "Đã đăng", "sage", false),
             ("failed", "Lỗi", "ember", true),
             ("error", "Lỗi", "ember", true),
+            ("cancelled", "Đã huỷ", "muted", false),
+            ("archived", "Đã huỷ", "muted", false),
+            ("running", "Đang chạy", "ember", true),
+            ("processing", "Đang chạy", "ember", true),
+            ("in_progress", "Đang chạy", "ember", true),
         ];
         for (status, label, tone, dot) in cases {
             let (got_label, got_tone, got_dot) = status_display(status, "");
             assert_eq!((got_label.as_str(), got_tone, got_dot), (label, tone, dot), "{status}");
+            assert_ne!(got_tone, "steel", "{status} must not use steel");
+            assert_ne!(got_tone, "violet", "{status} must not use violet");
         }
     }
 
     #[test]
     fn status_dictionary_never_leaks_raw_api_codes() {
         let statuses = [
-            "discovered", "queued", "script_ready", "script_approved", "rewritten",
+            "discovered", "queued", "selected", "script_ready", "script_approved", "rewritten",
             "storyboarded", "assets_ready", "generating_assets", "assets_approved",
             "awaiting_asset_review", "awaiting_images_review", "audio_ready", "voice_ready",
-            "awaiting_final_review", "final_approved", "completed", "scheduled", "published",
-            "failed", "error", "cancelled", "archived", "awaiting_script_review", "running",
+            "video_ready", "awaiting_final_review", "final_approved", "completed", "scheduled",
+            "published", "failed", "error", "cancelled", "archived", "awaiting_script_review",
+            "running",
         ];
         for status in statuses {
             let (label, _, _) = status_display(status, "");
@@ -268,5 +316,9 @@ mod tests {
             status_display("audio_ready", "flow_quota_wait: retry in 5m"),
             ("Chờ quota Google Flow".to_string(), "gold", true)
         );
+        assert!(is_quota_wait("flow_quota_wait:image:1"));
+        assert!(!is_quota_wait("missing_scene_spec"));
+        assert_eq!(status_label("audio_ready"), "Audio xong");
+        assert_eq!(status_label("audio_ready"), status_display("audio_ready", "").0);
     }
 }

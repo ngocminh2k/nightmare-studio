@@ -19,7 +19,7 @@ use yew::prelude::*;
 
 use crate::api::{post_empty_json, post_json, put_json, use_resource};
 use crate::components::ui::noir::{
-    status_display, Chip, EmptyNote, ErrorNote, LoadingNote, PageHead,
+    status_display, status_label, Chip, EmptyNote, ErrorNote, LoadingNote, PageHead,
 };
 use crate::types::{
     AutomationCurrentEpisode, AutomationGate, AutomationLastRun, AutomationMode,
@@ -1772,7 +1772,7 @@ fn current_episode_html(ep: &AutomationCurrentEpisode, now: i64) -> Html {
         .map(|p| format!("{:.0}%", p.clamp(0.0, 100.0)))
         .unwrap_or_else(|| "—".to_string());
     // Always use the Vietnamese dictionary; server `status_label` is English ("Assets Approved").
-    let (label, _, _) = status_display(&ep.status, ep.blocked_reason.as_deref().unwrap_or(""));
+    let label = status_label(&ep.status);
     html! {
         <>
             <b><a class="ns-m-ep" href={href.clone()}>{ &ep.title }</a></b>

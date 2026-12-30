@@ -5,7 +5,7 @@ use yew::prelude::*;
 use yew_router::prelude::*;
 
 use crate::api::use_resource;
-use crate::components::ui::noir::status_display;
+use crate::components::ui::noir::status_label;
 use crate::routes::{Route, NAV_ROUTES};
 use crate::types::{ControlPayload, EpisodeBrief, Providers};
 
@@ -32,7 +32,7 @@ pub(crate) fn palette_items(episodes: &[EpisodeBrief]) -> Vec<PaletteItem> {
         let short: String = ep.id.chars().take(8).collect();
         items.push(PaletteItem {
             label: ep.title.clone(),
-            hint: format!("{} · {}", short, status_display(&ep.status, &ep.blocked_reason).0),
+            hint: format!("{} · {}", short, status_label(&ep.status)),
             route: Route::EpisodeDetail { id: ep.id.clone() },
         });
     }

@@ -16,7 +16,7 @@ use yew_router::prelude::{use_navigator, Navigator};
 use crate::api::{patch_json, post_empty_json, post_json, use_query_param, use_resource};
 use crate::components::app_shell::AppLink;
 use crate::components::ui::noir::{
-    status_display, Chip, EmptyNote, ErrorNote, LoadingNote, PageHead, StatusChip,
+    status_label, Chip, EmptyNote, ErrorNote, LoadingNote, PageHead, StatusChip,
 };
 use crate::format::{format_vn_int, stamp};
 use crate::routes::Route;
@@ -1662,7 +1662,7 @@ fn render_library(data: &LibraryPayload, off: i64) -> Html {
                                     >
                                         <b>{ &ep.title }</b>
                                     </AppLink>
-                                    <span>{ format!("{} · {}", short_id(&ep.id), status_display(ep.status.as_str(), "").0) }</span>
+                                    <span>{ format!("{} · {}", short_id(&ep.id), status_label(ep.status.as_str())) }</span>
                                 </span>
                                 <span class="ns-c-status">
                                     <StatusChip status={AttrValue::from(ep.status.clone())} />

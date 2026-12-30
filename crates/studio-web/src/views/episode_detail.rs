@@ -22,12 +22,15 @@ use yew_router::prelude::use_navigator;
 
 use crate::api::{delete_json, post_json, use_query_param, use_resource};
 use crate::components::app_shell::AppLink;
-use crate::components::ui::noir::{Chip, EmptyNote, ErrorNote, LoadingNote, StatusChip};
+use crate::components::ui::noir::{
+    status_label, Chip, EmptyNote, ErrorNote, LoadingNote, StatusChip,
+};
 use crate::format::{format_vn_int, label_for, label_for_job, quota_wait_parts};
 use crate::mode_a::{StoryboardScene, StoryboardView};
 use crate::routes::Route;
 use crate::types::{
-    ActivityEntry, ControlPayload, Episode, EpisodeBrief, Job, Review, ReviewPayload,
+    ActivityEntry, ControlPayload, Episode, EpisodeBrief, EpisodeMediaSummary, Job, Review,
+    ReviewPayload,
 };
 use crate::views::episodes::mode_chip;
 use crate::views::overview::{
@@ -567,9 +570,56 @@ fn video_tile(scene: &StoryboardScene) -> Html {
     }
 }
 
-fn storyboard_unavailable(mode: Option<&str>, loading: bool, err: &str) -> Html {
+const MODE_B_STORYBOARD: &str =
+    "Mode B dựng storyboard trong bước Code — chưa có bảng cảnh xem chi tiết ở màn này.";
+const MODE_B_IMAGES: &str = "Mode B chưa trả danh sách ảnh cho màn này.";
+const MODE_B_VIDEO: &str = "Mode B chưa trả clip xem trước cho màn này.";
+
+/// Mode B ("code") tabs have no scene-level payload; each tab gets its own hint + way out.
+fn mode_b_hint(tab: Tab) -> Option<(&'static str, Tab, &'static str)> {
+    match tab {
+        Tab::Storyboard => Some((MODE_B_STORYBOARD, Tab::Overview, "Về Tổng quan")),
+        Tab::Images => Some((MODE_B_IMAGES, Tab::Qc, "Xem QC")),
+        Tab::Video => Some((MODE_B_VIDEO, Tab::Overview, "Về Tổng quan")),
+        _ => None,
+    }
+}
+
+fn empty_with_link(message: &'static str, target: Tab, link: &'static str, on_pick: &Callback<Tab>) -> Html {
+    let onclick = {
+        let on_pick = on_pick.clone();
+        Callback::from(move |e: MouseEvent| {
+            e.prevent_default();
+            on_pick.emit(target);
+        })
+    };
+    html! {
+        <div class="ns-empty">
+            <strong>{ message }</strong>
+            <p><a class="ns-link" href={format!("?tab={}", target.slug())} onclick={onclick}>{ link }</a></p>
+        </div>
+    }
+}
+
+fn storyboard_unavailable(
+    tab: Tab,
+    active_tab: Tab,
+    mode: Option<&str>,
+    loading: bool,
+    err: &str,
+    on_pick: &Callback<Tab>,
+) -> Html {
     if loading && err.is_empty() {
         return html! { <LoadingNote /> };
+    }
+    if mode == Some("code") {
+        let Some((message, target, link)) = mode_b_hint(tab) else {
+            return html! {};
+        };
+        if target == active_tab {
+            return html! { <div class="ns-empty"><strong>{ message }</strong></div> };
+        }
+        return empty_with_link(message, target, link, on_pick);
     }
     if err.is_empty() {
         return html! {};
@@ -578,11 +628,72 @@ fn storyboard_unavailable(mode: Option<&str>, loading: bool, err: &str) -> Html 
         return html! {
             <EmptyNote
                 title="Không có storyboard chi tiết cho mode này"
-                hint={Some(AttrValue::from("Endpoint storyboard-view chỉ hỗ trợ tập Mode A · Flow."))}
+                hint={Some(AttrValue::from("Dữ liệu chi tiết theo scene chỉ có cho tập Mode A · Flow."))}
             />
         };
     }
     html! { <ErrorNote message={AttrValue::from(err.to_string())} /> }
+}
+
+fn mode_b_images(media: Option<&EpisodeMediaSummary>, on_pick: &Callback<Tab>) -> Html {
+    let mut urls: Vec<&str> = Vec::new();
+    if let Some(m) = media {
+        for u in [m.thumbnail_url.as_deref(), m.backup_thumbnail_url.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if !u.trim().is_empty() {
+                urls.push(u);
+            }
+        }
+        for u in &m.qc_frames {
+            if !u.trim().is_empty() {
+                urls.push(u);
+            }
+        }
+    }
+    if urls.is_empty() {
+        return html! {
+            <section class="ns-card ns-card-pad">
+                <div class="ns-section-head"><h2 class="ns-h2">{ "Ảnh" }</h2></div>
+                { empty_with_link(MODE_B_IMAGES, Tab::Qc, "Xem QC", on_pick) }
+            </section>
+        };
+    }
+    html! {
+        <section class="ns-card ns-card-pad">
+            <div class="ns-tab-bar">
+                <span class="ns-eyebrow">{ format!("{} ảnh từ bản dựng", urls.len()) }</span>
+            </div>
+            <div class="ns-scene-grid ns-four">
+                { for urls.into_iter().enumerate().map(|(i, u)| html! {
+                    <div class="ns-frame ns-scene-img" key={i}>
+                        <img src={u.to_string()} alt={format!("Ảnh {}", i + 1)} loading="lazy" />
+                    </div>
+                })}
+            </div>
+        </section>
+    }
+}
+
+fn mode_b_video(media: Option<&EpisodeMediaSummary>, on_pick: &Callback<Tab>) -> Html {
+    match media
+        .and_then(|m| m.master_video_url.as_deref())
+        .filter(|u| !u.trim().is_empty())
+    {
+        Some(url) => html! {
+            <section class="ns-card ns-card-pad">
+                <div class="ns-tab-bar"><span class="ns-eyebrow">{ "Video tổng" }</span></div>
+                <video class="ns-video-full" controls={true} preload="metadata" src={url.to_string()}></video>
+            </section>
+        },
+        None => html! {
+            <section class="ns-card ns-card-pad">
+                <div class="ns-section-head"><h2 class="ns-h2">{ "Video" }</h2></div>
+                { empty_with_link(MODE_B_VIDEO, Tab::Overview, "Về Tổng quan", on_pick) }
+            </section>
+        },
+    }
 }
 
 fn tab_anchor(t: Tab, active: Tab, small: Option<String>, on_pick: &Callback<Tab>) -> Html {
@@ -1258,7 +1369,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
         html! {
             <section class="ns-card ns-card-pad">
                 <div class="ns-section-head"><h2 class="ns-h2">{ "Storyboard" }</h2></div>
-                { storyboard_unavailable(mode.as_deref(), storyboard.loading, &storyboard.error) }
+                { storyboard_unavailable(Tab::Storyboard, active_tab, mode.as_deref(), storyboard.loading, &storyboard.error, &on_pick) }
             </section>
         }
     };
@@ -1270,7 +1381,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
             None => html! {
                 <section class="ns-card ns-card-pad">
                     <div class="ns-section-head"><h2 class="ns-h2">{ "Storyboard" }</h2></div>
-                    { storyboard_unavailable(mode.as_deref(), storyboard.loading, &storyboard.error) }
+                    { storyboard_unavailable(Tab::Storyboard, active_tab, mode.as_deref(), storyboard.loading, &storyboard.error, &on_pick) }
                 </section>
             },
             Some(sb) => {
@@ -1326,10 +1437,14 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
             }
         },
         Tab::Images => match sb_data {
+            None if mode.as_deref() == Some("code") => {
+                let media = review.data.as_ref().and_then(|p| p.media.as_ref());
+                mode_b_images(media, &on_pick)
+            }
             None => html! {
                 <section class="ns-card ns-card-pad">
                     <div class="ns-section-head"><h2 class="ns-h2">{ "Ảnh" }</h2></div>
-                    { storyboard_unavailable(mode.as_deref(), storyboard.loading, &storyboard.error) }
+                    { storyboard_unavailable(Tab::Images, active_tab, mode.as_deref(), storyboard.loading, &storyboard.error, &on_pick) }
                 </section>
             },
             Some(sb) => {
@@ -1397,10 +1512,14 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
             }
         },
         Tab::Video => match sb_data {
+            None if mode.as_deref() == Some("code") => {
+                let media = review.data.as_ref().and_then(|p| p.media.as_ref());
+                mode_b_video(media, &on_pick)
+            }
             None => html! {
                 <section class="ns-card ns-card-pad">
                     <div class="ns-section-head"><h2 class="ns-h2">{ "Video" }</h2></div>
-                    { storyboard_unavailable(mode.as_deref(), storyboard.loading, &storyboard.error) }
+                    { storyboard_unavailable(Tab::Video, active_tab, mode.as_deref(), storyboard.loading, &storyboard.error, &on_pick) }
                 </section>
             },
             Some(sb) => {
@@ -1468,7 +1587,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                 if !scene_listed && scene_count > 0 {
                     kv.push(kv_row("Số scene", format_vn_int(scene_count as usize), None));
                 }
-                kv.push(kv_row("Trạng thái", label_for(Some(status.as_str())), None));
+                kv.push(kv_row("Trạng thái", status_label(&status), None));
                 match media
                     .and_then(|m| m.master_video_url.as_deref())
                     .filter(|u| !u.trim().is_empty())
@@ -1833,7 +1952,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                 </div>
                 <ul class="ns-kv">
                     { kv_row("Số scene", if scene_count > 0 { format_vn_int(scene_count as usize) } else { "—".to_string() }, None) }
-                    { kv_row("Trạng thái", label_for(Some(status.as_str())), None) }
+                    { kv_row("Trạng thái", status_label(&status), None) }
                     { kv_row("Thời lượng", duration.map(format_duration).unwrap_or_else(|| "—".to_string()), None) }
                     { kv_row("QC điểm", qc_overall.map(|s| format!("{s:.1}/10")).unwrap_or_else(|| "—".to_string()), qc_overall.map(|s| if s >= 8.0 { "ns-good" } else { "ns-warn" })) }
                     { kv_row("Chi phí", format_cost(cost), None) }
@@ -2079,5 +2198,25 @@ mod tests {
         let full = scene(9, true, true);
         assert_eq!(video_chip(&full), ("Video xong", "sage"));
         assert!(SbFilter::All.matches(&missing));
+    }
+
+    #[test]
+    fn mode_b_tabs_have_distinct_empty_states_with_links() {
+        let sb = mode_b_hint(Tab::Storyboard).unwrap();
+        let img = mode_b_hint(Tab::Images).unwrap();
+        let vid = mode_b_hint(Tab::Video).unwrap();
+        assert_ne!(sb.0, img.0);
+        assert_ne!(img.0, vid.0);
+        assert_ne!(sb.0, vid.0);
+        for (msg, _, _) in [sb, img, vid] {
+            assert!(msg.starts_with("Mode B"));
+            assert!(!msg.to_ascii_lowercase().contains("endpoint"));
+        }
+        assert_eq!(sb.1, Tab::Overview);
+        assert_eq!(img.1, Tab::Qc);
+        assert_eq!(vid.1, Tab::Overview);
+        assert_eq!(mode_b_hint(Tab::Overview), None);
+        assert_eq!(mode_b_hint(Tab::Voice), None);
+        assert_eq!(mode_b_hint(Tab::Qc), None);
     }
 }

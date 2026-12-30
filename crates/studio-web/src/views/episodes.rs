@@ -18,55 +18,25 @@ use crate::components::ui::noir::{
 use crate::format::format_vn_int;
 use crate::routes::Route;
 use crate::types::{ControlPayload, EpisodeBrief};
+use crate::views::status_counts::{bucket_of, counts, Bucket};
 
 const PAGE_SIZE: usize = 8;
 
 // ── pure helpers (unit-tested on host) ──────────────────────────────────────
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StatusBucket {
-    All,
-    Producing,
-    Review,
-    Ready,
-    Published,
-}
-
-impl StatusBucket {
-    const ALL: [StatusBucket; 5] = [
-        Self::All,
-        Self::Producing,
-        Self::Review,
-        Self::Ready,
-        Self::Published,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::All => "Tất cả",
-            Self::Producing => "Đang sản xuất",
-            Self::Review => "Chờ duyệt",
-            Self::Ready => "Sẵn sàng",
-            Self::Published => "Đã đăng",
-        }
-    }
-}
-
-/// Bucket mà một raw API status thuộc về; `None` = không thuộc bucket nào (raw filter).
-pub fn status_bucket(status: &str) -> Option<StatusBucket> {
-    match status {
-        "awaiting_final_review" | "awaiting_asset_review" => Some(StatusBucket::Review),
-        "final_approved" | "completed" => Some(StatusBucket::Ready),
-        "published" => Some(StatusBucket::Published),
-        "discovered" | "selected" | "script_ready" | "storyboarded" | "assets_ready"
-        | "assets_approved" | "audio_ready" | "video_ready" => Some(StatusBucket::Producing),
-        _ => None,
-    }
-}
+/// Filter chips in display order; `None` = "Tất cả". Buckets come from `status_counts` (FIX-04).
+const BUCKET_CHIPS: [(&str, Option<Bucket>); 5] = [
+    ("Tất cả", None),
+    ("Đang sản xuất", Some(Bucket::Producing)),
+    ("Chờ duyệt", Some(Bucket::Review)),
+    ("Sẵn sàng", Some(Bucket::Ready)),
+    ("Đã đăng", Some(Bucket::Published)),
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StatusFilter {
-    Bucket(StatusBucket),
+pub(crate) enum StatusFilter {
+    All,
+    Bucket(Bucket),
     Raw(String),
 }
 
@@ -75,10 +45,12 @@ impl StatusFilter {
         // Chỉ các status thuộc đúng bucket đặt tên (Chờ duyệt / Sẵn sàng / Đã đăng) mới gộp vào
         // bucket; status lẻ trong pipeline (assets_ready, audio_ready…) giữ thành filter raw.
         match raw.trim() {
-            "" => Self::Bucket(StatusBucket::All),
-            "awaiting_final_review" | "awaiting_asset_review" => Self::Bucket(StatusBucket::Review),
-            "final_approved" | "completed" => Self::Bucket(StatusBucket::Ready),
-            "published" => Self::Bucket(StatusBucket::Published),
+            "" => Self::All,
+            "awaiting_final_review" | "awaiting_asset_review" | "awaiting_script_review" => {
+                Self::Bucket(Bucket::Review)
+            }
+            "final_approved" | "completed" | "scheduled" => Self::Bucket(Bucket::Ready),
+            "published" => Self::Bucket(Bucket::Published),
             other => Self::Raw(other.to_string()),
         }
     }
@@ -86,8 +58,8 @@ impl StatusFilter {
 
 fn matches_status(ep: &EpisodeBrief, filter: &StatusFilter) -> bool {
     match filter {
-        StatusFilter::Bucket(StatusBucket::All) => true,
-        StatusFilter::Bucket(bucket) => status_bucket(&ep.status) == Some(*bucket),
+        StatusFilter::All => true,
+        StatusFilter::Bucket(bucket) => bucket_of(&ep.status) == *bucket,
         StatusFilter::Raw(raw) => match raw.as_str() {
             // Overview links `?trangthai=blocked` — match anything the UI would flag as blocked.
             "blocked" => {
@@ -200,14 +172,12 @@ pub fn percent_for(ep: &EpisodeBrief, offset_min: i64) -> (u8, &'static str, Str
         );
     }
     let pct = status_percent(&ep.status);
-    let bar = if matches!(ep.status.as_str(), "final_approved" | "completed") {
+    let bar = if matches!(ep.status.as_str(), "final_approved" | "completed" | "scheduled") {
         "ns-bar ns-sage"
-    } else if ep.status.starts_with("awaiting_")
-        || !ep.blocked_reason.is_empty()
-        || matches!(ep.status.as_str(), "failed" | "error")
-    {
+    } else if ep.status.starts_with("awaiting_") || !ep.blocked_reason.is_empty() {
         "ns-bar ns-gold"
     } else {
+        // running / failed / error / still producing → ember (default `.ns-bar i`).
         "ns-bar"
     };
     let label = if let Some(qc) = ep.qc_overall {
@@ -219,7 +189,7 @@ pub fn percent_for(ep: &EpisodeBrief, offset_min: i64) -> (u8, &'static str, Str
 }
 
 /// Lọc + sắp xếp `updated_at` giảm dần. Tìm kiếm không phân biệt hoa thường theo title hoặc id.
-pub fn filter_episodes<'a>(
+pub(crate) fn filter_episodes<'a>(
     episodes: &'a [EpisodeBrief],
     status: &StatusFilter,
     mode: ModeFilter,
@@ -240,16 +210,6 @@ pub fn filter_episodes<'a>(
         kb.cmp(&ka)
     });
     out
-}
-
-pub fn bucket_count(episodes: &[EpisodeBrief], bucket: StatusBucket) -> usize {
-    match bucket {
-        StatusBucket::All => episodes.len(),
-        b => episodes
-            .iter()
-            .filter(|ep| status_bucket(&ep.status) == Some(b))
-            .count(),
-    }
 }
 
 fn distinct_projects(episodes: &[EpisodeBrief]) -> usize {
@@ -643,8 +603,7 @@ pub fn episodes_view() -> Html {
 
     let episodes = cdata.episodes.as_slice();
     let off = local_offset_minutes();
-    let producing = bucket_count(episodes, StatusBucket::Producing);
-    let awaiting = bucket_count(episodes, StatusBucket::Review);
+    let counts = counts(episodes);
     let project_count = if cdata.counts.projects > 0 {
         cdata.counts.projects as usize
     } else {
@@ -654,8 +613,8 @@ pub fn episodes_view() -> Html {
         "{} tập · {} kênh · {} đang sản xuất · {} chờ bạn duyệt",
         format_vn_int(episodes.len()),
         format_vn_int(project_count),
-        format_vn_int(producing),
-        format_vn_int(awaiting)
+        format_vn_int(counts.producing),
+        format_vn_int(counts.review)
     );
 
     let open_create = {
@@ -747,7 +706,7 @@ pub fn episodes_view() -> Html {
         let search = search.clone();
         let page = page.clone();
         Callback::from(move |_: MouseEvent| {
-            status_filter.set(StatusFilter::Bucket(StatusBucket::All));
+            status_filter.set(StatusFilter::All);
             mode_filter.set(ModeFilter::All);
             search.set(String::new());
             page.set(1);
@@ -768,24 +727,28 @@ pub fn episodes_view() -> Html {
                 />
             </label>
             <div class="ns-seg" role="group" aria-label="Lọc theo trạng thái">
-                { for StatusBucket::ALL.iter().map(|bucket| {
-                    let active = *status_filter == StatusFilter::Bucket(*bucket);
-                    let count = bucket_count(episodes, *bucket);
-                    let onclick = make_status_cb(StatusFilter::Bucket(*bucket));
+                { for BUCKET_CHIPS.iter().map(|(label, bucket)| {
+                    let target = match bucket {
+                        Some(b) => StatusFilter::Bucket(*b),
+                        None => StatusFilter::All,
+                    };
+                    let active = *status_filter == target;
+                    let count = bucket.map(|b| counts.count(b)).unwrap_or_else(|| counts.total());
+                    let onclick = make_status_cb(target);
                     html! {
                         <button
-                            key={bucket.label()}
+                            key={*label}
                             type="button"
                             class={classes!(active.then_some("ns-on"))}
                             aria-pressed={active.to_string()}
                             onclick={onclick}
                         >
-                            { bucket.label() }<small>{ count }</small>
+                            { *label }<small>{ count }</small>
                         </button>
                     }
                 })}
                 { if let StatusFilter::Raw(raw) = &*status_filter {
-                    let onclick = make_status_cb(StatusFilter::Bucket(StatusBucket::All));
+                    let onclick = make_status_cb(StatusFilter::All);
                     html! {
                         <button type="button" class="ns-on" aria-pressed="true" onclick={onclick}>
                             { format!("Trạng thái: {}", raw_label(raw)) }
@@ -946,16 +909,16 @@ mod tests {
 
     #[test]
     fn status_buckets_and_counts() {
-        assert_eq!(status_bucket("awaiting_final_review"), Some(StatusBucket::Review));
-        assert_eq!(status_bucket("awaiting_asset_review"), Some(StatusBucket::Review));
-        assert_eq!(status_bucket("final_approved"), Some(StatusBucket::Ready));
-        assert_eq!(status_bucket("completed"), Some(StatusBucket::Ready));
-        assert_eq!(status_bucket("published"), Some(StatusBucket::Published));
-        assert_eq!(status_bucket("assets_ready"), Some(StatusBucket::Producing));
-        assert_eq!(status_bucket("audio_ready"), Some(StatusBucket::Producing));
-        assert_eq!(status_bucket("discovered"), Some(StatusBucket::Producing));
-        assert_eq!(status_bucket("blocked"), None);
-        assert_eq!(status_bucket("weird"), None);
+        assert_eq!(bucket_of("awaiting_final_review"), Bucket::Review);
+        assert_eq!(bucket_of("awaiting_asset_review"), Bucket::Review);
+        assert_eq!(bucket_of("awaiting_script_review"), Bucket::Review);
+        assert_eq!(bucket_of("final_approved"), Bucket::Ready);
+        assert_eq!(bucket_of("scheduled"), Bucket::Ready);
+        assert_eq!(bucket_of("published"), Bucket::Published);
+        assert_eq!(bucket_of("assets_ready"), Bucket::Producing);
+        assert_eq!(bucket_of("queued"), Bucket::Producing);
+        assert_eq!(bucket_of("failed"), Bucket::Failed);
+        assert_eq!(bucket_of("weird"), Bucket::Other);
 
         let eps = vec![
             ep("a", "A", "assets_ready", Some("flow"), "2026-12-30T10:00:00Z"),
@@ -963,23 +926,24 @@ mod tests {
             ep("c", "C", "final_approved", Some("gemini"), "2026-12-30T12:00:00Z"),
             ep("d", "D", "published", Some("flow"), "2026-12-30T09:00:00Z"),
         ];
-        assert_eq!(bucket_count(&eps, StatusBucket::All), 4);
-        assert_eq!(bucket_count(&eps, StatusBucket::Producing), 1);
-        assert_eq!(bucket_count(&eps, StatusBucket::Review), 1);
-        assert_eq!(bucket_count(&eps, StatusBucket::Ready), 1);
-        assert_eq!(bucket_count(&eps, StatusBucket::Published), 1);
+        let c = counts(&eps);
+        assert_eq!(c.total(), 4);
+        assert_eq!(c.count(Bucket::Producing), 1);
+        assert_eq!(c.count(Bucket::Review), 1);
+        assert_eq!(c.count(Bucket::Ready), 1);
+        assert_eq!(c.count(Bucket::Published), 1);
     }
 
     #[test]
     fn filter_from_query_param() {
-        assert_eq!(StatusFilter::from_param(""), StatusFilter::Bucket(StatusBucket::All));
+        assert_eq!(StatusFilter::from_param(""), StatusFilter::All);
         assert_eq!(
             StatusFilter::from_param("awaiting_final_review"),
-            StatusFilter::Bucket(StatusBucket::Review)
+            StatusFilter::Bucket(Bucket::Review)
         );
         assert_eq!(
             StatusFilter::from_param("published"),
-            StatusFilter::Bucket(StatusBucket::Published)
+            StatusFilter::Bucket(Bucket::Published)
         );
         assert_eq!(
             StatusFilter::from_param("assets_ready"),
@@ -1016,7 +980,7 @@ mod tests {
             ep("ccc33333-x", "Published Tale", "published", Some("code"), "2026-12-28T08:00:00Z"),
         ];
 
-        let all = filter_episodes(&eps, &StatusFilter::Bucket(StatusBucket::All), ModeFilter::All, "");
+        let all = filter_episodes(&eps, &StatusFilter::All, ModeFilter::All, "");
         assert_eq!(
             all.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
             vec!["bbb22222-x", "deadbeef-1", "aaa11111-x", "ccc33333-x"]
@@ -1039,16 +1003,16 @@ mod tests {
         assert_eq!(blocked_filtered.len(), 1);
         assert_eq!(blocked_filtered[0].id, "deadbeef-1");
 
-        let by_mode = filter_episodes(&eps, &StatusFilter::Bucket(StatusBucket::All), ModeFilter::Code, "");
+        let by_mode = filter_episodes(&eps, &StatusFilter::All, ModeFilter::Code, "");
         assert_eq!(by_mode.len(), 2);
         assert!(by_mode.iter().all(|e| e.production_mode.as_deref() == Some("code")));
 
-        let by_title = filter_episodes(&eps, &StatusFilter::Bucket(StatusBucket::All), ModeFilter::All, "lighthouse");
+        let by_title = filter_episodes(&eps, &StatusFilter::All, ModeFilter::All, "lighthouse");
         assert_eq!(by_title.len(), 2);
-        let by_id = filter_episodes(&eps, &StatusFilter::Bucket(StatusBucket::All), ModeFilter::All, "AAA111");
+        let by_id = filter_episodes(&eps, &StatusFilter::All, ModeFilter::All, "AAA111");
         assert_eq!(by_id.len(), 1);
         assert_eq!(by_id[0].id, "aaa11111-x");
-        assert!(filter_episodes(&eps, &StatusFilter::Bucket(StatusBucket::All), ModeFilter::All, "nope").is_empty());
+        assert!(filter_episodes(&eps, &StatusFilter::All, ModeFilter::All, "nope").is_empty());
     }
 
     #[test]
