@@ -1,0 +1,816 @@
+//! Danh sách tập (`/episodes`) — "Tập": tìm kiếm, lọc trạng thái/mode, bảng tập và phân trang
+//! (docs/product/UI_REDESIGN_2026.md §4, mockup 03).
+//!
+//! Data source: `GET /api/control` → `episodes[]` (`EpisodeBrief`), polled every 30s.
+//! Lọc/sắp xếp/phân trang hoàn toàn client-side. Query param `trangthai` (bucket trạng thái
+//! hoặc raw API status) và `mode` (flow|code|gemini) khởi tạo bộ lọc khi vào từ màn Tổng quan.
+
+use yew::prelude::*;
+use web_sys::HtmlInputElement;
+
+use crate::api::{use_query_param, use_resource};
+use crate::components::app_shell::AppLink;
+use crate::components::ui::noir::{
+    status_display, Chip, EmptyNote, ErrorNote, LoadingNote, PageHead, StatusChip,
+};
+use crate::format::format_vn_int;
+use crate::routes::Route;
+use crate::types::{ControlPayload, EpisodeBrief};
+
+const PAGE_SIZE: usize = 8;
+
+// ── pure helpers (unit-tested on host) ──────────────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusBucket {
+    All,
+    Producing,
+    Review,
+    Ready,
+    Published,
+}
+
+impl StatusBucket {
+    const ALL: [StatusBucket; 5] = [
+        Self::All,
+        Self::Producing,
+        Self::Review,
+        Self::Ready,
+        Self::Published,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "Tất cả",
+            Self::Producing => "Đang sản xuất",
+            Self::Review => "Chờ duyệt",
+            Self::Ready => "Sẵn sàng",
+            Self::Published => "Đã đăng",
+        }
+    }
+}
+
+/// Bucket mà một raw API status thuộc về; `None` = không thuộc bucket nào (raw filter).
+pub fn status_bucket(status: &str) -> Option<StatusBucket> {
+    match status {
+        "awaiting_final_review" | "awaiting_asset_review" => Some(StatusBucket::Review),
+        "final_approved" | "completed" => Some(StatusBucket::Ready),
+        "published" => Some(StatusBucket::Published),
+        "discovered" | "selected" | "script_ready" | "storyboarded" | "assets_ready"
+        | "assets_approved" | "audio_ready" | "video_ready" => Some(StatusBucket::Producing),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StatusFilter {
+    Bucket(StatusBucket),
+    Raw(String),
+}
+
+impl StatusFilter {
+    fn from_param(raw: &str) -> Self {
+        // Chỉ các status thuộc đúng bucket đặt tên (Chờ duyệt / Sẵn sàng / Đã đăng) mới gộp vào
+        // bucket; status lẻ trong pipeline (assets_ready, audio_ready…) giữ thành filter raw.
+        match raw.trim() {
+            "" => Self::Bucket(StatusBucket::All),
+            "awaiting_final_review" | "awaiting_asset_review" => Self::Bucket(StatusBucket::Review),
+            "final_approved" | "completed" => Self::Bucket(StatusBucket::Ready),
+            "published" => Self::Bucket(StatusBucket::Published),
+            other => Self::Raw(other.to_string()),
+        }
+    }
+}
+
+fn matches_status(ep: &EpisodeBrief, filter: &StatusFilter) -> bool {
+    match filter {
+        StatusFilter::Bucket(StatusBucket::All) => true,
+        StatusFilter::Bucket(bucket) => status_bucket(&ep.status) == Some(*bucket),
+        StatusFilter::Raw(raw) => match raw.as_str() {
+            // Overview links `?trangthai=blocked` — match anything the UI would flag as blocked.
+            "blocked" => {
+                !ep.blocked_reason.is_empty() || matches!(ep.status.as_str(), "failed" | "error")
+            }
+            _ => ep.status == *raw,
+        },
+    }
+}
+
+fn raw_label(raw: &str) -> String {
+    if raw == "blocked" {
+        return "Bị chặn".to_string();
+    }
+    status_display(raw, "").0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeFilter {
+    All,
+    Flow,
+    Code,
+    Gemini,
+}
+
+impl ModeFilter {
+    const ALL: [ModeFilter; 4] = [Self::All, Self::Flow, Self::Code, Self::Gemini];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "Mọi mode",
+            Self::Flow => "A · Flow",
+            Self::Code => "B · Code",
+            Self::Gemini => "C · Gemini",
+        }
+    }
+
+    fn from_param(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "flow" => Self::Flow,
+            "code" => Self::Code,
+            "gemini" => Self::Gemini,
+            _ => Self::All,
+        }
+    }
+
+    fn matches(self, mode: Option<&str>) -> bool {
+        match self {
+            Self::All => true,
+            Self::Flow => mode == Some("flow"),
+            Self::Code => mode == Some("code"),
+            Self::Gemini => mode == Some("gemini"),
+        }
+    }
+}
+
+/// (label, tone) cho mode chip. `None`/lạ → "—" muted.
+pub fn mode_chip(mode: Option<&str>) -> (&'static str, &'static str) {
+    match mode {
+        Some("flow") => ("Mode A", "ember"),
+        Some("code") => ("Mode B", "steel"),
+        Some("gemini") => ("Mode C", "violet"),
+        _ => ("—", "muted"),
+    }
+}
+
+/// Progress percent fallback — cùng bảng với overview (`views/overview.rs`).
+pub fn status_percent(status: &str) -> u8 {
+    match status {
+        "discovered" => 0,
+        "script_ready" => 8,
+        "assets_ready" => 18,
+        "assets_approved" => 35,
+        "awaiting_asset_review" => 40,
+        "audio_ready" => 55,
+        "awaiting_final_review" => 85,
+        "final_approved" => 95,
+        "completed" => 98,
+        "published" => 100,
+        _ => 0,
+    }
+}
+
+/// Nhãn ngắn cho cột Tiến độ (cột chỉ rộng 100px).
+fn progress_label(ep: &EpisodeBrief) -> String {
+    if ep.blocked_reason.contains("flow_quota_wait") {
+        return "chờ quota".to_string();
+    }
+    match ep.status.as_str() {
+        "awaiting_final_review" => "chờ bạn duyệt".to_string(),
+        "awaiting_asset_review" => "chờ duyệt ảnh".to_string(),
+        "final_approved" | "completed" => "sẵn sàng".to_string(),
+        _ => status_display(&ep.status, &ep.blocked_reason).0,
+    }
+}
+
+/// (percent, bar class, progress text) cho một dòng bảng.
+pub fn percent_for(ep: &EpisodeBrief, offset_min: i64) -> (u8, &'static str, String) {
+    if ep.status == "published" {
+        let when = ep
+            .youtube
+            .as_ref()
+            .and_then(|y| y.publish_at.as_deref())
+            .and_then(parse_iso_epoch_secs)
+            .map(|e| format!("{} · YouTube", hhmm_local(e, offset_min)));
+        return (
+            100,
+            "ns-bar ns-sage",
+            when.unwrap_or_else(|| "Đã đăng · YouTube".to_string()),
+        );
+    }
+    let pct = status_percent(&ep.status);
+    let bar = if matches!(ep.status.as_str(), "final_approved" | "completed") {
+        "ns-bar ns-sage"
+    } else if ep.status.starts_with("awaiting_")
+        || !ep.blocked_reason.is_empty()
+        || matches!(ep.status.as_str(), "failed" | "error")
+    {
+        "ns-bar ns-gold"
+    } else {
+        "ns-bar"
+    };
+    let label = if let Some(qc) = ep.qc_overall {
+        format!("{pct}% · QC {qc:.1}/10")
+    } else {
+        format!("{pct}% · {}", progress_label(ep))
+    };
+    (pct, bar, label)
+}
+
+/// Lọc + sắp xếp `updated_at` giảm dần. Tìm kiếm không phân biệt hoa thường theo title hoặc id.
+pub fn filter_episodes<'a>(
+    episodes: &'a [EpisodeBrief],
+    status: &StatusFilter,
+    mode: ModeFilter,
+    query: &str,
+) -> Vec<&'a EpisodeBrief> {
+    let q = query.trim().to_lowercase();
+    let mut out: Vec<&EpisodeBrief> = episodes
+        .iter()
+        .filter(|ep| matches_status(ep, status))
+        .filter(|ep| mode.matches(ep.production_mode.as_deref()))
+        .filter(|ep| {
+            q.is_empty() || ep.title.to_lowercase().contains(&q) || ep.id.to_lowercase().contains(&q)
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        let ka = parse_iso_epoch_secs(&a.updated_at).unwrap_or(i64::MIN);
+        let kb = parse_iso_epoch_secs(&b.updated_at).unwrap_or(i64::MIN);
+        kb.cmp(&ka)
+    });
+    out
+}
+
+pub fn bucket_count(episodes: &[EpisodeBrief], bucket: StatusBucket) -> usize {
+    match bucket {
+        StatusBucket::All => episodes.len(),
+        b => episodes
+            .iter()
+            .filter(|ep| status_bucket(&ep.status) == Some(b))
+            .count(),
+    }
+}
+
+fn distinct_projects(episodes: &[EpisodeBrief]) -> usize {
+    let mut ids: Vec<&str> = episodes.iter().map(|e| e.project_id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.len()
+}
+
+fn short_id(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
+
+// ── date helpers (cùng thuật toán với overview) ─────────────────────────────
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d)
+}
+
+/// Parse ISO-8601 `YYYY-MM-DDTHH:MM[:SS[.fff]](Z|±HH:MM)` → epoch giây (UTC).
+fn parse_iso_epoch_secs(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    let (date_part, time_part) = s.split_once('T').or_else(|| s.split_once(' '))?;
+    let mut d = date_part.split('-');
+    let year: i64 = d.next()?.parse().ok()?;
+    let month: i64 = d.next()?.parse().ok()?;
+    let day: i64 = d.next()?.parse().ok()?;
+    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let (time, offset_min) = if let Some(stripped) = time_part.strip_suffix('Z') {
+        (stripped, 0i64)
+    } else if let Some(idx) = time_part.rfind(['+', '-']) {
+        let (t, off) = time_part.split_at(idx);
+        let sign = if off.starts_with('-') { -1 } else { 1 };
+        let mut it = off[1..].split(':');
+        let oh: i64 = it.next()?.parse().ok()?;
+        let om: i64 = it.next().unwrap_or("0").parse().ok()?;
+        (t, sign * (oh * 60 + om))
+    } else {
+        (time_part, 0)
+    };
+    let mut t = time.split(':');
+    let hh: i64 = t.next()?.parse().ok()?;
+    let mm: i64 = t.next()?.parse().ok()?;
+    let ss: i64 = t
+        .next()
+        .unwrap_or("0")
+        .split('.')
+        .next()
+        .unwrap_or("0")
+        .parse()
+        .ok()?;
+    if hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    Some(days * 86_400 + hh * 3600 + mm * 60 + ss - offset_min * 60)
+}
+
+fn hhmm_local(epoch_secs: i64, offset_min: i64) -> String {
+    let sod = (epoch_secs + offset_min * 60).rem_euclid(86_400);
+    format!("{:02}:{:02}", sod / 3600, (sod % 3600) / 60)
+}
+
+fn ddmm_local(epoch_secs: i64, offset_min: i64) -> String {
+    let days = (epoch_secs + offset_min * 60).div_euclid(86_400);
+    let (_, month, day) = civil_from_days(days);
+    format!("{day:02}/{month:02}")
+}
+
+/// Minutes east of UTC cho múi giờ người xem (VN = 420).
+#[cfg(target_arch = "wasm32")]
+fn local_offset_minutes() -> i64 {
+    -(js_sys::Date::new_0().get_timezone_offset() as i64)
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn local_offset_minutes() -> i64 {
+    420
+}
+
+// ── component ───────────────────────────────────────────────────────────────
+
+#[function_component(EpisodesView)]
+pub fn episodes_view() -> Html {
+    let control = use_resource::<ControlPayload>(Some("control".to_string()), Some(30_000));
+    let q_status = use_query_param("trangthai");
+    let q_mode = use_query_param("mode");
+
+    let status_filter = use_state(|| StatusFilter::from_param(&q_status));
+    let mode_filter = use_state(|| ModeFilter::from_param(&q_mode));
+    let search = use_state(String::new);
+    let page = use_state(|| 1usize);
+
+    // Query param đổi (vd. link từ Tổng quan) → nạp lại bộ lọc tương ứng.
+    {
+        let status_filter = status_filter.clone();
+        let page = page.clone();
+        use_effect_with(q_status.clone(), move |q| {
+            let next = StatusFilter::from_param(q);
+            if *status_filter != next {
+                status_filter.set(next);
+                page.set(1);
+            }
+        });
+    }
+    {
+        let mode_filter = mode_filter.clone();
+        let page = page.clone();
+        use_effect_with(q_mode.clone(), move |q| {
+            let next = ModeFilter::from_param(q);
+            if *mode_filter != next {
+                mode_filter.set(next);
+                page.set(1);
+            }
+        });
+    }
+
+    let error_note = if control.error.is_empty() {
+        html! {}
+    } else {
+        html! { <ErrorNote message={AttrValue::from(control.error.clone())} /> }
+    };
+
+    let Some(cdata) = control.data.as_ref() else {
+        return html! {
+            <>
+                { error_note }
+                { if control.loading { html! { <LoadingNote /> } } else { html! {} }}
+            </>
+        };
+    };
+
+    let episodes = cdata.episodes.as_slice();
+    let off = local_offset_minutes();
+    let producing = bucket_count(episodes, StatusBucket::Producing);
+    let awaiting = bucket_count(episodes, StatusBucket::Review);
+    let project_count = if cdata.counts.projects > 0 {
+        cdata.counts.projects as usize
+    } else {
+        distinct_projects(episodes)
+    };
+    let sub = format!(
+        "{} tập · {} kênh · {} đang sản xuất · {} chờ bạn duyệt",
+        format_vn_int(episodes.len()),
+        format_vn_int(project_count),
+        format_vn_int(producing),
+        format_vn_int(awaiting)
+    );
+
+    // Tạo tập mới (dialog Mode A / Mode C / auto-produce) vẫn nằm ở trang legacy /mode-a;
+    // bản redesign chỉ dẫn link sang đó — dialog mới sẽ làm ở phase sau.
+    let head = html! {
+        <PageHead title="Tập" sub={Some(AttrValue::from(sub))}>
+            <a class="ns-btn ns-ghost" href="/mode-a">{ "Nhập truyện" }</a>
+            <a class="ns-btn ns-primary" href="/mode-a">{ "＋ Tập mới" }</a>
+        </PageHead>
+    };
+
+    if episodes.is_empty() {
+        return html! {
+            <>
+                { error_note }
+                { head }
+                <EmptyNote
+                    title="Chưa có tập nào — bắt đầu bằng ＋ Tập mới"
+                    hint={Some(AttrValue::from("Nhập truyện hoặc bật lịch tự động trong mục Lịch."))}
+                />
+            </>
+        };
+    }
+
+    let filtered = filter_episodes(episodes, &status_filter, *mode_filter, &search);
+    let total_pages = filtered.len().div_ceil(PAGE_SIZE).max(1);
+    let cur_page = (*page).clamp(1, total_pages);
+    let start = (cur_page - 1) * PAGE_SIZE;
+    let end = (start + PAGE_SIZE).min(filtered.len());
+
+    // ── handlers ────────────────────────────────────────────────────────────
+    let on_search = {
+        let search = search.clone();
+        let page = page.clone();
+        Callback::from(move |e: InputEvent| {
+            if let Some(input) = e.target_dyn_into::<HtmlInputElement>() {
+                search.set(input.value());
+                page.set(1);
+            }
+        })
+    };
+    let make_status_cb = |target: StatusFilter| {
+        let status_filter = status_filter.clone();
+        let page = page.clone();
+        Callback::from(move |_: MouseEvent| {
+            status_filter.set(target.clone());
+            page.set(1);
+        })
+    };
+    let make_mode_cb = |target: ModeFilter| {
+        let mode_filter = mode_filter.clone();
+        let page = page.clone();
+        Callback::from(move |_: MouseEvent| {
+            mode_filter.set(target);
+            page.set(1);
+        })
+    };
+    let clear_filters = {
+        let status_filter = status_filter.clone();
+        let mode_filter = mode_filter.clone();
+        let search = search.clone();
+        let page = page.clone();
+        Callback::from(move |_: MouseEvent| {
+            status_filter.set(StatusFilter::Bucket(StatusBucket::All));
+            mode_filter.set(ModeFilter::All);
+            search.set(String::new());
+            page.set(1);
+        })
+    };
+
+    // ── filters ─────────────────────────────────────────────────────────────
+    let filters = html! {
+        <div class="ns-filters">
+            <label class="ns-search">
+                <span aria-hidden="true">{ "⌕" }</span>
+                <input
+                    type="text"
+                    value={(*search).clone()}
+                    oninput={on_search}
+                    placeholder="Tìm tên tập, id…"
+                    aria-label="Tìm tên tập, id"
+                />
+            </label>
+            <div class="ns-seg" role="group" aria-label="Lọc theo trạng thái">
+                { for StatusBucket::ALL.iter().map(|bucket| {
+                    let active = *status_filter == StatusFilter::Bucket(*bucket);
+                    let count = bucket_count(episodes, *bucket);
+                    let onclick = make_status_cb(StatusFilter::Bucket(*bucket));
+                    html! {
+                        <button
+                            key={bucket.label()}
+                            type="button"
+                            class={classes!(active.then_some("ns-on"))}
+                            aria-pressed={active.to_string()}
+                            onclick={onclick}
+                        >
+                            { bucket.label() }<small>{ count }</small>
+                        </button>
+                    }
+                })}
+                { if let StatusFilter::Raw(raw) = &*status_filter {
+                    let onclick = make_status_cb(StatusFilter::Bucket(StatusBucket::All));
+                    html! {
+                        <button type="button" class="ns-on" aria-pressed="true" onclick={onclick}>
+                            { format!("Trạng thái: {}", raw_label(raw)) }
+                        </button>
+                    }
+                } else {
+                    html! {}
+                }}
+            </div>
+            <div class="ns-seg" role="group" aria-label="Lọc theo mode">
+                { for ModeFilter::ALL.iter().map(|mode| {
+                    let active = *mode_filter == *mode;
+                    let onclick = make_mode_cb(*mode);
+                    html! {
+                        <button
+                            key={mode.label()}
+                            type="button"
+                            class={classes!(active.then_some("ns-on"))}
+                            aria-pressed={active.to_string()}
+                            onclick={onclick}
+                        >
+                            { mode.label() }
+                        </button>
+                    }
+                })}
+            </div>
+        </div>
+    };
+
+    // ── table rows ──────────────────────────────────────────────────────────
+    let rows = filtered[start..end].iter().map(|ep| {
+        let mode_raw = ep.production_mode.as_deref();
+        let (chip_label, tone) = mode_chip(mode_raw);
+        let mode_txt = mode_raw.filter(|s| !s.is_empty()).unwrap_or("—");
+        let (pct, bar_cls, prog_text) = percent_for(ep, off);
+        let date = parse_iso_epoch_secs(&ep.updated_at)
+            .map(|e| ddmm_local(e, off))
+            .unwrap_or_else(|| "—".to_string());
+        html! {
+            <AppLink
+                key={ep.id.clone()}
+                route={Route::EpisodeDetail { id: ep.id.clone() }}
+                class="ns-t-row"
+            >
+                <span class="ns-t-title">
+                    <b>{ ep.title.clone() }</b>
+                    <span>{ format!("{} · {}", short_id(&ep.id), mode_txt) }</span>
+                </span>
+                <span>
+                    <Chip tone={AttrValue::from(tone)}>{ chip_label }</Chip>
+                </span>
+                <span>
+                    <StatusChip
+                        status={AttrValue::from(ep.status.clone())}
+                        blocked_reason={AttrValue::from(ep.blocked_reason.clone())}
+                    />
+                </span>
+                <span class="ns-bar-row ns-c-prog">
+                    <span>{ prog_text }</span>
+                    <span class={bar_cls}><i style={format!("width:{pct}%")}></i></span>
+                </span>
+                <span class="ns-t-date ns-c-date">{ date }</span>
+            </AppLink>
+        }
+    });
+
+    // ── pager ───────────────────────────────────────────────────────────────
+    let on_prev = {
+        let page = page.clone();
+        Callback::from(move |_: MouseEvent| page.set(cur_page.saturating_sub(1).max(1)))
+    };
+    let on_next = {
+        let page = page.clone();
+        Callback::from(move |_: MouseEvent| page.set((cur_page + 1).min(total_pages)))
+    };
+
+    let card_body = if filtered.is_empty() {
+        html! {
+            <div class="ns-empty">
+                <strong>{ "Không có tập nào khớp bộ lọc" }</strong>
+                <p>{ "Thử từ khoá khác hoặc xoá bộ lọc đang chọn." }</p>
+                <button type="button" class="ns-btn ns-ghost ns-sm" onclick={clear_filters}>
+                    { "Xoá bộ lọc" }
+                </button>
+            </div>
+        }
+    } else {
+        html! {
+            <>
+                <div class="ns-table" role="table" aria-label="Danh sách tập">
+                    <div class="ns-t-row ns-head" role="row">
+                        <span>{ "Tập" }</span>
+                        <span>{ "Mode" }</span>
+                        <span>{ "Trạng thái" }</span>
+                        <span class="ns-c-prog">{ "Tiến độ" }</span>
+                        <span class="ns-c-date" style="text-align:right">{ "Ngày" }</span>
+                    </div>
+                    { for rows }
+                </div>
+                <div class="ns-pager" style="margin-top:10px">
+                    <span>{ format!("Hiển thị {}–{} trên {} tập", start + 1, end, filtered.len()) }</span>
+                    { if total_pages > 1 {
+                        html! {
+                            <span style="display:flex;gap:6px">
+                                <button type="button" disabled={cur_page <= 1} onclick={on_prev}>
+                                    { "‹ Trước" }
+                                </button>
+                                <button type="button" disabled={cur_page >= total_pages} onclick={on_next}>
+                                    { "Sau ›" }
+                                </button>
+                            </span>
+                        }
+                    } else {
+                        html! {}
+                    }}
+                </div>
+            </>
+        }
+    };
+
+    html! {
+        <>
+            { error_note }
+            { head }
+            { filters }
+            <section class="ns-card ns-card-pad">{ card_body }</section>
+        </>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::YoutubeLinkMeta;
+
+    fn ep(id: &str, title: &str, status: &str, mode: Option<&str>, updated_at: &str) -> EpisodeBrief {
+        EpisodeBrief {
+            id: id.to_string(),
+            project_id: "p1".to_string(),
+            title: title.to_string(),
+            status: status.to_string(),
+            updated_at: updated_at.to_string(),
+            production_mode: mode.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn status_buckets_and_counts() {
+        assert_eq!(status_bucket("awaiting_final_review"), Some(StatusBucket::Review));
+        assert_eq!(status_bucket("awaiting_asset_review"), Some(StatusBucket::Review));
+        assert_eq!(status_bucket("final_approved"), Some(StatusBucket::Ready));
+        assert_eq!(status_bucket("completed"), Some(StatusBucket::Ready));
+        assert_eq!(status_bucket("published"), Some(StatusBucket::Published));
+        assert_eq!(status_bucket("assets_ready"), Some(StatusBucket::Producing));
+        assert_eq!(status_bucket("audio_ready"), Some(StatusBucket::Producing));
+        assert_eq!(status_bucket("discovered"), Some(StatusBucket::Producing));
+        assert_eq!(status_bucket("blocked"), None);
+        assert_eq!(status_bucket("weird"), None);
+
+        let eps = vec![
+            ep("a", "A", "assets_ready", Some("flow"), "2026-12-30T10:00:00Z"),
+            ep("b", "B", "awaiting_final_review", Some("code"), "2026-12-30T11:00:00Z"),
+            ep("c", "C", "final_approved", Some("gemini"), "2026-12-30T12:00:00Z"),
+            ep("d", "D", "published", Some("flow"), "2026-12-30T09:00:00Z"),
+        ];
+        assert_eq!(bucket_count(&eps, StatusBucket::All), 4);
+        assert_eq!(bucket_count(&eps, StatusBucket::Producing), 1);
+        assert_eq!(bucket_count(&eps, StatusBucket::Review), 1);
+        assert_eq!(bucket_count(&eps, StatusBucket::Ready), 1);
+        assert_eq!(bucket_count(&eps, StatusBucket::Published), 1);
+    }
+
+    #[test]
+    fn filter_from_query_param() {
+        assert_eq!(StatusFilter::from_param(""), StatusFilter::Bucket(StatusBucket::All));
+        assert_eq!(
+            StatusFilter::from_param("awaiting_final_review"),
+            StatusFilter::Bucket(StatusBucket::Review)
+        );
+        assert_eq!(
+            StatusFilter::from_param("published"),
+            StatusFilter::Bucket(StatusBucket::Published)
+        );
+        assert_eq!(
+            StatusFilter::from_param("assets_ready"),
+            StatusFilter::Raw("assets_ready".to_string())
+        );
+        assert_eq!(raw_label("assets_ready"), "Chờ ảnh");
+        assert_eq!(raw_label("audio_ready"), "Audio xong");
+        assert_eq!(raw_label("blocked"), "Bị chặn");
+
+        assert_eq!(ModeFilter::from_param("flow"), ModeFilter::Flow);
+        assert_eq!(ModeFilter::from_param(" Code "), ModeFilter::Code);
+        assert_eq!(ModeFilter::from_param("GEMINI"), ModeFilter::Gemini);
+        assert_eq!(ModeFilter::from_param(""), ModeFilter::All);
+        assert_eq!(ModeFilter::from_param("other"), ModeFilter::All);
+    }
+
+    #[test]
+    fn mode_chip_mapping() {
+        assert_eq!(mode_chip(Some("flow")), ("Mode A", "ember"));
+        assert_eq!(mode_chip(Some("code")), ("Mode B", "steel"));
+        assert_eq!(mode_chip(Some("gemini")), ("Mode C", "violet"));
+        assert_eq!(mode_chip(None), ("—", "muted"));
+        assert_eq!(mode_chip(Some("")), ("—", "muted"));
+    }
+
+    #[test]
+    fn filter_sorts_and_matches_query() {
+        let mut blocked = ep("deadbeef-1", "The Lighthouse", "audio_ready", Some("flow"), "2026-12-30T08:00:00Z");
+        blocked.blocked_reason = "flow_quota_wait".to_string();
+        let eps = vec![
+            ep("aaa11111-x", "Subway Rule", "assets_ready", Some("code"), "2026-12-29T08:00:00Z"),
+            ep("bbb22222-x", "Lighthouse Keeper", "awaiting_final_review", Some("gemini"), "2026-12-30T12:00:00Z"),
+            blocked,
+            ep("ccc33333-x", "Published Tale", "published", Some("code"), "2026-12-28T08:00:00Z"),
+        ];
+
+        let all = filter_episodes(&eps, &StatusFilter::Bucket(StatusBucket::All), ModeFilter::All, "");
+        assert_eq!(
+            all.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            vec!["bbb22222-x", "deadbeef-1", "aaa11111-x", "ccc33333-x"]
+        );
+
+        let review = filter_episodes(
+            &eps,
+            &StatusFilter::from_param("awaiting_final_review"),
+            ModeFilter::All,
+            "",
+        );
+        assert_eq!(review.len(), 1);
+        assert_eq!(review[0].id, "bbb22222-x");
+
+        let raw = filter_episodes(&eps, &StatusFilter::Raw("assets_ready".to_string()), ModeFilter::All, "");
+        assert_eq!(raw.len(), 1);
+        assert_eq!(raw[0].id, "aaa11111-x");
+
+        let blocked_filtered = filter_episodes(&eps, &StatusFilter::Raw("blocked".to_string()), ModeFilter::All, "");
+        assert_eq!(blocked_filtered.len(), 1);
+        assert_eq!(blocked_filtered[0].id, "deadbeef-1");
+
+        let by_mode = filter_episodes(&eps, &StatusFilter::Bucket(StatusBucket::All), ModeFilter::Code, "");
+        assert_eq!(by_mode.len(), 2);
+        assert!(by_mode.iter().all(|e| e.production_mode.as_deref() == Some("code")));
+
+        let by_title = filter_episodes(&eps, &StatusFilter::Bucket(StatusBucket::All), ModeFilter::All, "lighthouse");
+        assert_eq!(by_title.len(), 2);
+        let by_id = filter_episodes(&eps, &StatusFilter::Bucket(StatusBucket::All), ModeFilter::All, "AAA111");
+        assert_eq!(by_id.len(), 1);
+        assert_eq!(by_id[0].id, "aaa11111-x");
+        assert!(filter_episodes(&eps, &StatusFilter::Bucket(StatusBucket::All), ModeFilter::All, "nope").is_empty());
+    }
+
+    #[test]
+    fn percent_tones_and_text() {
+        let mut approved = ep("a", "A", "final_approved", Some("gemini"), "2026-12-30T12:00:00Z");
+        approved.qc_overall = Some(8.64);
+        let (pct, bar, text) = percent_for(&approved, 420);
+        assert_eq!((pct, bar, text.as_str()), (95, "ns-bar ns-sage", "95% · QC 8.6/10"));
+
+        let awaiting = ep("b", "B", "awaiting_final_review", Some("gemini"), "2026-12-30T12:00:00Z");
+        let (pct, bar, text) = percent_for(&awaiting, 420);
+        assert_eq!((pct, bar), (85, "ns-bar ns-gold"));
+        assert!(text.starts_with("85% · "), "{text}");
+
+        let mut blocked = ep("c", "C", "audio_ready", Some("flow"), "2026-12-30T12:00:00Z");
+        blocked.blocked_reason = "flow_quota_wait:video:1".to_string();
+        let (pct, bar, text) = percent_for(&blocked, 420);
+        assert_eq!((pct, bar), (55, "ns-bar ns-gold"));
+        assert_eq!(text, "55% · chờ quota");
+
+        let producing = ep("d", "D", "assets_ready", Some("code"), "2026-12-30T12:00:00Z");
+        let (pct, bar, _) = percent_for(&producing, 420);
+        assert_eq!((pct, bar), (18, "ns-bar"));
+
+        let mut published = ep("e", "E", "published", Some("code"), "2026-12-30T12:00:00Z");
+        assert_eq!(percent_for(&published, 420).2, "Đã đăng · YouTube");
+        published.youtube = Some(YoutubeLinkMeta {
+            publish_at: Some("2026-12-31T02:00:00Z".to_string()),
+            ..Default::default()
+        });
+        let (pct, bar, text) = percent_for(&published, 420);
+        assert_eq!((pct, bar, text.as_str()), (100, "ns-bar ns-sage", "09:00 · YouTube"));
+    }
+
+    #[test]
+    fn local_date_format() {
+        let epoch = parse_iso_epoch_secs("2026-12-30T17:32:18+00:00").expect("epoch");
+        assert_eq!(ddmm_local(epoch, 420), "31/12");
+        assert_eq!(ddmm_local(epoch, 0), "30/12");
+        assert_eq!(hhmm_local(epoch, 420), "00:32");
+        assert_eq!(parse_iso_epoch_secs("not-a-date"), None);
+        assert_eq!(short_id("d61b0c1f-385f"), "d61b0c1f");
+    }
+}

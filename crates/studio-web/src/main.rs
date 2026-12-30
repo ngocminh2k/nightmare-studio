@@ -20,6 +20,7 @@ use components::ui::noir::{EmptyNote, PageHead};
 use routes::Route;
 use views::analytics::AnalyticsView;
 use views::bible::BibleView;
+use views::episodes::EpisodesView;
 use views::library::LibraryView;
 use views::overview::OverviewView;
 use views::mode_a::ModeAView;
@@ -32,12 +33,7 @@ use views::studio::StudioView;
 fn switch(route: Route) -> Html {
     match route {
         Route::Overview => html! { <OverviewView /> },
-        Route::Episodes => html! {
-            <>
-                <PageHead title="Tập" sub={Some(AttrValue::from("Danh sách tập"))} />
-                <EmptyNote title="Danh sách tập sẽ có ở bước tiếp theo" />
-            </>
-        },
+        Route::Episodes => html! { <EpisodesView /> },
         Route::EpisodeDetail { id } => html! {
             <>
                 <PageHead title="Tập" sub={Some(AttrValue::from(format!("Mã tập: {id}")))} />
