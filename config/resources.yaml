@@ -6,17 +6,17 @@
 version: 1
 
 resources:
-  flow.render:
+  muse.video:
     concurrency: 1
     # Fairness (§5.4): một job chỉ giữ N clip rồi nhả, nếu không tập 1 giữ tài nguyên
-    # cho 900 clip và tập 2/3 chờ vô hạn.
+    # cho cả hàng đợi và tập 2/3 chờ vô hạn.
     batch_size: 20
-    reason: "1 Google account · 1 flowkit · 1 Chrome (D-32, AGENTS §4.5)"
+    reason: "1 muse2api gateway :18610 (Meta Muse + Flow bridge)"
 
-  flow.image:
+  muse.image:
     concurrency: 1
-    shared_lease_with: flow.render
-    reason: "cùng pool quota account — ảnh và video tranh nhau 1 phiên Flow"
+    shared_lease_with: muse.video
+    reason: "cùng pool quota muse2api — ảnh và video chia sẻ 1 slot tuần tự"
 
   tts.gpu:
     concurrency: 1

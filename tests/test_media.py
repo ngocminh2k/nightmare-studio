@@ -73,8 +73,41 @@ def test_motion_prompt_preserves_scene_composition_and_uses_controlled_camera_mo
 
     assert "Wide establishing shot" in prompt
     assert "A train door opens into darkness." in prompt
-    assert "slow cinematic push-in" in prompt
-    assert "no cuts" in prompt
+    assert "Generated clip duration: 6s" in prompt
+    assert "slow cinematic push-in" not in prompt
+    assert "no cuts" not in prompt
+
+
+def test_motion_prompt_reports_generated_clip_duration_and_optional_direction():
+    prompt = build_motion_prompt(
+        {
+            "shot": "Character portrait shot",
+            "shot_type": "character_portrait",
+            "visual_description": "The neighbor steps backward.",
+            "story_beat": "He steps backward from the wall.",
+            "target_duration_seconds": 6.08,
+            "transition": "cut",
+            "prompt": "Lighting: chiaroscuro hallway.",
+            "emotional_direction": "Growing alarm.",
+            "blocking": "Neighbor near the wall, Victor to his right.",
+            "start_state": "Neighbor close to the wall.",
+            "end_state": "Neighbor one step back.",
+            "lighting": "Cold hallway light.",
+            "audio_direction": "Room tone and slow footsteps.",
+        }
+    )
+
+    assert "Generated clip duration: 6s" in prompt
+    assert "within 0-6s" in prompt
+    assert "0-6s" in prompt
+    assert "Starting frame reference image — description: Lighting: chiaroscuro hallway." in prompt
+    assert "Emotional direction: Growing alarm." in prompt
+    assert "Character blocking: Neighbor near the wall, Victor to his right." in prompt
+    assert "Start state: Neighbor close to the wall." in prompt
+    assert "End state: Neighbor one step back." in prompt
+    assert "Lighting: Cold hallway light." in prompt
+    assert "Audio direction: Room tone and slow footsteps." in prompt
+    assert "Do NOT add, remove, or change story events" in prompt
 
 
 def test_canvas_cdp_mode_selects_the_configured_live_provider(monkeypatch):
@@ -431,6 +464,25 @@ def test_google_veo_provider_rejects_missing_api_key(tmp_path):
     (tmp_path / "img.jpg").write_bytes(b"dummy")
     with pytest.raises(ValueError, match="GOOGLE_API_KEY"):
         provider.generate_video(tmp_path / "img.jpg", "slow pan", tmp_path / "clip.mp4")
+
+
+def test_mode_a_google_veo_never_animates_the_still_frame(monkeypatch, tmp_path):
+    import io
+
+    from app import media as media_module
+
+    assert not hasattr(media_module, "generate_cinematic_motion_clip")
+    provider = GoogleVeoMediaProvider(
+        CanvasCDPSettings(media_mode="google_veo", google_api_key="test-veo-key")
+    )
+    img = tmp_path / "frame.png"
+    img.write_bytes(b"\x89PNG")
+    out = tmp_path / "clip.mp4"
+    monkeypatch.setattr(media_module, "urlopen", lambda *args, **kwargs: io.BytesIO(b"{}"))
+
+    with pytest.raises(RuntimeError, match="never animates a still image"):
+        provider.generate_video(img, "slow push in", out)
+    assert not out.exists()
 
 
 def test_auto_launch_cdp_settings_default_and_env(monkeypatch):

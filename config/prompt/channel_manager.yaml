@@ -1,16 +1,40 @@
-version: 1
 benchmark_channels:
-- handle: '@mrnightmare'
-  focus: photorealistic night-cam dread, left-text minimal sans-serif, 20-35m anthologies
-- handle: '@LetsReadPodcast'
-  focus: gritty VHS/flash photography, integrated horror typography, 45-70m & sleep
-    compilations
-- handle: Lighthouse Horror
-  focus: 17-20m single first-person r/nosleep narrations
-- handle: The Dark Somnium
-  focus: atmospheric creepypasta with rich sound design & dark BGM
+- focus: photorealistic night-cam dread, left-text minimal sans-serif, 20-35m anthologies
+  handle: '@mrnightmare'
+- focus: gritty VHS/flash photography, integrated horror typography, 45-70m & sleep compilations
+  handle: '@LetsReadPodcast'
+- focus: 17-20m single first-person r/nosleep narrations
+  handle: Lighthouse Horror
+- focus: atmospheric creepypasta with rich sound design & dark BGM
+  handle: The Dark Somnium
+checkpoint_schedule_hours:
+- 12
+- 24
+- 48
+daily_publish_schedule:
+  auto_queue_next_free_slot: true
+  cadence: 1_episode_per_day
+  enabled: true
+  production_cron_local: 0 9 * * *
+  publish_hour_vn: 17
+  publish_minute_vn: 0
+  publish_utc_hour: 10
+  timezone: Asia/Ho_Chi_Minh
+diagnostic_thresholds:
+  healthy_avg_view_pct: 45.0
+  healthy_ctr_pct: 6.0
+  min_12h_impressions_distribution: 100
+  min_avg_view_pct: 35.0
+  min_ctr_pct: 4.0
+  min_impressions_for_ctr_verdict: 200
+  min_views_for_retention_verdict: 50
+packaging_rules:
+  max_tags_total_chars: 500
+  min_tags: 8
+  require_backup_thumbnail_for_ab: true
+  require_benchmark_audit: true
+  require_chapters_start_zero: true
 thumbnail_rules:
-  required_layout: text_left_subject_right
   allowed_aesthetics:
   - photorealistic_dread
   - analog_found_footage
@@ -20,42 +44,45 @@ thumbnail_rules:
   - comic_poster
   - generic_impact_font
   - cluttered_collage
-  max_words: 4
   max_bytes: 2000000
-  required_width: 1280
+  max_words: 4
   required_height: 720
+  required_layout: text_left_subject_right
+  required_width: 1280
 title_rules:
-  min_chars: 22
-  max_chars: 78
   forbidden_substrings:
   - CLICK HERE
   - YOU WON'T BELIEVE
   - SUBSCRIBE NOW
+  - '| Reddit Horror Story'
+  - Reddit Horror Story
+  - (Full Story)
+  - Scary Stories | Nosleep
+  max_chars: 78
   max_pipe_separators: 1
-packaging_rules:
-  require_chapters_start_zero: true
-  min_tags: 8
-  max_tags_total_chars: 500
-  require_benchmark_audit: true
-  require_backup_thumbnail_for_ab: true
-checkpoint_schedule_hours:
-- 12
-- 24
-- 48
-daily_publish_schedule:
-  enabled: true
-  cadence: 1_episode_per_day
-  publish_hour_vn: 17
-  publish_minute_vn: 0
-  timezone: Asia/Ho_Chi_Minh
-  publish_utc_hour: 10
-  production_cron_local: 0 9 * * *
-  auto_queue_next_free_slot: true
-diagnostic_thresholds:
-  min_impressions_for_ctr_verdict: 200
-  min_ctr_pct: 4.0
-  healthy_ctr_pct: 6.0
-  min_views_for_retention_verdict: 50
-  min_avg_view_pct: 35.0
-  healthy_avg_view_pct: 45.0
-  min_12h_impressions_distribution: 100
+  min_chars: 22
+  winning_patterns:
+  - "If [eerie specific condition]... DON'T [action] / LET HIM [action] (warning-condition imperative, 2.3x-8.8x niche outlier)"
+  - "Concrete identity-replacement or imposter dread hook (e.g. 'My Family Forgot Me… And Something Took My Place', 8.4x-9.2x outlier)"
+  - "Describe the specific uncanny situation directly in <=78 chars — never use generic 'Reddit Horror Story' or keyword-list titles"
+winning_content_pillars:
+- id: identity_replacement_body_swap
+  label: "Kẻ lạ mặt thay thế / hoán đổi cơ thể"
+  benchmark_video_id: dwNzyOPGdyY
+  benchmark_metric: "208 views (#1 channel)"
+- id: rural_isolation_stalking
+  label: "Cô lập vùng quê / bị rình rập kéo dài"
+  benchmark_video_id: zawGiynVxq4
+  benchmark_metric: "6:35 avg view duration (#1 channel)"
+- id: night_shift_survival_rules
+  label: "Quy tắc sinh tồn ca đêm / địa điểm cô độc"
+  benchmark_video_id: vrnw6ilfDBM
+  benchmark_metric: "2:34 avg view duration (Evergreen Hotel / Lighthouse)"
+- id: themed_binge_compilations
+  label: "Tuyển tập theo chủ đề (nghe trước khi ngủ / ở nhà một mình)"
+  benchmark_metric: "2.1x-8.7x 30-day niche outlier"
+retention_rules:
+  cold_open_max_seconds: 5
+  first_hook_window_seconds: 45
+  avoid_consecutive_daily_burnout: true
+version: 1

@@ -59,6 +59,49 @@ adapters:
     response:
       mode: binary
 
+  # CeloAI — gateway cloud hợp nhất ElevenLabs / MiniMax / CapCut (https://api.celoai.pro).
+  # Async: POST /v1/text-to-speech/{voice_id} → 202 {id,status:pending};
+  # poll GET /v1/history/{id} tới status=completed rồi tải result.audio_url.
+  # Auth: header `xi-api-key: <NIGHTMARE_CELO_API_KEY>`.
+  celoai:
+    kind: http_json
+    base_url: "${NIGHTMARE_CELO_BASE_URL:-https://api.celoai.pro}"
+    # {voice} được render từ voices.*.params.voice (voice_id của nhà cung cấp).
+    path: /v1/text-to-speech/{voice}
+    method: POST
+    auth:
+      type: header
+      name: xi-api-key
+      value: "${NIGHTMARE_CELO_API_KEY:-}"
+    timeout_s: 120
+    limits:
+      concurrency: 2
+      cooldown_s: 1
+    # ponytail: speed cố định theo preset narration; chỉ thêm override nếu có nhu cầu.
+    body:
+      text: "{text}"
+      model_id: "{model}"
+      provider: "{provider}"
+      language_code: "{language_code}"
+      voice_settings:
+        speed: 1.0
+    # Submit trả task id; poll lịch sử cho tới khi completed/failed.
+    async:
+      submit:
+        response_id: "$.id"
+      poll:
+        path: /v1/history/{job_id}
+        interval_s: 2
+        timeout_s: 300
+        done_when: '$.status == "completed"'
+        fail_when: "$.status == \"failed\""
+        audio: "$.result.audio_url"
+        encoding: url
+    response:
+      mode: json_pointer
+      audio: "$.result.audio_url"
+      encoding: url
+
   # Ví dụ "cắm được endpoint khác": OpenAI Cloud TTS.
   openai_tts:
     kind: openai_compatible
@@ -95,14 +138,33 @@ adapters:
 
 # ── Voices: giọng là tổ hợp (adapter + params + dsp + limits) ──────────────
 voices:
+  # Giọng mặc định: CeloAI cloud, dùng giọng clone MiniMax.
+  # Đặt NIGHTMARE_CELO_VOICE_ID (voice id trên CeloAI) trong .env; không còn giọng local mrkane.
   mrkane:
+    adapter: celoai
+    params:
+      voice: "${NIGHTMARE_CELO_VOICE_ID:-}"
+      model: "${NIGHTMARE_CELO_MODEL:-speech-2.8-hd}"
+      provider: "${NIGHTMARE_CELO_PROVIDER:-minimax}"
+      language_code: "${NIGHTMARE_CELO_LANGUAGE:-English}"
+      format: mp3
+      speed: 1.0
+    dsp: warm_broadcast_v1
+    limits:
+      # Story TTS mode: chunk ~1000 từ gọi 1 lần cho cả đoạn (không per-scene).
+      # Per-scene TTS không dùng đường này; 1200 đủ chứa chunk 1000 từ + markup.
+      max_words_per_request: 1200
+      pause_between_requests_s: 1
+    cache: false # Fail closed on missing cloud credentials; no reuse before cutover.
+
+  # Giọng local cũ — giữ lại để tham chiếu/dự phòng, KHÔNG còn là mặc định.
+  # Muốn dùng lại: đặt NIGHTMARE_AUDIO_MODE=voice_studio và chạy VoiceStudio ở :3900.
+  mrkane_voicestudio_legacy:
     adapter: voicestudio_local
     params:
       voice: mrkane
       model: omnivoice
       format: mp3
-      # 0.88 = slow-burn deliberate horror. Nguồn: .env NIGHTMARE_AUDIO_SPEED=0.88
-      # (AGENTS §4.4 giữ nguyên giá trị, chỉ chuyển chỗ khai báo).
       speed: 0.88
     dsp: warm_broadcast_v1
     limits:

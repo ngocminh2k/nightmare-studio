@@ -31,19 +31,26 @@ image_rules: |
   - State one clear subject with visible age, build, clothing, expression, and physical action; do not rely on a proper name for identity.
   - Lighting and color palette MUST match the scene's emotional beat: horror/dread → cold blue-grey with deep shadow; revelation/shock → harsh rim light; warmth/memory → amber; violence → red-black.
   - Keep the composition legible: one dominant action, uncluttered silhouette, no competing focal subjects.
+  - Group Inclusion Rule: whenever a scene depicts the narrator's group together ("we", "four young men", "three of us", "all four", "friends"), Victor Kane MUST be explicitly named and present in frame — NEVER replace Victor with a stranger or omit him from his own group. Omit Victor ONLY in pure environment/prop shots or solo/off-camera shots focused exclusively on other characters.
+  - Locked Cast Names & Outfits: always refer to recurring characters by their exact names and locked outfits from the Episode Cast Sheet — never write vague anonymous labels like "four bored friends".
+  - Western Dark Graphic-Novel Style Only: maintain grounded adult facial proportions and heavy inked chiaroscuro linework across every frame (zero anime/manga drift).
+  - Clear physical action in every scene: every frame MUST depict concrete physical action or visible environmental motion in progress (characters walking, turning, pulling doors, sweeping flashlights, recoiling; water spreading, doors swinging, cables swaying, rain lashing glass). Avoid motionless close-ups or zoom-ins on a single still object with nothing happening.
+  - Preserve strict setting and cast continuity from the episode context; never draw cartoon sound-wave or lightning lines to depict audio.
+  - Describe concrete physical architecture, props, and spatial states; translate figurative story idioms into literal physical visuals (e.g., an empty darkened concourse with dormant monitors rather than a literal "sleeping terminal" with beds).
   - Write only what you want to see. Describe the clean empty state instead of naming what to avoid ("an unmarked image with clean empty edges" rather than "no watermark").
   - If a Victor reference image is supplied, preserve his face, hair, black coat with fur collar, red vest, and silver ring; do not copy the reference layout or force Victor into absent scenes.
 
 # Câu STYLE LOCK chèn vào prompt dương (app/nanobanana_prompt_rules.py).
 style_lock: >-
-  2.5D dark comic-book illustration, tightly inked linework, painterly cel shading,
+  2.5D Western dark graphic-novel comic illustration, tightly inked gritty linework,
+  heavy ink cross-hatching, painterly cel shading, grounded adult facial proportions,
   cinematic chiaroscuro, volumetric haze
 
 # Mô tả ngoại hình nhân vật chính — dùng cho mệnh đề "Subject:" của scene có nhân vật.
 character_spec: >-
-  slender sharp-featured man in late 30s, slicked-back dark hair,
-  dark charcoal wool coat with prominent black fur collar, deep red vest, silver ring,
-  composed cold observant expression
+  gaunt sharp-featured man in his late 30s with messy tousled dark hair,
+  intense wide staring eyes, dark charcoal wool coat with shaggy black fur collar
+  over a deep red collared shirt and vest, silver ring, unsettling observant expression
 
 # ── Cách viết prompt ảnh (dùng để dạy LLM viết prompt) ────────────────────
 # Nạp vào system instruction của lời gọi LLM viết prompt ảnh (Mode C).

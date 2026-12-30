@@ -1,0 +1,8 @@
+from datetime import datetime, timezone
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+PRODUCTION_MODES: tuple[str, ...] = ("flow", "code", "gemini")

@@ -106,34 +106,70 @@ class MediaNotConfiguredProvider:
         raise self._unavailable()
 
 
+def calc_flow_duration_s(target_dur: float | None) -> int:
+    """Generated clip length for a scene target duration (same buckets as Rust)."""
+    d = target_dur or 0.0
+    if 0.0 < d <= 4.2:
+        return 4
+    if 4.2 < d <= 6.2:
+        return 6
+    if 6.2 < d <= 8.2:
+        return 8
+    if d > 8.2:
+        return 10
+    return 8
+
+
 def build_motion_prompt(scene: dict[str, Any]) -> str:
     """Build the scene context block fed to the LLM for Veo prompt generation.
 
     Passes every useful field so the LLM can tailor camera motion, action,
     atmosphere, and audio to the specific beat — not a generic push-in every time.
     """
-    shot = str(scene.get("shot") or "Cinematic horror medium shot")
-    visual = str(scene.get("visual_description") or "").strip()
-    narration = str(scene.get("narration") or "").strip()
-    story_beat = str(scene.get("story_beat") or "").strip()
+    def s(key: str) -> str:
+        return str(scene.get(key) or "").strip()
+
+    shot = s("shot") or "Cinematic horror medium shot"
+    visual = s("visual_description")
+    narration = s("narration")
+    story_beat = s("story_beat")
     target_dur = float(scene.get("target_duration_seconds") or 6)
-    transition = str(scene.get("transition") or "").strip()
+    transition = s("transition")
+    clip_dur = calc_flow_duration_s(target_dur)
+    usable = min(target_dur, float(clip_dur))
+    handle = max(0.0, clip_dur - target_dur)
 
     lines = [
         f"Shot: {shot}",
+        f"Shot type: {s('shot_type')}" if s("shot_type") else "",
+        f"Subject: {s('subject')}" if s("subject") else "",
+        f"Environment: {s('environment')}" if s("environment") else "",
+        f"Mood: {s('mood')}" if s("mood") else "",
         f"Visual description: {visual}" if visual else "",
         f"Narrative beat: {story_beat or narration}",
         f"Narration excerpt: {narration[:200]}" if narration and narration != story_beat else "",
-        f"Target duration: {target_dur:.2f}s of an 8-second clip",
+        f"Emotional direction: {s('emotional_direction')}" if s("emotional_direction") else "",
+        f"Character blocking: {s('blocking')}" if s("blocking") else "",
+        f"Start state: {s('start_state')}" if s("start_state") else "",
+        f"End state: {s('end_state')}" if s("end_state") else "",
+        f"Lighting: {s('lighting')}" if s("lighting") else "",
+        f"Audio direction: {s('audio_direction')}" if s("audio_direction") else "",
+        f"Starting frame reference image — description: {s('prompt')[:1600]}" if s("prompt") else "",
+        f"Generated clip duration: {clip_dur}s — ALL timecodes MUST stay within 0-{clip_dur}s",
+        f"Scene target duration: {target_dur:.2f}s — land the essential visual beat within the first {usable:.2f}s",
+        f"Outgoing handle: {handle:.2f}s of stable tail (after the beat) for the cut" if handle > 0.05 else "",
         f"Outgoing transition: {transition}" if transition else "",
     ]
     context = "\n".join(ln for ln in lines if ln)
 
     return (
         f"SCENE INPUT:\n{context}\n\n"
-        f"Direct the essential visual beat to land within the first {target_dur:.2f} seconds of the clip; leave usable handles before and after it. "
-        "Follow FlowKit multi-shot temporal breakdown rules (e.g. 0-3s, 3-6s, 6-8s). "
-        "Preferred camera motion: slow cinematic push-in unless the scene needs another deliberate move or transition; specify no cuts for continuous takes, or in-camera angle cut / whip pan for dynamic beats.\n"
+        f"Direct the essential visual beat to land within the first {usable:.2f} seconds. "
+        f"Follow FlowKit multi-shot temporal breakdown rules; every timecode MUST stay within the generated clip duration ({clip_dur}s — split it into 2-3 proportional segments, e.g. 0-3s, 3-6s for a 6s clip). "
+        "Direct concrete physical action or environmental movement in every temporal interval — NEVER rely on a passive slow push-in or zoom onto a motionless object with nothing happening. "
+        "Motivate camera movement from the action (tracking shot, lateral dolly, pan following flashlight or subject, over-the-shoulder reveal, or in-camera angle cut).\n"
+        "Do NOT add, remove, or change story events or character actions beyond the narrative beat and visual description — you may choose pacing, camera work, and phrasing, not new story facts. "
+        "Preserve the specified shot/composition and the reference image's opening framing, character appearance, wardrobe, and lighting; do not switch to a different shot type.\n"
         "Write one final Veo 3.1 / Omni Flash image-to-video prompt in English. Match lighting and audio to the emotional beat. Return only the prompt."
     )
 
@@ -149,8 +185,11 @@ def veo_video_prompt_messages(scene: dict[str, Any]) -> list[dict[str, str]]:
         "1. Output ONLY the raw prompt text in plain English.\n"
         "2. Do NOT emit markdown fences (```text or ```), explanations, notes, or headings.\n"
         "3. Follow the FlowKit multi-shot temporal breakdown format (e.g., 0-3s: [Shot 1 from image] ... 3-6s: [transition/cut] ... 6-8s: [climax/audio]).\n"
-        "4. Keep the prompt dense, vivid, and concise (between 300 and 550 characters).\n"
-        "5. Avoid real/celebrity names and policy-sensitive terms."
+        "4. Keep the prompt dense, vivid, and concise (between 300 and 5000 characters).\n"
+        "5. Avoid real/celebrity names and policy-sensitive terms.\n"
+        "6. Timecodes MUST stay within the generated clip duration given in SCENE INPUT.\n"
+        "7. Do NOT invent new story events or character actions beyond the narrative beat and visual description — only dramatize what is given.\n"
+        "8. Preserve the specified shot/framing and the reference image's continuity (composition, wardrobe, lighting); do not change the shot type."
     )
     return [
         {"role": "system", "content": system_instruction},
@@ -170,19 +209,40 @@ def veo_video_prompt_plan_messages(scenes: list[dict[str, Any]]) -> list[dict[st
         "2. Do NOT emit markdown fences (```json or ```), commentary, or notes.\n"
         "3. Include every scene number provided in SCENES with a complete, production-ready motion prompt in English.\n"
         "4. Follow the FlowKit multi-shot temporal breakdown format (e.g. 0-3s, 3-6s, 6-8s or 0-4s, 4-8s) tailored to each scene's target duration and emotional beat.\n"
-        "5. Keep each prompt dense, atmospheric, and between 300 and 550 characters. Avoid policy-sensitive terms."
+        "5. Keep each prompt dense, atmospheric, and between 300 and 5000 characters. Avoid policy-sensitive terms.\n"
+        "6. Timecodes MUST stay within each scene's generated clip duration given in SCENES.\n"
+        "7. Do NOT invent new story events or character actions beyond the narrative beat and visual description — only dramatize what is given.\n"
+        "8. Preserve each scene's specified shot/framing and the reference image's continuity (composition, wardrobe, lighting); do not change the shot type."
     )
-    inputs = [
-        {
+
+    def _pick(scene: dict[str, Any], key: str, limit: int) -> str:
+        return str(scene.get(key) or "").strip()[:limit]
+
+    inputs = []
+    for scene in scenes:
+        target = float(scene.get("target_duration_seconds") or 6)
+        item = {
             "number": scene.get("number"),
             "shot": scene.get("shot"),
-            "visual_description": (str(scene.get("visual_description") or ""))[:200],
-            "story_beat": (str(scene.get("story_beat") or ""))[:150],
-            "narration": (str(scene.get("narration") or ""))[:200],
-            "target_duration_s": scene.get("target_duration_seconds") or 6,
+            "shot_type": scene.get("shot_type"),
+            "subject": scene.get("subject"),
+            "environment": scene.get("environment"),
+            "mood": scene.get("mood"),
+            "visual_description": _pick(scene, "visual_description", 200),
+            "story_beat": _pick(scene, "story_beat", 150),
+            "narration": _pick(scene, "narration", 200),
+            "emotional_direction": _pick(scene, "emotional_direction", 300),
+            "blocking": _pick(scene, "blocking", 300),
+            "start_state": _pick(scene, "start_state", 300),
+            "end_state": _pick(scene, "end_state", 300),
+            "lighting": _pick(scene, "lighting", 300),
+            "audio_direction": _pick(scene, "audio_direction", 300),
+            "starting_frame_reference": _pick(scene, "prompt", 1600),
+            "target_duration_s": target,
+            "generated_clip_duration_s": calc_flow_duration_s(target),
+            "transition": scene.get("transition"),
         }
-        for scene in scenes
-    ]
+        inputs.append({k: v for k, v in item.items() if v not in (None, "")})
     return [
         {"role": "system", "content": system_instruction},
         {
@@ -1227,69 +1287,10 @@ def sanitize_veo_prompt(prompt: str) -> str:
     return p
 
 
-def generate_cinematic_motion_clip(image_path: Path, motion_prompt: str, output_path: Path) -> Path:
-    """Fallback: Generate a 6-second 720p cinematic camera motion clip from authentic image."""
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        raise RuntimeError("FFmpeg is required for cinematic motion fallback")
-
-    motion = motion_prompt.lower()
-    if "pan" in motion or "tracking" in motion:
-        z_expr = "1.15"
-        x_expr = "iw*0.05 + (iw*0.1)*(on/(24*6))"
-        y_expr = "ih*0.05"
-    elif "pull" in motion or "crane" in motion:
-        z_expr = "max(1.0, 1.2 - 0.2*(on/(24*6)))"
-        x_expr = "(iw - iw/zoom)/2"
-        y_expr = "(ih - ih/zoom)/2"
-    else:
-        z_expr = "min(1.25, 1.0 + 0.25*(on/(24*6)))"
-        x_expr = "(iw - iw/zoom)/2"
-        y_expr = "(ih - ih/zoom)/2"
-
-    vf = f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d=144:s=1280x720:fps=24"
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        ffmpeg,
-        "-y",
-        "-loop",
-        "1",
-        "-i",
-        str(image_path),
-        "-f",
-        "lavfi",
-        "-i",
-        "anoisesrc=c=pink:r=48000:a=0.005",
-        "-vf",
-        vf,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "fast",
-        "-crf",
-        "19",
-        "-t",
-        "6.0",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "128k",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-        str(output_path),
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-    if res.returncode != 0:
-        raise RuntimeError(f"Cinematic motion fallback failed: {res.stderr[-500:]}")
-    return output_path
-
-
 class GoogleVeoMediaProvider:
     """Generates real scene images via Imagen 3 and authentic video clips via Google Veo 3.1 REST API.
 
-    # ponytail: multi-model quota rotation across lite, standard, and fast with cinematic pan/zoom fallback.
+    # ponytail: multi-model quota rotation across lite, standard, and fast — no still-image animation fallback.
     """
 
     name = "google_veo"
@@ -1374,8 +1375,11 @@ class GoogleVeoMediaProvider:
                     continue  # Try next model tier
                 raise
 
-        # Fallback to high quality cinematic camera motion clip if all models exhausted
-        return generate_cinematic_motion_clip(image_path, motion_prompt, output_path)
+        # Mode A requires real AI video. Never synthesize a clip by animating the still frame.
+        raise RuntimeError(
+            "Google Veo video generation failed across all model tiers; "
+            "Mode A requires real AI video and never animates a still image."
+        )
 
 
 def remove_image_watermark(image_path: Path) -> Path:
@@ -1514,7 +1518,6 @@ class GoogleFlowKitMediaProvider:
             self.omni_version = "1.1"
         self.resolution = (os.getenv("NIGHTMARE_FLOWKIT_VIDEO_RESOLUTION") or "360p").strip().lower()
         self.timeout = int(os.getenv("NIGHTMARE_FLOWKIT_VIDEO_TIMEOUT", "300"))
-        self.allow_fallback = os.getenv("NIGHTMARE_ALLOW_MOTION_FALLBACK", "false").lower() in {"1", "true", "yes"}
         self.default_duration = int(os.getenv("NIGHTMARE_FLOWKIT_VIDEO_DURATION", "8"))
         # Character reference anchoring: the reference image is uploaded once and reused as
         # FlowKit character_media_ids so Victor's face holds across scenes. Only scenes where
@@ -2086,16 +2089,10 @@ class GoogleFlowKitMediaProvider:
             self._last_good_account = self._active_account_id()
             return output_path
         except Exception as exc:
-            if not self.allow_fallback:
-                raise RuntimeError(
-                    f"Flowkit real video generation failed ({exc}). Motion fallback is disabled."
-                ) from exc
-            import logging
-
-            logging.getLogger("nightmare_studio.media").warning(
-                "Flowkit video generation failed (%s); falling back to cinematic motion clip", exc
-            )
-            return generate_cinematic_motion_clip(image_path, motion_prompt, output_path)
+            raise RuntimeError(
+                f"Flowkit real video generation failed ({exc}). "
+                "Mode A requires real AI video; no still-image animation fallback is allowed."
+            ) from exc
 
     # ponytail: batch (/api/requests/batch), 4K upscale, chain videos — add when needed
 

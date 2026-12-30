@@ -1,0 +1,36 @@
+[package]
+name = "studio-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+studio-core.workspace = true
+studio-db.workspace = true
+studio-media.workspace = true
+studio-providers.workspace = true
+studio-acp.workspace = true
+studio-pipeline.workspace = true
+axum.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+async-stream.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+regex.workspace = true
+sha2.workspace = true
+mime_guess.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tempfile.workspace = true
+tower.workspace = true

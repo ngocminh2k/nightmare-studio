@@ -77,9 +77,9 @@ def test_validate_motion_prompt_valid():
 
 def test_validate_motion_prompt_empty_or_too_long():
     assert validate_motion_prompt("") == ["Motion prompt cannot be empty."]
-    long_mp = "Slow camera move. " + "word " * 150
+    long_mp = "Slow camera move. " + "word " * 1300
     errors = validate_motion_prompt(long_mp)
-    assert any("exceeds maximum 650 characters" in e for e in errors)
+    assert any("exceeds maximum 5000 characters" in e for e in errors)
 
 
 def test_validate_generated_image_valid(tmp_path: Path):

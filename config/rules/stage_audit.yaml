@@ -1,0 +1,68 @@
+# config/rules/stage_audit.yaml — cảnh báo chất lượng Input/Output từng bước (D-96, D-100)
+#
+# Toàn bộ rule mới đặt ở severity: warn để không tự ý block luồng cũ (D-100).
+# Engine stage_gate.rs đọc file này để phát hiện sớm lỗi do input và tự sửa (immutable).
+version: 1
+
+rules:
+  - id: AUDIT-IMAGE-001-no-person-in-mode-a
+    stage: "audit:image_prompt_flow"
+    scope: project
+    severity: warn
+    enabled: true
+    rationale: >
+      "No person in frame." chỉ dành cho background plate của Mode B (code) và
+      Mode C (gemini), nơi nhân vật được ghép lớp riêng. Trong Mode A (flow / muse2api),
+      câu này xoá mất nhân vật khỏi ảnh khởi đầu và làm video I2V bị lệch thực thể.
+    message: "Mode A image prompt contains 'No person in frame.' (reserved for Mode B/C background plates)."
+    when:
+      field: prompt
+      op: contains_any
+      tokens:
+        - "no person in frame"
+
+  - id: AUDIT-MOTION-001-no-embedded-speech
+    stage: "audit:motion_prompt"
+    scope: project
+    severity: warn
+    enabled: true
+    rationale: >
+      VoiceStudio là nguồn audio thoại duy nhất (bất biến). Nếu motion prompt yêu cầu
+      video AI sinh voiceover/hội thoại/nhép môi, track audio của video AI sẽ đụng với
+      giọng đọc chính và làm lệch hình miệng.
+    message: "Motion prompt requests embedded speech/voiceover; video audio must be ambient only."
+    when:
+      field: motion_prompt
+      op: contains_any
+      tokens:
+        - "voiceover"
+        - "spoken"
+        - "dialogue"
+        - "lip sync"
+        - "lips moving"
+        - "narrator speaks"
+        - "whispered voice"
+
+  - id: AUDIT-MOTION-002-static-zoom-only
+    stage: "audit:motion_action"
+    scope: project
+    severity: warn
+    enabled: true
+    rationale: >
+      Tránh các scene không có hành động rõ ràng mà chỉ zoom/push-in thụ động vào một
+      vật thể đứng yên. Camera phải chuyển động theo hành động vật lý hoặc chuyển động
+      môi trường cụ thể trong từng đoạn thời gian.
+    message: "Motion prompt relies on passive static/zoom framing instead of action-driven camera motion."
+    when:
+      field: motion_prompt
+      op: contains_any
+      tokens:
+        - "slow push-in"
+        - "creeping push-in"
+        - "slow zoom"
+        - "zooms in slowly"
+        - "zooming in slowly"
+        - "static shot"
+        - "still shot"
+        - "static wide shot"
+        - "static medium"

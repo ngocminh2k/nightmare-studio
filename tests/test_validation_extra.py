@@ -134,8 +134,8 @@ def test_motion_prompt_is_silent_when_camera_language_is_present():
 
 
 def test_motion_prompt_reports_the_actual_length():
-    errors = validate_motion_prompt("slow push-in " + "x" * 700)
-    assert any("(700 characters)" in e or "exceeds maximum 650 characters" in e for e in errors)
+    errors = validate_motion_prompt("slow push-in " + "x" * 5001)
+    assert any("(5013 characters)" in e or "exceeds maximum 5000 characters" in e for e in errors)
 
 
 # --------------------------------------------------------------------------- #

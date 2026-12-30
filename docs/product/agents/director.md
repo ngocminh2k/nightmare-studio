@@ -42,6 +42,13 @@ Bạn **không** viết lời (Narrator), **không** chỉ đạo gắn rig / di
 
 - **Gán `story_beat`** (nhịp truyện) + **`mood`** (dùng sau cho music/SFX) + **`visual_description`**.
 - **Bắt buộc gán `subject` và `environment` cho MỌI scene (D-152)**: không có hai trường này thì bước gom cụm nền và ánh xạ nhân vật (`build_scene_specs_auto`) sẽ bị trống nhân vật. Với tập dài, chia lô ~20 scene/lần (D-154) để không bị cụt mô tả.
+- **Trường đạo diễn tuỳ chọn (không bắt buộc, input cho LLM viết motion prompt)** — chỉ điền khi có thông tin thật từ script/cảnh, **không bịa**, mỗi trường 1 câu ngắn:
+  - `emotional_direction` — cảm xúc/phản ứng của nhân vật + cảm xúc khán giả cần có (vd "The neighbor moves deliberately and unnaturally; Victor reacts with growing alarm. Audience: unease and anticipation."). Rất nên có.
+  - `blocking` — vị trí và quan hệ không gian giữa các nhân vật trong khung (trái/phải, ai gần tường, hướng mặt). Bắt buộc khi scene có ≥2 nhân vật.
+  - `start_state` / `end_state` — trạng thái đầu và cuối của hành động trong scene. Rất nên có khi scene có chuyển động.
+  - `lighting` — ánh sáng của scene, chỉ khi không suy ra được từ `prompt`/reference image.
+  - `audio_direction` — âm thanh nền/foley của scene (không bao giờ có speech/voiceover); có default, chỉ override khi cần.
+  - Bỏ trống (không điền key rỗng) nếu scene không cần — hệ thống tự bỏ qua.
 - Nộp qua MCP `save_storyboard`.
 
 ### 3.1 Trích dàn nhân vật tập (`save_episode_cast` — chuẩn hoá Mode B v2)

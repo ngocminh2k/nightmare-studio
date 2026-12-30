@@ -1,0 +1,18 @@
+{
+  "run_date": "2026-12-27",
+  "fixture": "tests/test_story_ingestion.py",
+  "candidate_count": 1,
+  "ingested_count": 1,
+  "duplicate_count_on_resume": 1,
+  "eligible_count": 0,
+  "episode_created_by_crawl": 0,
+  "selection_required_before_episode": true,
+  "ranking": {
+    "snapshot_version": "story-ranking-v1",
+    "youtube_missing_signal": "youtube_signal_missing",
+    "explanation_available": true
+  },
+  "mode_strategy": ["flow", "code", "gemini"],
+  "verification": "NIGHTMARE_MEDIA_MODE=not_configured python -m pytest tests/test_story_scheduler.py tests/test_story_ingestion.py tests/test_story_library.py tests/test_mcp_agent_tools.py tests/e2e/test_dashboard.py -q -p no:cacheprovider",
+  "result": "44 passed"
+}

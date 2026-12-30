@@ -1,23 +1,27 @@
 <#
 .SYNOPSIS
-    Start the full Nightmare Studio application stack in one command:
-      1. Backend FastAPI server (http://127.0.0.1:8000)
-      2. Web Dashboard Next.js  (http://127.0.0.1:3001)
-      3. MCP Server             (http://127.0.0.1:8200)
+    Start the full Nightmare Studio application stack in one command (Rust default, -LegacyPython fallback):
+      1. Backend API server (http://127.0.0.1:8000)
+      2. Web Dashboard WASM (http://127.0.0.1:3001)
+      3. MCP Server         (http://127.0.0.1:8200)
 
 .EXAMPLE
     .\scripts\start-app.ps1
     .\scripts\start-app.ps1 -NoBrowser
+    .\scripts\start-app.ps1 -LegacyPython
 #>
 param(
     [switch]$NoBrowser,
-    [switch]$SkipMcp
+    [switch]$SkipMcp,
+    [switch]$LegacyPython
 )
 
 $ErrorActionPreference = "Stop"
 $studioRoot = Split-Path -Parent $PSScriptRoot
 $webRoot = Join-Path $studioRoot "web"
 $logDir = Join-Path $studioRoot "logs"
+$rustBin = Join-Path $studioRoot "target\release\nightmare-studio.exe"
+$wasmDist = Join-Path $studioRoot "crates\studio-web\dist"
 if (-not (Test-Path $logDir)) {
     New-Item -ItemType Directory -Path $logDir | Out-Null
 }
@@ -37,34 +41,76 @@ function Test-PortListening([int]$Port) {
     return $false
 }
 
-Write-Host "=== Starting Nightmare Studio App ===" -ForegroundColor Cyan
-
-# 1. FastAPI Backend (port 8000)
-if (Test-PortListening 8000) {
-    Write-Host "[OK] Backend API already running on http://127.0.0.1:8000" -ForegroundColor Green
-} else {
-    Write-Host "[..] Starting FastAPI Backend on http://127.0.0.1:8000 ..." -ForegroundColor Yellow
-    $apiCmd = "Set-Location '$studioRoot'; `$env:NIGHTMARE_TTS_MODE='story'; `$env:NIGHTMARE_WATCHDOG_ENABLED='1'; python -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
-    Start-Process powershell -ArgumentList @("-NoExit", "-Command", $apiCmd) -WindowStyle Minimized
-}
-
-# 2. Next.js Web UI (port 3001)
-if (Test-PortListening 3001) {
-    Write-Host "[OK] Web UI already running on http://127.0.0.1:3001" -ForegroundColor Green
-} else {
-    Write-Host "[..] Starting Next.js Web UI on http://127.0.0.1:3001 ..." -ForegroundColor Yellow
-    $webCmd = "Set-Location '$webRoot'; `$env:NIGHTMARE_API_BASE_URL='http://127.0.0.1:8000'; npm run dev"
-    Start-Process powershell -ArgumentList @("-NoExit", "-Command", $webCmd) -WindowStyle Minimized
-}
-
-# 3. MCP Server (port 8200)
-if (-not $SkipMcp) {
-    if (Test-PortListening 8200) {
-        Write-Host "[OK] MCP Server already running on http://127.0.0.1:8200" -ForegroundColor Green
+if ($LegacyPython) {
+    Write-Host "=== Starting Nightmare Studio App (Legacy Python + Next.js) ===" -ForegroundColor Cyan
+    if (Test-PortListening 8000) {
+        Write-Host "[OK] Backend API already running on http://127.0.0.1:8000" -ForegroundColor Green
     } else {
-        Write-Host "[..] Starting MCP Server on http://127.0.0.1:8200 ..." -ForegroundColor Yellow
-        $mcpCmd = "Set-Location '$studioRoot'; python -m uvicorn app.mcp_server:app --host 127.0.0.1 --port 8200"
-        Start-Process powershell -ArgumentList @("-NoExit", "-Command", $mcpCmd) -WindowStyle Minimized
+        Write-Host "[..] Starting FastAPI Backend on http://127.0.0.1:8000 ..." -ForegroundColor Yellow
+        $apiCmd = "Set-Location '$studioRoot'; `$env:NIGHTMARE_TTS_MODE='story'; `$env:NIGHTMARE_WATCHDOG_ENABLED='1'; python -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
+        Start-Process powershell -ArgumentList @("-NoExit", "-Command", $apiCmd) -WindowStyle Minimized
+    }
+    if (Test-PortListening 3001) {
+        Write-Host "[OK] Web UI already running on http://127.0.0.1:3001" -ForegroundColor Green
+    } else {
+        Write-Host "[..] Starting Next.js Web UI on http://127.0.0.1:3001 ..." -ForegroundColor Yellow
+        $webCmd = "Set-Location '$webRoot'; `$env:NIGHTMARE_API_BASE_URL='http://127.0.0.1:8000'; npm run dev"
+        Start-Process powershell -ArgumentList @("-NoExit", "-Command", $webCmd) -WindowStyle Minimized
+    }
+    if (-not $SkipMcp) {
+        if (Test-PortListening 8200) {
+            Write-Host "[OK] MCP Server already running on http://127.0.0.1:8200" -ForegroundColor Green
+        } else {
+            Write-Host "[..] Starting MCP Server on http://127.0.0.1:8200 ..." -ForegroundColor Yellow
+            $mcpCmd = "Set-Location '$studioRoot'; python -m uvicorn app.mcp_server:app --host 127.0.0.1 --port 8200"
+            Start-Process powershell -ArgumentList @("-NoExit", "-Command", $mcpCmd) -WindowStyle Minimized
+        }
+    }
+} else {
+    Write-Host "=== Starting Nightmare Studio App (Rust + Yew WASM) ===" -ForegroundColor Cyan
+    $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
+    if (Test-Path $cargoBin) {
+        $env:PATH = "$cargoBin;$env:PATH"
+    }
+    if (-not (Test-Path $rustBin)) {
+        Write-Host "[..] Release binary not found; building nightmare-studio.exe ..." -ForegroundColor Yellow
+        Push-Location $studioRoot
+        cargo build --release --bin nightmare-studio
+        if ($LASTEXITCODE -ne 0) { Pop-Location; throw "Rust release build failed" }
+        Pop-Location
+    }
+    if (-not (Test-Path (Join-Path $wasmDist "index.html"))) {
+        Write-Host "[..] WASM bundle not found; running trunk build --release ..." -ForegroundColor Yellow
+        Push-Location (Join-Path $studioRoot "crates\studio-web")
+        trunk build --release
+        if ($LASTEXITCODE -ne 0) { Pop-Location; throw "WASM trunk build failed" }
+        Pop-Location
+    }
+
+    if (Test-PortListening 8000) {
+        Write-Host "[OK] Rust API already running on http://127.0.0.1:8000" -ForegroundColor Green
+    } else {
+        Write-Host "[..] Starting Rust API on http://127.0.0.1:8000 ..." -ForegroundColor Yellow
+        $apiCmd = "Set-Location '$studioRoot'; `$env:NIGHTMARE_TTS_MODE='story'; `$env:NIGHTMARE_WATCHDOG_ENABLED='1'; & '$rustBin' serve --host 127.0.0.1 --port 8000"
+        Start-Process powershell -ArgumentList @("-NoExit", "-Command", $apiCmd) -WindowStyle Minimized
+    }
+
+    if (Test-PortListening 3001) {
+        Write-Host "[OK] Rust Web UI already running on http://127.0.0.1:3001" -ForegroundColor Green
+    } else {
+        Write-Host "[..] Starting Rust Web UI (WASM + /api proxy) on http://127.0.0.1:3001 ..." -ForegroundColor Yellow
+        $webCmd = "Set-Location '$studioRoot'; & '$rustBin' web --host 127.0.0.1 --port 3001 --dist '$wasmDist' --api-url 'http://127.0.0.1:8000'"
+        Start-Process powershell -ArgumentList @("-NoExit", "-Command", $webCmd) -WindowStyle Minimized
+    }
+
+    if (-not $SkipMcp) {
+        if (Test-PortListening 8200) {
+            Write-Host "[OK] Rust MCP Server already running on http://127.0.0.1:8200" -ForegroundColor Green
+        } else {
+            Write-Host "[..] Starting Rust MCP Server on http://127.0.0.1:8200 ..." -ForegroundColor Yellow
+            $mcpCmd = "Set-Location '$studioRoot'; & '$rustBin' mcp --host 127.0.0.1 --port 8200"
+            Start-Process powershell -ArgumentList @("-NoExit", "-Command", $mcpCmd) -WindowStyle Minimized
+        }
     }
 }
 

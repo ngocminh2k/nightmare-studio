@@ -26,6 +26,8 @@ from .platform.config_loader import mask_secrets
 from .production import EpisodeProductionService
 from .providers import ProviderSettings, configured_llm_provider, public_provider_status
 from .repository import PRODUCTION_MODES, StudioRepository, utc_now
+from .story_ingestion import IngestCandidate, StoryIngestionCoordinator
+from .story_library import NoEligibleStoryError, StoryError
 
 
 _VIDEO_CONTAINERS = (b"\x1aE\xdf\xa3", b"ftyp", b"qt  ")  # EBML (WebM/MKV), MP4, QuickTime
@@ -392,7 +394,8 @@ class ProjectUpdate(BaseModel):
 
 class EpisodeInput(BaseModel):
     project_id: str
-    title: str = Field(min_length=1, max_length=200)
+    story_id: str | None = None
+    title: str = Field(default="", max_length=200)
     source_url: str = Field(default="", max_length=2000)
     source_text: str = Field(default="", max_length=100000)
     production_mode: str = Field(default="flow")
@@ -548,6 +551,137 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             raise HTTPException(status_code=404, detail="Project not found")
         return repository.list_episodes(project_id)
 
+    @app.get("/api/stories")
+    def stories(
+        project_id: str | None = Query(default=None),
+        status: str | None = Query(default=None),
+        source: str | None = Query(default=None),
+        genre: str | None = Query(default=None),
+        topic: str | None = Query(default=None),
+        tag: str | None = Query(default=None),
+        search: str | None = Query(default=None),
+        production_mode: str | None = Query(default=None),
+        eligible_only: bool = Query(default=False),
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+    ) -> list[dict[str, Any]]:
+        return repository.list_stories(
+            project_id,
+            status=status,
+            source=source,
+            genre=genre,
+            topic=topic,
+            tag=tag,
+            search=search,
+            production_mode=production_mode,
+            eligible_only=eligible_only,
+            limit=limit,
+            offset=offset,
+        )
+
+    @app.get("/api/stories/{story_id}")
+    def story_detail(story_id: str) -> dict[str, Any]:
+        story = repository.get_story(story_id)
+        if not story:
+            raise HTTPException(status_code=404, detail="Story not found")
+        return story
+
+    @app.post("/api/projects/{project_id}/story-crawl-runs", status_code=201)
+    def create_story_crawl_run(project_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        if not repository.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Project not found")
+        body = payload or {}
+        run = repository.create_crawl_run(
+            project_id,
+            trigger=str(body.get("trigger") or "manual"),
+            config=body.get("config") if isinstance(body.get("config"), dict) else {},
+        )
+        raw_candidates = body.get("candidates") if isinstance(body.get("candidates"), list) else []
+        if raw_candidates:
+            candidates = [
+                IngestCandidate(
+                    title=str(item.get("title") or ""), url=str(item.get("url") or ""),
+                    text=str(item.get("text") or item.get("source_text") or ""),
+                    source=str(item.get("source") or "reddit"),
+                    subreddit=str(item.get("subreddit") or ""), author=str(item.get("author") or ""),
+                    metadata=item.get("metadata") if isinstance(item.get("metadata"), dict) else {},
+                )
+                for item in raw_candidates if isinstance(item, dict)
+            ]
+            return StoryIngestionCoordinator(repository).ingest_candidates(
+                project_id, candidates, run_id=run["id"], trigger=str(body.get("trigger") or "manual"),
+                config=run.get("source_config") or {},
+            )
+        return run
+
+    @app.get("/api/projects/{project_id}/story-crawl-runs")
+    def list_story_crawl_runs(project_id: str, limit: int = Query(default=30, ge=1, le=100)) -> list[dict[str, Any]]:
+        if not repository.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Project not found")
+        return repository.list_crawl_runs(project_id, limit=limit)
+
+    @app.post("/api/stories/{story_id}/classification", status_code=201)
+    def classify_story(story_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if not repository.get_story(story_id):
+            raise HTTPException(status_code=404, detail="Story not found")
+        try:
+            return repository.save_classification(
+                story_id,
+                genre=str(payload.get("genre") or ""),
+                topics=[str(item) for item in (payload.get("topics") or [])],
+                tags=[str(item) for item in (payload.get("tags") or [])],
+                classifier_source=str(payload.get("classifier_source") or "manual"),
+                confidence=float(payload.get("confidence", 0.0)),
+                taxonomy_version=str(payload.get("taxonomy_version") or "taxonomy-v1"),
+                raw_result=payload.get("raw_result") if isinstance(payload.get("raw_result"), dict) else {},
+                needs_review=bool(payload.get("needs_review", False)),
+            )
+        except StoryError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    @app.get("/api/stories/{story_id}/ranking-explanation")
+    def story_ranking_explanation(story_id: str) -> dict[str, Any]:
+        story = repository.get_story(story_id)
+        if not story:
+            raise HTTPException(status_code=404, detail="Story not found")
+        ranking = [item for item in repository.latest_ranking(story["project_id"], limit=200) if item["story_id"] == story_id]
+        if not ranking:
+            return {"story_id": story_id, "ranking": None, "exclusion_reason": "not_ranked"}
+        return {"story_id": story_id, "ranking": ranking[0], "exclusion_reason": ranking[0].get("exclusion_reason", "")}
+
+    @app.post("/api/projects/{project_id}/story-ranking", status_code=201)
+    def rank_project_stories(project_id: str, payload: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        if not repository.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Project not found")
+        body = payload or {}
+        return repository.rank_stories(
+            project_id,
+            story_ids=body.get("story_ids") if isinstance(body.get("story_ids"), list) else None,
+            weights=body.get("weights") if isinstance(body.get("weights"), dict) else None,
+            strategy=body.get("strategy") if isinstance(body.get("strategy"), dict) else None,
+        )
+
+    @app.get("/api/projects/{project_id}/story-ranking")
+    def project_story_ranking(project_id: str, limit: int = Query(default=50, ge=1, le=200)) -> list[dict[str, Any]]:
+        if not repository.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Project not found")
+        return repository.latest_ranking(project_id, limit=limit)
+
+    @app.post("/api/projects/{project_id}/stories/select", status_code=201)
+    def select_project_story(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return repository.select_next_story(
+                project_id,
+                story_id=payload.get("story_id"),
+                production_mode=str(payload.get("production_mode") or "flow"),
+                trigger=str(payload.get("trigger") or "api"),
+                actor=str(payload.get("actor") or ""),
+                rationale=str(payload.get("rationale") or ""),
+                strategy=payload.get("strategy") if isinstance(payload.get("strategy"), dict) else None,
+            )
+        except StoryError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
     @app.get("/api/episodes")
     def episodes(project_id: str | None = None) -> list[dict[str, Any]]:
         return repository.list_episodes(project_id)
@@ -555,7 +689,15 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
     @app.post("/api/episodes", status_code=201)
     def create_episode(payload: EpisodeInput) -> dict[str, Any]:
         try:
-            return repository.create_episode(**payload.model_dump())
+            if payload.story_id:
+                return repository.create_episode_from_story(
+                    payload.project_id, payload.story_id, production_mode=payload.production_mode, trigger="api"
+                )
+            if not payload.title.strip():
+                raise HTTPException(status_code=422, detail="Title is required for manual episodes")
+            return repository.create_episode(**payload.model_dump(exclude={"story_id"}), source_type="manual")
+        except StoryError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

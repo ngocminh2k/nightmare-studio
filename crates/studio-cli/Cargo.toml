@@ -1,0 +1,25 @@
+[package]
+name = "studio-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "nightmare-studio"
+path = "src/main.rs"
+
+[dependencies]
+studio-core.workspace = true
+studio-db.workspace = true
+studio-media.workspace = true
+studio-providers.workspace = true
+studio-pipeline.workspace = true
+studio-mcp.workspace = true
+studio-server.workspace = true
+clap.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+dotenvy.workspace = true

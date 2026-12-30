@@ -158,7 +158,7 @@ rules:
 |---|---|---|
 | `validation.py:59` + `:63-64` (victor/costume) | `CHAR-001-reference-identity` — `severity: block`, `when: any_of [regex "\bvictor\b", contains_any [investigator]]` + `all_of [contains_any [reference image], contains_any [coat, fur collar, vest, ring]]` | giữ nguyên mức chặn, nhưng **lý do và danh sách** nằm trong YAML, sửa được |
 | `validation.py:77-109` | `MOTION-001-camera-language` — `severity: warn` (**D-98**) | luật này chặn vì thẩm mỹ, không phải vì hỏng |
-| `validation.py:75-76` (`> 650` ký tự) | `MOTION-002-max-chars` — `severity: block`, `max_chars: 650` | giới hạn của Flow = invariant thật, giá trị đưa vào config vì là tham số API |
+| `validation.py:75-76` (`> 5000` ký tự) | `MOTION-002-max-chars` — `severity: block`, `max_chars: 5000` | giới hạn của Flow = invariant thật, giá trị đưa vào config vì là tham số API |
 | `quality_gate.py:23` (`PASS_THRESHOLD = 8.0`) | `config/rules/quality.yaml` — `numeric_gte: 8.0` | đổi ngưỡng không cần deploy |
 | `nanobanana_prompt_rules.py:143` (`_BEAT_KEYWORDS`) | `config/prompt/beat_keywords.yaml` (map `keyword → beat`, có `priority`) | thứ tự không còn là "dòng nào trước trong code" mà là trường `priority` — hiển nhiên và sửa được |
 | `systemone.py:41` (`_words`) | `config/prompt/pacing_keywords.yaml` | |

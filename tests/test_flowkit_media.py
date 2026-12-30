@@ -68,7 +68,8 @@ def test_init_reads_the_environment(monkeypatch, provider):
     assert settings.resolution == "720p"
     assert settings.timeout == 42
     assert settings.default_duration == 6
-    assert settings.allow_fallback is True
+    # Mode A never animates a still image, even if a legacy env var is set.
+    assert not hasattr(settings, "allow_fallback")
 
 
 def test_init_falls_back_to_the_default_image_model(monkeypatch, provider):
@@ -556,17 +557,19 @@ def test_generate_video_polls_until_the_clip_is_ready(monkeypatch, provider, tmp
     assert output.read_bytes() == b"VIDEODATA"
 
 
-def test_generate_video_raises_when_the_motion_fallback_is_disabled(monkeypatch, provider, tmp_path):
+def test_generate_video_fails_loudly_without_animating_the_still_frame(monkeypatch, provider, tmp_path):
     frame = tmp_path / "frame.png"
     frame.write_bytes(b"\x89PNG")
+    out = tmp_path / "out.mp4"
     monkeypatch.setattr(provider, "_check_connected", lambda: None)
     monkeypatch.setattr(provider, "_resolve_active", lambda: ("http://127.0.0.1:8100", "p1"))
     monkeypatch.setattr(provider, "_upload_image", lambda path, base="", project_id="": "m1")
     monkeypatch.setattr(media, "remove_image_watermark", lambda path: path)
     monkeypatch.setattr(provider, "_post", lambda path, payload, base="": {})
 
-    with pytest.raises(RuntimeError, match="Motion fallback is disabled"):
-        provider.generate_video(frame, "slow push in", tmp_path / "out.mp4")
+    with pytest.raises(RuntimeError, match="no still-image animation fallback"):
+        provider.generate_video(frame, "slow push in", out)
+    assert not out.exists()
 
 
 def test_configured_media_provider_dispatches_on_the_media_mode(monkeypatch):

@@ -75,9 +75,19 @@ async function submitReview(episodeId, gate, decision) { try { await request(`/a
 async function saveScript(episodeId) { try { const scriptFinal = element("script-editor").value; await request(`/api/episodes/${episodeId}`, { method: "PATCH", body: JSON.stringify({ script_final: scriptFinal }) }); await selectEpisode(episodeId); showNotice("Editorial script saved."); } catch (error) { showNotice(error.message, true); } }
 
 element("open-project-dialog").addEventListener("click", () => element("project-dialog").showModal());
-element("open-episode-dialog").addEventListener("click", () => element("episode-dialog").showModal());
+element("open-episode-dialog").addEventListener("click", async () => {
+  const select = element("story-library-select");
+  select.innerHTML = '<option value="">Loading eligible stories…</option>';
+  element("episode-dialog").showModal();
+  try {
+    const stories = await request(`/api/stories?project_id=${encodeURIComponent(state.selectedProjectId)}&eligible_only=true`);
+    select.innerHTML = stories.length
+      ? '<option value="">Choose a story from the library</option>' + stories.map((story) => `<option value="${escapeHtml(story.id)}">${escapeHtml(story.title)} · score ${Number(story.ranking_score ?? 0).toFixed(3)}</option>`).join("")
+      : '<option value="">No eligible stories — use manual fallback below</option>';
+  } catch (error) { select.innerHTML = `<option value="">${escapeHtml(error.message)}</option>`; }
+});
 document.querySelectorAll("[data-dialog-dismiss]").forEach((button) => button.addEventListener("click", () => button.closest("dialog")?.close()));
 element("project-form").addEventListener("submit", async (event) => { event.preventDefault(); const form = event.currentTarget; try { const project = await request("/api/projects", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) }); state.selectedProjectId = project.id; element("project-dialog").close(); form.reset(); await refresh(); showNotice("Project opened."); } catch (error) { showNotice(error.message, true); } });
-element("episode-form").addEventListener("submit", async (event) => { event.preventDefault(); const form = event.currentTarget; try { const episode = await request("/api/episodes", { method: "POST", body: JSON.stringify({ ...Object.fromEntries(new FormData(form)), project_id: state.selectedProjectId }) }); state.selectedEpisodeId = episode.id; element("episode-dialog").close(); form.reset(); await refresh(); await selectEpisode(episode.id); showNotice("Episode added to the editorial queue."); } catch (error) { showNotice(error.message, true); } });
+element("episode-form").addEventListener("submit", async (event) => { event.preventDefault(); const form = event.currentTarget; try { const values = Object.fromEntries(new FormData(form)); const payload = { ...values, project_id: state.selectedProjectId }; if (!payload.story_id) { delete payload.story_id; if (!String(payload.title || "").trim() || !String(payload.source_text || "").trim()) throw new Error("Choose a library story or fill the explicit manual fallback fields."); } const episode = await request("/api/episodes", { method: "POST", body: JSON.stringify(payload) }); state.selectedEpisodeId = episode.id; element("episode-dialog").close(); form.reset(); await refresh(); await selectEpisode(episode.id); showNotice(episode.source_type === "manual" ? "Manual episode added (not from library)." : "Episode created from story library."); } catch (error) { showNotice(error.message, true); } });
 
 refresh().catch((error) => showNotice(error.message, true));

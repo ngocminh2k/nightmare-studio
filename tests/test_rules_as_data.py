@@ -225,8 +225,8 @@ def test_motion_camera_rule_is_a_warning_not_a_block(repo_rules: RuleSet):
 
 
 def test_motion_max_chars_stays_a_block(repo_rules: RuleSet):
-    """D-99: MOTION-002 giữ `block` — 650 ký tự là giới hạn API thật của Flow."""
-    findings = repo_rules.evaluate("storyboard", {"motion_prompt": "slow " + "x" * 700})
+    """D-99: MOTION-002 giữ `block` — 5000 ký tự là trần hiện tại (PO chốt 2026-12-30)."""
+    findings = repo_rules.evaluate("storyboard", {"motion_prompt": "slow " + "x" * 5001})
     blocking = [finding for finding in findings if finding.severity == "block"]
     assert [finding.rule_id for finding in blocking] == ["MOTION-002-max-chars"]
 
@@ -258,11 +258,11 @@ def test_validate_motion_prompt_no_longer_fails_hard_on_a_missing_camera_word():
 def test_validate_motion_prompt_still_fails_on_the_length_limit():
     from app.validation import validate_motion_prompt
 
-    prompt = "slow push-in " + "x" * 700
+    prompt = "slow push-in " + "x" * 5001
     errors = validate_motion_prompt(prompt)
     # The wording is the original one from app/validation.py, with the measured
     # length interpolated from the evidence instead of baked into the message.
-    assert any(f"Motion prompt length ({len(prompt)}) exceeds maximum 650 characters." in error for error in errors)
+    assert any(f"Motion prompt length ({len(prompt)}) exceeds maximum 5000 characters." in error for error in errors)
 
 
 def test_validate_motion_prompt_rejects_an_empty_prompt():
@@ -450,7 +450,7 @@ def test_a_missing_rule_is_reported_not_silently_ignored(tmp_path: Path):
 
 def test_the_message_template_renders_the_observed_value(repo_rules: RuleSet):
     """MOTION-002 reports the real length, interpolated from the evidence."""
-    findings = repo_rules.evaluate("storyboard", {"motion_prompt": "slow " + "x" * 700})
+    findings = repo_rules.evaluate("storyboard", {"motion_prompt": "slow " + "x" * 5001})
     message = findings_to_messages(findings)[0]
-    assert "705" in message
-    assert "650" in message
+    assert "5006" in message
+    assert "5000" in message

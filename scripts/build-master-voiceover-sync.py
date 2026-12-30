@@ -31,8 +31,8 @@ from app.sfx_mixer import (
 from app.validation import validate_generated_video
 
 DEFAULT_EPISODE_ID = "a87b7580-84af-49b8-a658-36e94a851352"
-FFMPEG = "ffmpeg"
-FFPROBE = "ffprobe"
+FFMPEG = "F:/ffmpeg7/bin/ffmpeg.exe"
+FFPROBE = "F:/ffmpeg7/bin/ffprobe.exe"
 
 
 def parse_args() -> argparse.Namespace:
@@ -162,11 +162,13 @@ def _fit_video_to_audio_timeline(
             f"{target_dur:.4f}",
             "-an",
             "-c:v",
-            "libx264",
+            "h264_nvenc",
             "-preset",
-            "veryfast",
-            "-crf",
-            "18",
+            "p4",
+            "-rc",
+            "vbr",
+            "-cq",
+            "19",
             "-pix_fmt",
             "yuv420p",
             str(fitted),

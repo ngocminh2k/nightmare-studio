@@ -1,0 +1,22 @@
+{
+  "provider_id": "flowkit",
+  "kind": "http_json",
+  "capabilities": [
+    "video",
+    "image"
+  ],
+  "endpoint": "http://127.0.0.1:8100/health",
+  "mode": "health",
+  "size_bytes": 0,
+  "output": "",
+  "health": {
+    "ok": true,
+    "status": 200,
+    "elapsed_ms": 1.0,
+    "url": "http://127.0.0.1:8100/health",
+    "error": ""
+  },
+  "ok": true,
+  "error": "",
+  "elapsed_ms": 0.0
+}

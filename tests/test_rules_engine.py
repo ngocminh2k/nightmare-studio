@@ -396,8 +396,8 @@ def test_evaluation_is_deterministic(repo_rules: RuleSet):
 
 
 def test_findings_are_ordered_by_rule_id(repo_rules: RuleSet):
-    findings = repo_rules.evaluate("storyboard", {"motion_prompt": "x" * 700})
-    # 700 chars, no camera token: both motion rules fire, in id order.
+    findings = repo_rules.evaluate("storyboard", {"motion_prompt": "x" * 5001})
+    # 5001 chars, no camera token: both motion rules fire, in id order.
     assert [finding.rule_id for finding in findings] == [
         "MOTION-001-camera-language",
         "MOTION-002-max-chars",
@@ -462,17 +462,17 @@ def test_motion_rule_ignores_empty_prompt(repo_rules: RuleSet):
     assert repo_rules.evaluate("storyboard", {"motion_prompt": ""}) == []
 
 
-def test_motion_max_chars_blocks_over_650(repo_rules: RuleSet):
-    findings = repo_rules.evaluate("storyboard", {"motion_prompt": "slow " + "x" * 700})
+def test_motion_max_chars_blocks_over_5000(repo_rules: RuleSet):
+    findings = repo_rules.evaluate("storyboard", {"motion_prompt": "slow " + "x" * 5001})
     blocking = [f for f in findings if f.severity == "block"]
     assert [f.rule_id for f in blocking] == ["MOTION-002-max-chars"]
-    assert blocking[0].evidence["matched"][0]["observed"] == 705
+    assert blocking[0].evidence["matched"][0]["observed"] == 5006
     assert Policy().decide(findings).allow is False
 
 
-def test_motion_max_chars_allows_exactly_650(repo_rules: RuleSet):
-    assert repo_rules.evaluate("storyboard", {"motion_prompt": "slow " + "x" * 645}) == []
-    assert repo_rules.evaluate("storyboard", {"motion_prompt": "slow " + "x" * 646}) != []
+def test_motion_max_chars_allows_exactly_5000(repo_rules: RuleSet):
+    assert repo_rules.evaluate("storyboard", {"motion_prompt": "slow " + "x" * 4995}) == []
+    assert repo_rules.evaluate("storyboard", {"motion_prompt": "slow " + "x" * 5001}) != []
 
 
 def test_character_rule_blocks_victor_without_reference_or_costume(repo_rules: RuleSet):

@@ -1,0 +1,13 @@
+{
+  "run_date": "2026-12-27",
+  "test": "tests/test_story_release_smoke.py",
+  "flows": [
+    "crawl -> classify -> rank -> select -> create flow episode",
+    "crawl -> classify -> rank -> select -> create code episode",
+    "crawl -> classify -> rank -> select -> create gemini episode"
+  ],
+  "result": "3 passed",
+  "source_type": "library",
+  "selection_trigger": "scheduled",
+  "episode_created_by_crawl_before_selection": 0
+}

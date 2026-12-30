@@ -1,21 +1,30 @@
-# Start nightmare studio services
-# 1. flowkit (port 8100, ws 9222) — phải chạy thủ công từ F:\truyen_ma\flowkit
-# 2. MCP server (port 8200)
-#
-# Chỉ chạy MỘT flowkit. Đổi Google account bằng scripts/switch-account.ps1
-# (tuần tự), không chạy song song nhiều profile.
+﻿# Start Nightmare Studio MCP service (Rust default, -LegacyPython fallback)
+# Primary LLM + Image + Video gateway: muse2api (http://127.0.0.1:18610)
+# TTS service: VoiceStudio / OmniVoice (http://127.0.0.1:3900)
+param(
+    [switch]$LegacyPython
+)
 
-$studioRoot = "F:\truyen_ma\nightmare_studio"
-$flowkitRoot = "F:\truyen_ma\flowkit"
+$studioRoot = Split-Path -Parent $PSScriptRoot
+$rustBin = Join-Path $studioRoot "target\release\nightmare-studio.exe"
 
-# MCP server
-Start-Process powershell -ArgumentList @("-NoExit", "-Command", "cd '$studioRoot'; python -m uvicorn app.mcp_server:app --host 127.0.0.1 --port 8200") -WindowStyle Minimized
+if ($LegacyPython) {
+    Start-Process powershell -ArgumentList @("-NoExit", "-Command", "cd '$studioRoot'; python -m uvicorn app.mcp_server:app --host 127.0.0.1 --port 8200") -WindowStyle Minimized
+} else {
+    $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
+    if (Test-Path $cargoBin) {
+        $env:PATH = "$cargoBin;$env:PATH"
+    }
+    if (-not (Test-Path $rustBin)) {
+        Push-Location $studioRoot
+        cargo build --release --bin nightmare-studio
+        if ($LASTEXITCODE -ne 0) { Pop-Location; throw "Rust release build failed" }
+        Pop-Location
+    }
+    Start-Process powershell -ArgumentList @("-NoExit", "-Command", "Set-Location '$studioRoot'; & '$rustBin' mcp --host 127.0.0.1 --port 8200") -WindowStyle Minimized
+}
 
 Write-Host "Services starting..."
-Write-Host "  MCP server:   http://127.0.0.1:8200/"
-Write-Host ""
-Write-Host "Flowkit must be started manually:"
-Write-Host "  cd $flowkitRoot; python -m agent.main --port 8100 --ws-port 9222"
-Write-Host ""
-Write-Host "Switch account (sequential, one flowkit only):"
-Write-Host "  $studioRoot\scripts\switch-account.ps1 -Account N"
+Write-Host "  MCP server: http://127.0.0.1:8200/"
+Write-Host "  muse2api:   http://127.0.0.1:18610/ (LLM + Image + Video)"
+Write-Host "  VoiceStudio: http://127.0.0.1:3900/ (TTS)"

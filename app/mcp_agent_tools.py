@@ -41,6 +41,7 @@ AGENT_TOOLS: list[dict[str, Any]] = [
                 "title": {"type": "string"},
                 "source_url": {"type": "string"},
                 "source_text": {"type": "string"},
+                "story_id": {"type": "string", "description": "Story library ID; when present title/source fields are snapshotted from the library."},
                 "production_mode": {
                     "type": "string",
                     "enum": ["flow", "code", "gemini"],
@@ -391,6 +392,39 @@ AGENT_TOOLS: list[dict[str, Any]] = [
             "required": ["decision_type", "rationale"],
         },
     },
+    {
+        "name": "list_story_library",
+        "description": "List stories from the project library with lifecycle, filters, ranking and exclusion metadata.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"}, "status": {"type": "string"},
+                "genre": {"type": "string"}, "topic": {"type": "string"},
+                "tag": {"type": "string"}, "search": {"type": "string"},
+                "eligible_only": {"type": "boolean"}, "limit": {"type": "integer"},
+                "offset": {"type": "integer"},
+            },
+            "required": ["project_id"],
+        },
+    },
+    {
+        "name": "get_story_ranking",
+        "description": "Read latest immutable ranking snapshots and evidence for a project.",
+        "inputSchema": {"type": "object", "properties": {"project_id": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["project_id"]},
+    },
+    {
+        "name": "select_story",
+        "description": "Atomically reserve one eligible story for flow, code or gemini; selection history is mandatory.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"}, "story_id": {"type": "string"},
+                "production_mode": {"type": "string", "enum": ["flow", "code", "gemini"]},
+                "trigger": {"type": "string"}, "actor": {"type": "string"}, "rationale": {"type": "string"},
+            },
+            "required": ["project_id", "production_mode"],
+        },
+    },
     *MODE_B_V2_TOOLS,
     *AGENT_RUNTIME_TOOLS,
 ]
@@ -541,12 +575,37 @@ def dispatch_agent_tool(repo: StudioRepository, name: str, args: dict[str, Any])
     """Execute one Agent <-> Studio contract MCP tool against ``repo``."""
     if name == "create_episode":
         check_optional_role(args.get("role"), ("orchestrator",))
+        if args.get("story_id"):
+            return repo.create_episode_from_story(
+                args["project_id"], args["story_id"],
+                production_mode=args.get("production_mode", "flow"),
+                trigger="mcp", actor=str(args.get("role") or "agent"),
+            )
         return repo.create_episode(
             args["project_id"],
             args["title"],
             args.get("source_url", ""),
             args.get("source_text", ""),
             production_mode=args.get("production_mode", "flow"),
+            source_type="manual",
+        )
+    if name == "list_story_library":
+        return {
+            "stories": repo.list_stories(
+                args["project_id"], status=args.get("status"), genre=args.get("genre"),
+                topic=args.get("topic"), tag=args.get("tag"), search=args.get("search"),
+                eligible_only=bool(args.get("eligible_only", False)),
+                limit=int(args.get("limit", 50)), offset=int(args.get("offset", 0)),
+            ),
+        }
+    if name == "get_story_ranking":
+        return {"ranking": repo.latest_ranking(args["project_id"], limit=int(args.get("limit", 50)))}
+    if name == "select_story":
+        return repo.select_next_story(
+            args["project_id"], story_id=args.get("story_id"),
+            production_mode=args.get("production_mode", "flow"),
+            trigger=args.get("trigger", "mcp"), actor=args.get("actor", "agent"),
+            rationale=args.get("rationale", ""),
         )
     if name == "save_script":
         return handle_save_script(repo, args)

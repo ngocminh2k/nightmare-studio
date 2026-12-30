@@ -1,0 +1,19 @@
+[package]
+name = "studio-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+chrono.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+md-5.workspace = true
+hex.workspace = true
+image.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

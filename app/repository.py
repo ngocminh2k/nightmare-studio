@@ -12,16 +12,11 @@ from .agent_roles import AgentTaskMixin
 from .character_memory import CharacterMemoryMixin
 from .domain import EpisodeStatus, approved_status, can_transition, rejected_status, review_gate_status
 from .mode_b_store import ModeBStoreMixin
+from .repository_common import PRODUCTION_MODES, utc_now
+from .story_library import StoryLibraryMixin
 
 
-def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-PRODUCTION_MODES: tuple[str, ...] = ("flow", "code", "gemini")
-
-
-class StudioRepository(AgentTaskMixin, CharacterMemoryMixin, ModeBStoreMixin):
+class StudioRepository(AgentTaskMixin, CharacterMemoryMixin, ModeBStoreMixin, StoryLibraryMixin):
     """SQLite persistence with explicit workflow and review records."""
 
     def __init__(self, database_path: str | Path):
@@ -151,6 +146,7 @@ class StudioRepository(AgentTaskMixin, CharacterMemoryMixin, ModeBStoreMixin):
             self.migrate_agent_tables(conn)
             self.migrate_platform_tables(conn)
             self.migrate_mode_b_tables(conn)
+            self.migrate_story_library_tables(conn)
 
     @staticmethod
     def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -210,7 +206,10 @@ class StudioRepository(AgentTaskMixin, CharacterMemoryMixin, ModeBStoreMixin):
         source_text: str,
         *,
         production_mode: str = "flow",
+        source_type: str = "legacy",
     ) -> dict[str, Any]:
+        if source_type not in {"legacy", "manual"}:
+            raise ValueError("Invalid source_type")
         if not self.get_project(project_id):
             raise ValueError("Project does not exist")
         mode = str(production_mode or "flow").strip().lower()
@@ -221,8 +220,8 @@ class StudioRepository(AgentTaskMixin, CharacterMemoryMixin, ModeBStoreMixin):
             conn.execute(
                 """INSERT INTO episodes(
                        id, project_id, title, source_url, source_text, status,
-                       created_at, updated_at, starting_frame_count, production_mode, blocked_reason
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       created_at, updated_at, starting_frame_count, production_mode, blocked_reason, source_type
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     episode_id,
                     project_id,
@@ -235,6 +234,7 @@ class StudioRepository(AgentTaskMixin, CharacterMemoryMixin, ModeBStoreMixin):
                     0,
                     mode,
                     "",
+                    source_type,
                 ),
             )
         return self.get_episode(episode_id)  # type: ignore[return-value]

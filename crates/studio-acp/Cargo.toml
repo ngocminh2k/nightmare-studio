@@ -1,0 +1,22 @@
+[package]
+name = "studio-acp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+studio-core.workspace = true
+studio-db.workspace = true
+tokio.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+which.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

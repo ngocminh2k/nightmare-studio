@@ -54,10 +54,14 @@
     </dialog>
     <dialog id="episode-dialog">
       <form id="episode-form" method="dialog">
-        <div class="dialog-heading"><h2>Log an episode</h2><button class="icon-button" data-dialog-dismiss type="button" aria-label="Close">×</button></div>
-        <label>Title<input name="title" required maxlength="200" placeholder="The elevator stopped at an impossible floor" /></label>
-        <label>Source URL<input name="source_url" maxlength="2000" placeholder="https://…" /></label>
-        <label>Source text<textarea name="source_text" maxlength="100000" placeholder="Paste the source material or editorial brief."></textarea></label>
+        <div class="dialog-heading"><h2>Create episode from story library</h2><button class="icon-button" data-dialog-dismiss type="button" aria-label="Close">×</button></div>
+        <label>Production mode<select name="production_mode"><option value="flow">Mode A · Flow</option><option value="code">Mode B · HyperFrames</option><option value="gemini">Mode C · Gemini</option></select></label>
+        <label>Story library<select name="story_id" id="story-library-select"><option value="">Loading eligible stories…</option></select></label>
+        <details open><summary>Manual fallback (not from library)</summary>
+          <label>Title<input name="title" maxlength="200" placeholder="The elevator stopped at an impossible floor" /></label>
+          <label>Source URL<input name="source_url" maxlength="2000" placeholder="https://…" /></label>
+          <label>Source text<textarea name="source_text" maxlength="100000" placeholder="Paste the source material or editorial brief."></textarea></label>
+        </details>
         <div class="dialog-actions"><button data-dialog-dismiss type="button" class="secondary">Cancel</button><button class="primary" type="submit">Create episode</button></div>
       </form>
     </dialog>

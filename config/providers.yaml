@@ -14,43 +14,29 @@
 version: 1
 
 providers:
-  flowkit:
-    kind: http_json
-    # Google Flow qua flowkit (F:\truyen_ma\flowkit, port 8100) — ảnh + video.
-    capabilities: [video, image]
-    base_url: "${NIGHTMARE_FLOWKIT_URL:-http://127.0.0.1:8100}"
+  muse_llm:
+    kind: router_text
+    # muse2api LLM (Meta Muse `muse-spark`) — provider LLM CHÍNH, cùng gateway với ảnh & video.
+    capabilities: [llm_text]
+    base_url: "${NIGHTMARE_MUSE2API_URL:-http://127.0.0.1:18610}"
+    path: "/v1/chat/completions"
+    auth:
+      type: bearer
+      token: "${MUSE2API_KEY:-}"
+    text_model: "${NIGHTMARE_MUSE2API_LLM_MODEL:-muse-spark}"
+    fallback_model: ""
+    max_tokens: "${NIGHTMARE_MUSE2API_MAX_TOKENS:-50000}"
+    max_retries: 2
+    retry_delay_seconds: 5
     limits:
-      concurrency: 1
-      rps: 0.5
-      timeout_s: 600
+      concurrency: 2
+      timeout_s: 300
     cost:
       unit: credit
-      per: second
-    # Thay hai hằng rải trong code/AGENTS §6: throttle Google là anti-abuse THEO ACCOUNT
-    # (PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC), không phải hết quota ngày.
-    cooldown:
-      on: [unusual_activity, quota]
-      seconds: 1800
+      per: call
     health:
-      path: /health
+      path: /healthz
       expect_status: 200
-    request:
-      image:
-        method: POST
-        path: /api/flow/generate-image
-      video:
-        method: POST
-        path: /api/flow/generate-video
-      status:
-        method: POST
-        path: /api/flow/check-status
-      upload:
-        method: POST
-        path: /api/flow/upload-image-file
-    response:
-      mode: json_pointer
-      video: "$.urls[0]"
-      poll: "${request_id}"
 
   voicestudio:
     kind: openai_compatible
@@ -156,14 +142,57 @@ providers:
       unit: credit
       per: call
 
+  muse2api:
+    kind: http_json
+    # muse2api gateway (Meta Muse muse.ai, mặc định http://127.0.0.1:18610) — ảnh + video.
+    capabilities: [image, video]
+    base_url: "${NIGHTMARE_MUSE2API_URL:-http://127.0.0.1:18610}"
+    auth:
+      type: bearer
+      token: "${MUSE2API_KEY:-}"
+    limits:
+      concurrency: 1
+      timeout_s: 600
+    cost:
+      unit: credit
+      per: call
+    cooldown:
+      on: [quota, throttled]
+      seconds: 1800
+    health:
+      path: /healthz
+      expect_status: 200
+    request:
+      image:
+        method: POST
+        path: /v1/images/generations
+      video:
+        method: POST
+        path: /v1/videos
+      status:
+        method: GET
+        path: "/v1/videos/${task_id}"
+      content:
+        method: GET
+        path: "/v1/videos/${task_id}/content"
+    response:
+      mode: json_pointer
+      image: "$.data[0].url"
+      video: "$.video_url"
+      poll: "${task_id}"
+
 capabilities:
   # fallback RỖNG = không fallback (P-5, D-101). Hết provider ⇒ lỗi tường minh,
   # KHÔNG tự nhảy sang nhà khác và TUYỆT ĐỐI không sinh pink noise/silence (AGENTS §4.1).
+  # muse2api (Meta Muse + bridge Google Flow tích hợp sẵn) là provider chính cho LLM + Ảnh + Video.
+  llm_text:
+    primary: muse_llm
+    fallback: []
   video:
-    primary: flowkit
+    primary: muse2api
     fallback: []
   image:
-    primary: flowkit
+    primary: muse2api
     fallback: []
   tts:
     primary: voicestudio
@@ -184,11 +213,11 @@ media_modes:
     class: GoogleFlowCDPMediaProvider
     capabilities: [image, video]
     reason: "Chrome CDP điều khiển thẳng flow.google.com"
-  flowkit:
+  muse2api:
     kind: media_class
-    class: GoogleFlowKitMediaProvider
+    class: Muse2ApiMediaProvider
     capabilities: [image, video]
-    reason: "flowkit :8100 → WS → extension → flow.google.com (provider ĐANG chạy thật)"
+    reason: "muse2api :18610 → provider chính (muse-spark, muse-image/2.0, muse-video/2.0 + flow-image/flow-video)"
   kira_api:
     kind: media_class
     class: KiraAIMediaProvider

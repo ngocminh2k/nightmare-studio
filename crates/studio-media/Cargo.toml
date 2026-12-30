@@ -1,0 +1,21 @@
+[package]
+name = "studio-media"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+studio-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+which.workspace = true
+image.workspace = true
+ab_glyph.workspace = true
+hex.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

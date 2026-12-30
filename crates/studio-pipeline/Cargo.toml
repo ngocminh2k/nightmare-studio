@@ -1,0 +1,27 @@
+[package]
+name = "studio-pipeline"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+studio-core.workspace = true
+studio-db.workspace = true
+studio-media.workspace = true
+studio-providers.workspace = true
+tokio.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+rusqlite.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+regex.workspace = true
+csv.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

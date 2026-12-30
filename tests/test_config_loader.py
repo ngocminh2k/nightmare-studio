@@ -254,7 +254,7 @@ def test_validation_py_no_longer_holds_the_camera_token_list():
 def test_motion_max_chars_matches_validation_py(config):
     rule = _rule(config, "MOTION-002-max-chars")
     assert rule.when["all_of"][0]["op"] == "min_chars_exceeded"
-    assert rule.when["all_of"][0]["value"] == 650
+    assert rule.when["all_of"][0]["value"] == 5000
 
 
 def test_character_rule_tokens_match_validation_py(config):
