@@ -5,10 +5,12 @@
 //! Lọc/sắp xếp/phân trang hoàn toàn client-side. Query param `trangthai` (bucket trạng thái
 //! hoặc raw API status) và `mode` (flow|code|gemini) khởi tạo bộ lọc khi vào từ màn Tổng quan.
 
+use wasm_bindgen_futures::spawn_local;
+use web_sys::{HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement, KeyboardEvent, MouseEvent};
 use yew::prelude::*;
-use web_sys::HtmlInputElement;
+use yew_router::prelude::use_navigator;
 
-use crate::api::{use_query_param, use_resource};
+use crate::api::{post_json, use_query_param, use_resource};
 use crate::components::app_shell::AppLink;
 use crate::components::ui::noir::{
     mode_label, status_display, Chip, EmptyNote, ErrorNote, LoadingNote, PageHead, StatusChip,
@@ -349,11 +351,249 @@ fn local_offset_minutes() -> i64 {
     420
 }
 
+// ── tạo tập mới ─────────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreateMode {
+    Flow,
+    Gemini,
+}
+
+impl CreateMode {
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Flow => "flow",
+            Self::Gemini => "gemini",
+        }
+    }
+    fn from_slug(s: &str) -> Self {
+        if s == "gemini" { Self::Gemini } else { Self::Flow }
+    }
+    fn endpoint(self) -> &'static str {
+        match self {
+            Self::Flow => "episodes/mode-a",
+            Self::Gemini => "episodes/mode-c",
+        }
+    }
+}
+
+pub fn validate_create_input(title: &str, source_text: &str) -> &'static str {
+    if title.trim().is_empty() {
+        return "Cần có tiêu đề tập.";
+    }
+    if source_text.trim().is_empty() {
+        return "Cần có nội dung truyện.";
+    }
+    ""
+}
+
+#[derive(serde::Serialize)]
+struct FlowCreateBody {
+    project_id: String,
+    title: String,
+    source_url: String,
+    source_text: String,
+}
+
+#[derive(serde::Serialize)]
+struct GeminiCreateBody {
+    title: String,
+    source_url: String,
+    source_text: String,
+    approve_all: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+struct CreatedEpisode {
+    id: String,
+    title: String,
+}
+
+#[derive(Properties, PartialEq)]
+struct CreateDialogProps {
+    on_close: Callback<()>,
+    on_created: Callback<CreatedEpisode>,
+}
+
+#[function_component(CreateDialog)]
+fn create_dialog(props: &CreateDialogProps) -> Html {
+    let mode = use_state(|| CreateMode::Flow);
+    let title = use_state(String::new);
+    let source_url = use_state(String::new);
+    let source_text = use_state(String::new);
+    let busy = use_state(|| false);
+    let error = use_state(String::new);
+
+    let on_mode = {
+        let mode = mode.clone();
+        Callback::from(move |e: Event| {
+            if let Some(sel) = e.target_dyn_into::<HtmlSelectElement>() {
+                mode.set(CreateMode::from_slug(&sel.value()));
+            }
+        })
+    };
+    let on_title = {
+        let title = title.clone();
+        Callback::from(move |e: InputEvent| {
+            if let Some(el) = e.target_dyn_into::<HtmlInputElement>() {
+                title.set(el.value());
+            }
+        })
+    };
+    let on_url = {
+        let source_url = source_url.clone();
+        Callback::from(move |e: InputEvent| {
+            if let Some(el) = e.target_dyn_into::<HtmlInputElement>() {
+                source_url.set(el.value());
+            }
+        })
+    };
+    let on_text = {
+        let source_text = source_text.clone();
+        Callback::from(move |e: InputEvent| {
+            if let Some(el) = e.target_dyn_into::<HtmlTextAreaElement>() {
+                source_text.set(el.value());
+            }
+        })
+    };
+
+    let on_submit = {
+        let mode = mode.clone();
+        let title = title.clone();
+        let source_url = source_url.clone();
+        let source_text = source_text.clone();
+        let busy = busy.clone();
+        let error = error.clone();
+        let on_created = props.on_created.clone();
+        Callback::from(move |e: SubmitEvent| {
+            e.prevent_default();
+            if *busy {
+                return;
+            }
+            let invalid = validate_create_input(&title, &source_text);
+            if !invalid.is_empty() {
+                error.set(invalid.to_string());
+                return;
+            }
+            let chosen = *mode;
+            let t = title.trim().to_string();
+            let url = source_url.trim().to_string();
+            let text = source_text.trim().to_string();
+            let busy = busy.clone();
+            let error = error.clone();
+            let on_created = on_created.clone();
+            busy.set(true);
+            error.set(String::new());
+            spawn_local(async move {
+                let result = match chosen {
+                    CreateMode::Flow => {
+                        let body = FlowCreateBody { project_id: String::new(), title: t, source_url: url, source_text: text };
+                        post_json::<_, CreatedEpisode>(chosen.endpoint(), &body).await
+                    }
+                    CreateMode::Gemini => {
+                        let body = GeminiCreateBody { title: t, source_url: url, source_text: text, approve_all: true };
+                        post_json::<_, CreatedEpisode>(chosen.endpoint(), &body).await
+                    }
+                };
+                match result {
+                    Ok(ep) => on_created.emit(ep),
+                    Err(msg) => error.set(msg),
+                }
+                busy.set(false);
+            });
+        })
+    };
+
+    let on_close = {
+        let on_close = props.on_close.clone();
+        Callback::from(move |_: MouseEvent| on_close.emit(()))
+    };
+    let on_key = {
+        let on_close = props.on_close.clone();
+        Callback::from(move |e: KeyboardEvent| {
+            if e.key() == "Escape" {
+                on_close.emit(());
+            }
+        })
+    };
+    let stop = Callback::from(|e: MouseEvent| e.stop_propagation());
+
+    html! {
+        <div class="ns-palette-backdrop ns-create-backdrop" onclick={on_close.clone()} onkeydown={on_key}>
+            <form
+                class="ns-create"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Tạo tập mới"
+                onsubmit={on_submit}
+                onclick={stop.clone()}
+                onkeydown={Callback::from(|e: KeyboardEvent| e.stop_propagation())}
+            >
+                <div class="ns-section-head">
+                    <h2 class="ns-h2">{ "Tập mới" }</h2>
+                    <span class="ns-eyebrow">{ "nhập truyện để bắt đầu" }</span>
+                </div>
+                <label class="ns-create-field">
+                    <span>{ "Cách sản xuất" }</span>
+                    <select class="ns-edit-input ns-create-input" value={mode.slug()} onchange={on_mode}>
+                        <option value="flow">{ "Mode A · Google Flow" }</option>
+                        <option value="gemini">{ "Mode C · Gemini (code + LLM)" }</option>
+                    </select>
+                </label>
+                <label class="ns-create-field">
+                    <span>{ "Tiêu đề tập" }</span>
+                    <input
+                        class="ns-edit-input ns-create-input"
+                        type="text"
+                        required={true}
+                        maxlength="200"
+                        value={(*title).clone()}
+                        oninput={on_title}
+                        placeholder="Tiêu đề horror episode"
+                    />
+                </label>
+                <label class="ns-create-field">
+                    <span>{ "URL nguồn (tuỳ chọn)" }</span>
+                    <input
+                        class="ns-edit-input ns-create-input"
+                        type="text"
+                        maxlength="2000"
+                        value={(*source_url).clone()}
+                        oninput={on_url}
+                    />
+                </label>
+                <label class="ns-create-field">
+                    <span>{ "Nội dung truyện" }</span>
+                    <textarea
+                        class="ns-edit-input ns-create-input ns-create-text"
+                        rows="8"
+                        required={true}
+                        maxlength="100000"
+                        value={(*source_text).clone()}
+                        oninput={on_text}
+                        placeholder="Dán nội dung truyện hoặc brief episode"
+                    ></textarea>
+                </label>
+                { if error.is_empty() { html! {} } else { html! { <p class="ns-create-err" role="alert">{ (*error).clone() }</p> } } }
+                <div class="ns-create-actions">
+                    <button type="button" class="ns-btn ns-ghost" onclick={on_close}>{ "Huỷ" }</button>
+                    <button type="submit" class="ns-btn ns-primary" disabled={*busy}>
+                        { if *busy { "Đang tạo tập…" } else { "Tạo tập" } }
+                    </button>
+                </div>
+            </form>
+        </div>
+    }
+}
+
 // ── component ───────────────────────────────────────────────────────────────
 
 #[function_component(EpisodesView)]
 pub fn episodes_view() -> Html {
     let control = use_resource::<ControlPayload>(Some("control".to_string()), Some(30_000));
+    let create_open = use_state(|| false);
+    let navigator = use_navigator();
     let q_status = use_query_param("trangthai");
     let q_mode = use_query_param("mode");
 
@@ -418,13 +658,40 @@ pub fn episodes_view() -> Html {
         format_vn_int(awaiting)
     );
 
-    // Tạo tập mới (dialog Mode A / Mode C / auto-produce) vẫn nằm ở trang legacy /mode-a;
-    // bản redesign chỉ dẫn link sang đó — dialog mới sẽ làm ở phase sau.
+    let open_create = {
+        let create_open = create_open.clone();
+        Callback::from(move |_: MouseEvent| create_open.set(true))
+    };
     let head = html! {
         <PageHead title="Tập" sub={Some(AttrValue::from(sub))}>
-            <a class="ns-btn ns-ghost" href="/mode-a">{ "Nhập truyện" }</a>
-            <a class="ns-btn ns-primary" href="/mode-a" aria-label="Tạo tập mới (Mode A)">{ "＋ Tập mới" }</a>
+            <button type="button" class="ns-btn ns-primary" onclick={open_create}>
+                { "＋ Tập mới" }
+            </button>
         </PageHead>
+    };
+    let dialog = if *create_open {
+        let on_close = {
+            let create_open = create_open.clone();
+            Callback::from(move |_: ()| create_open.set(false))
+        };
+        let on_created = {
+            let create_open = create_open.clone();
+            let refresh = control.refresh.clone();
+            let navigator = navigator.clone();
+            Callback::from(move |ep: CreatedEpisode| {
+                create_open.set(false);
+                refresh.emit(());
+                if let Some(nav) = navigator.clone() {
+                    if !ep.id.is_empty() {
+                        nav.push(&Route::EpisodeDetail { id: ep.id.clone() });
+                    }
+                }
+                let _ = ep.title;
+            })
+        };
+        html! { <CreateDialog on_close={on_close} on_created={on_created} /> }
+    } else {
+        html! {}
     };
 
     if episodes.is_empty() {
@@ -432,6 +699,7 @@ pub fn episodes_view() -> Html {
             <>
                 { error_note }
                 { head }
+                { dialog }
                 <EmptyNote
                     title="Chưa có tập nào — bắt đầu bằng ＋ Tập mới"
                     hint={Some(AttrValue::from("Nhập truyện hoặc bật lịch tự động trong mục Lịch."))}
@@ -642,6 +910,7 @@ pub fn episodes_view() -> Html {
         <>
             { error_note }
             { head }
+            { dialog }
             { filters }
             <section class="ns-card ns-card-pad">{ card_body }</section>
         </>
@@ -663,6 +932,16 @@ mod tests {
             production_mode: mode.map(str::to_string),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn create_dialog_validation_and_modes() {
+        assert_eq!(validate_create_input("", "text"), "Cần có tiêu đề tập.");
+        assert_eq!(validate_create_input("Title", "   "), "Cần có nội dung truyện.");
+        assert_eq!(validate_create_input("Title", "text"), "");
+        assert_eq!(CreateMode::from_slug("gemini").endpoint(), "episodes/mode-c");
+        assert_eq!(CreateMode::from_slug("flow").endpoint(), "episodes/mode-a");
+        assert_eq!(CreateMode::from_slug("wat"), CreateMode::Flow);
     }
 
     #[test]

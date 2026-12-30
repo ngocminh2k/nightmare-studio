@@ -205,12 +205,10 @@ pub struct AppShellProps {
 fn active_nav(route: &Route) -> Option<Route> {
     match route {
         Route::Overview => Some(Route::Overview),
-        Route::Episodes | Route::EpisodeDetail { .. } | Route::ModeA | Route::Monitor | Route::Review => {
-            Some(Route::Episodes)
-        }
+        Route::Episodes | Route::EpisodeDetail { .. } => Some(Route::Episodes),
         Route::Schedule => Some(Route::Schedule),
-        Route::Channel | Route::Bible | Route::Library | Route::Analytics => Some(Route::Channel),
-        Route::Settings | Route::Studio => Some(Route::Settings),
+        Route::Channel => Some(Route::Channel),
+        Route::Settings => Some(Route::Settings),
         Route::NotFound => None,
     }
 }

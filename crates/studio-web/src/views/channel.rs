@@ -73,12 +73,8 @@ impl Tab {
         }
     }
 
-    fn legacy_route(self) -> Route {
-        match self {
-            Tab::Bible => Route::Bible,
-            Tab::Library => Route::Library,
-            Tab::Analytics => Route::Analytics,
-        }
+    fn href(self, project: &str) -> String {
+        channel_href(self, project)
     }
 }
 
@@ -941,9 +937,6 @@ pub fn channel_view() -> Html {
             } else {
                 html! {}
             }}
-            <AppLink route={tab.legacy_route()} class="ns-btn ns-ghost ns-sm">
-                { "Mở giao diện cũ đầy đủ" }
-            </AppLink>
         </PageHead>
     };
 
@@ -1253,7 +1246,6 @@ fn render_bible(
                     <h3 class="ns-h2">{ "Nhân vật" }</h3>
                     <div class="ns-head-right">
                         <Chip tone="muted">{ roster_text }</Chip>
-                        <AppLink route={Route::Bible} class="ns-link">{ "Sửa nhân vật →" }</AppLink>
                     </div>
                 </div>
                 <div class="ns-chars">
@@ -1302,7 +1294,7 @@ fn render_bible(
             <section class="ns-card ns-card-pad">
                 <div class="ns-section-head">
                     <h3 class="ns-h2">{ "Bối cảnh & đạo cụ" }</h3>
-                    <AppLink route={Route::Library} class="ns-link">{ "Tất cả trong thư viện →" }</AppLink>
+                    <a href={Tab::Library.href(pid)} class="ns-link">{ "Tất cả trong thư viện →" }</a>
                 </div>
                 { if let Some(detail) = detail {
                     html! { <p class="ns-note">{ detail }</p> }
@@ -2500,12 +2492,10 @@ mod tests {
     }
 
     #[test]
-    fn tab_paths_and_legacy_routes() {
-        use yew_router::Routable;
-        assert_eq!(Tab::Bible.legacy_route().to_path(), "/bible");
-        assert_eq!(Tab::Library.legacy_route().to_path(), "/library");
-        assert_eq!(Tab::Analytics.legacy_route().to_path(), "/analytics");
-        assert_eq!(Tab::Library.legacy_route(), Route::Library);
+    fn tab_paths() {
+        assert_eq!(Tab::Bible.href("p1"), "/channel?tab=bible&project=p1");
+        assert_eq!(Tab::Library.href(""), "/channel?tab=library");
+        assert_eq!(Tab::Analytics.href("p1"), "/channel?tab=analytics&project=p1");
     }
 
     #[test]

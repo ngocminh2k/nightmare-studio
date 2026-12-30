@@ -859,3 +859,32 @@ body { background: #0B0A0D; }
   .ns-m-head { flex-wrap: wrap; }
   .ns-m-head > * { min-width: 0; }
 }
+
+/* ---------- P6: dialog tạo tập mới ---------- */
+.ns-create-backdrop { z-index: 1001; }
+.ns-create {
+  width: min(600px, 100%); max-height: 86vh; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
+  padding: 20px; border-radius: 14px; border: 1px solid var(--line2); background: var(--ink2); color: var(--paper);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .55); box-sizing: border-box;
+}
+.ns-create-field {
+  display: flex; flex-direction: column; gap: 5px; font-family: var(--mono); font-size: 9.5px;
+  letter-spacing: .14em; text-transform: uppercase; color: var(--muted);
+}
+.ns-create-input {
+  width: 100%; box-sizing: border-box; padding: 8px 10px; font-family: var(--sans); font-size: 13px;
+  letter-spacing: 0; text-transform: none; color: var(--paper);
+}
+.ns-create-text { resize: vertical; min-height: 150px; line-height: 1.5; }
+.ns-create-err { margin: 0; color: #F7B1A6; font-size: 12px; }
+.ns-create-actions { display: flex; justify-content: flex-end; gap: 8px; }
+@media (max-width: 728px) {
+  .ns-create-backdrop { padding: 10px; }
+  .ns-create { max-height: 92vh; padding: 16px; }
+  .ns-create-actions .ns-btn { flex: 1 1 auto; justify-content: center; }
+}
+
+/* ---------- P6: base reset thay globals.css đã xoá ---------- */
+html, body { margin: 0; padding: 0; }
+button, input, select, textarea { font-family: inherit; font-size: inherit; }
+button { cursor: pointer; }

@@ -1863,20 +1863,7 @@ pub fn settings_noir_view() -> Html {
                     <div class="ns-set-fold-body">
                         <p class="ns-set-note">{ acp_sum.detail.clone() }</p>
                         { acp_body }
-                        <div class="ns-actions">
-                            <AppLink route={Route::Studio} class="ns-link">{ "Mở Agent Runtime →" }</AppLink>
-                        </div>
-                    </div>
-                </details>
-
-                <details class="ns-set-fold">
-                    <summary>
-                        <span>{ "Nhật ký LLM & job" }</span>
-                        <span class="ns-chev" aria-hidden="true">{ "›" }</span>
-                    </summary>
-                    <div class="ns-set-fold-body">
-                        <p class="ns-set-note">{ "Nhật ký gọi LLM và job trace nằm ở màn Nhật ký của giao diện cũ." }</p>
-                        <AppLink route={Route::Monitor} class="ns-link">{ "Mở Nhật ký →" }</AppLink>
+                        <p class="ns-set-note">{ "Phiên agent chạy qua MCP ở URL trên; theo dõi job/LLM bằng log của studio-server (xem mục .env & thư mục hệ thống)." }</p>
                     </div>
                 </details>
 
@@ -1958,7 +1945,6 @@ pub fn settings_noir_view() -> Html {
                 <div class="ns-seg" role="tablist" aria-label="Nhóm cài đặt">
                     { for Tab::ALL.iter().map(|t| tab_link(*t, tab, navigator.clone())) }
                 </div>
-                <AppLink route={Route::Studio} class="ns-btn ns-ghost ns-sm">{ "Giao diện cũ" }</AppLink>
             </PageHead>
             { if !notice.is_empty() {
                 html! { <p class="ns-notice" role="status">{ (*notice).clone() }</p> }
