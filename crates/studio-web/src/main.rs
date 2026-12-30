@@ -16,10 +16,10 @@ use yew::prelude::*;
 use yew_router::prelude::*;
 
 use components::app_shell::AppShell;
-use components::ui::noir::{EmptyNote, PageHead};
 use routes::Route;
 use views::analytics::AnalyticsView;
 use views::bible::BibleView;
+use views::channel::ChannelView;
 use views::episode_detail::EpisodeDetailView;
 use views::episodes::EpisodesView;
 use views::library::LibraryView;
@@ -37,12 +37,7 @@ fn switch(route: Route) -> Html {
         Route::Episodes => html! { <EpisodesView /> },
         Route::EpisodeDetail { id } => html! { <EpisodeDetailView id={id} /> },
         Route::Schedule => html! { <ScheduleNoirView /> },
-        Route::Channel => html! {
-            <>
-                <PageHead title="Kênh" sub={Some(AttrValue::from("Bible · thư viện · phân tích"))} />
-                <EmptyNote title="Kênh sẽ có ở bước tiếp theo" />
-            </>
-        },
+        Route::Channel => html! { <ChannelView /> },
         Route::Settings => html! { <SettingsView /> },
         Route::Studio => html! { <StudioView /> },
         Route::ModeA => html! { <ModeAView /> },

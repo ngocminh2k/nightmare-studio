@@ -817,6 +817,8 @@ pub struct AnalyticsPublishedVideo {
     pub publish_at: Option<String>,
     pub title: Option<String>,
     pub thumbnail_url: Option<String>,
+    pub thumbnail_variant: Option<String>,
+    pub title_variant: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1136,6 +1138,7 @@ pub struct RenderedEpisode {
     pub scene_count: Option<u64>,
     pub duration_seconds: Option<f64>,
     pub size_mb: Option<f64>,
+    pub subtitles_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

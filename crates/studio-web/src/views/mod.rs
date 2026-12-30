@@ -1,5 +1,6 @@
 pub mod analytics;
 pub mod bible;
+pub mod channel;
 pub mod control;
 pub mod episode_detail;
 pub mod episodes;
