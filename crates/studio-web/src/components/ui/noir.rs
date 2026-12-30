@@ -40,24 +40,38 @@ pub fn chip(props: &ChipProps) -> Html {
 }
 
 /// Maps an API status (+ blocked_reason) to (label, tone, dot). Pure, unit-tested.
-pub fn status_display(status: &str, blocked_reason: &str) -> (String, &'static str, bool) {
+/// Unknown values never leak raw snake_case/English — they read as "Chưa rõ".
+pub(crate) fn status_display(status: &str, blocked_reason: &str) -> (String, &'static str, bool) {
     if blocked_reason.contains("flow_quota_wait") {
         return ("Chờ quota Google Flow".to_string(), "gold", true);
     }
-    match status {
-        "discovered" => ("Mới nhận".to_string(), "muted", false),
-        "script_ready" => ("Đã có lời".to_string(), "steel", false),
-        "assets_ready" => ("Chờ ảnh".to_string(), "muted", false),
+    match status.trim() {
+        "discovered" | "queued" => ("Mới nhận".to_string(), "muted", false),
+        "script_ready" | "script_approved" | "rewritten" => ("Đã có lời".to_string(), "steel", false),
+        "storyboarded" | "assets_ready" | "generating_assets" => ("Chờ ảnh".to_string(), "muted", false),
         "assets_approved" => ("Ảnh xong".to_string(), "muted", false),
-        "awaiting_asset_review" => ("Chờ duyệt ảnh".to_string(), "gold", true),
-        "audio_ready" => ("Audio xong".to_string(), "sage", false),
+        "awaiting_asset_review" | "awaiting_images_review" => ("Chờ duyệt ảnh".to_string(), "gold", true),
+        "audio_ready" | "voice_ready" => ("Audio xong".to_string(), "sage", false),
         "awaiting_final_review" => ("Chờ bạn duyệt".to_string(), "gold", true),
         "final_approved" => ("Sẵn sàng đóng gói".to_string(), "sage", false),
-        "completed" => ("Sẵn sàng đăng".to_string(), "sage", false),
+        "completed" | "scheduled" => ("Sẵn sàng đăng".to_string(), "sage", false),
         "published" => ("Đã đăng".to_string(), "sage", false),
         "failed" | "error" => ("Lỗi".to_string(), "ember", true),
+        "cancelled" | "canceled" | "archived" => ("Đã huỷ".to_string(), "muted", false),
+        "awaiting_script_review" | "script_review" => ("Chờ duyệt lời".to_string(), "gold", true),
+        "running" | "processing" | "in_progress" => ("Đang chạy".to_string(), "steel", false),
         "" => ("Chưa rõ".to_string(), "muted", false),
-        other => (other.to_string(), "muted", false),
+        _ => ("Chưa rõ".to_string(), "muted", false),
+    }
+}
+
+/// Vietnamese label for a production mode key (`flow`/`code`/`gemini`).
+pub(crate) fn mode_label(mode: &str) -> &'static str {
+    match mode.trim() {
+        "flow" => "Mode A · Flow",
+        "code" => "Mode B · Code",
+        "gemini" => "Mode C · Gemini",
+        _ => "—",
     }
 }
 
@@ -223,12 +237,33 @@ mod tests {
     }
 
     #[test]
+    fn status_dictionary_never_leaks_raw_api_codes() {
+        let statuses = [
+            "discovered", "queued", "script_ready", "script_approved", "rewritten",
+            "storyboarded", "assets_ready", "generating_assets", "assets_approved",
+            "awaiting_asset_review", "awaiting_images_review", "audio_ready", "voice_ready",
+            "awaiting_final_review", "final_approved", "completed", "scheduled", "published",
+            "failed", "error", "cancelled", "archived", "awaiting_script_review", "running",
+        ];
+        for status in statuses {
+            let (label, _, _) = status_display(status, "");
+            assert_ne!(label, status, "{status}");
+            assert!(!label.contains("_"), "{status} -> {label}");
+            assert_ne!(label, "Chưa rõ", "{status} must be mapped");
+        }
+    }
+
+    #[test]
     fn status_display_fallback_and_blocked_reason() {
         assert_eq!(status_display("", ""), ("Chưa rõ".to_string(), "muted", false));
         assert_eq!(
             status_display("weird_status", ""),
-            ("weird_status".to_string(), "muted", false)
+            ("Chưa rõ".to_string(), "muted", false)
         );
+        assert_eq!(mode_label("flow"), "Mode A · Flow");
+        assert_eq!(mode_label("code"), "Mode B · Code");
+        assert_eq!(mode_label("gemini"), "Mode C · Gemini");
+        assert_eq!(mode_label("other"), "—");
         assert_eq!(
             status_display("audio_ready", "flow_quota_wait: retry in 5m"),
             ("Chờ quota Google Flow".to_string(), "gold", true)

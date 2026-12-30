@@ -134,3 +134,43 @@ và test integration sẵn có.
 - Bàn phím: Tab tới mọi nút; `A`/`R` trong Review; focus ring ember rõ ràng.
 - 360px và 1440px không vỡ layout; spine cuộn ngang trên màn hẹp.
 - Toàn bộ chức năng cũ vẫn gọi được (dựng tập, duyệt, chạy job, sửa cron, OAuth, kill switch).
+
+
+## 8. Trạng thái triển khai (2026-12-31)
+
+P0–P5 đã xong trên nhánh `feat/auto-production-scheduler`. Giao diện noir thay thế toàn bộ thanh
+điều hướng cũ; giao diện legacy vẫn biên dịch và mở được.
+
+| Màn | Route | File | Ghi chú |
+|---|---|---|---|
+| Tổng quan | `/` | `views/overview.rs` | Hero tiến trình, việc cần xử lý, nhịp hôm nay, KPI, tập gần đây |
+| Tập | `/episodes` | `views/episodes.rs` | Tìm kiếm, lọc trạng thái/mode, phân trang; nút "＋ Tập mới" mở `/mode-a` |
+| Tập chi tiết | `/episodes/:id` | `views/episode_detail.rs` | 6 tab: Tổng quan · Storyboard · Ảnh · Video · Giọng đọc · QC |
+| Lịch | `/schedule` | `views/schedule_noir.rs` | Mode A/B/C, nhịp đăng, sửa cron, chờ đăng/sẵn sàng/đã đăng |
+| Kênh | `/channel` | `views/channel.rs` | Tab `?tab=bible` / `library` / `analytics` (mặc định `bible`) |
+| Cài đặt | `/settings` | `views/settings_noir.rs` | Tab `?tab=nguon` / `youtube` / `ngansach` / `nangcao` |
+| Khung chung | — | `components/app_shell.rs`, `styles/noir.css` | TopBar + Ctrl+K, palette, skip link, focus ring |
+| Nguyên thuỷ UI | — | `components/ui/noir.rs` | `status_display` (từ điển trạng thái §4), `StatusChip`, `PageHead`, `EmptyNote`, `LoadingNote`, `ErrorNote` |
+
+### Chuyển hướng route cũ (client-side, `routes::redirect_for`)
+
+- `/review` → `/episodes`
+- `/bible` → `/channel?tab=bible`
+- `/library` → `/channel?tab=library`
+- `/analytics` → `/channel?tab=analytics`
+- `/studio`, `/monitor`, `/mode-a` **không chuyển hướng** — giữ nguyên màn legacy để còn đủ chức năng
+  (liên kết từ Cài đặt › Nâng cao và nút "＋ Tập mới" ở Tập).
+
+### Giới hạn cố ý (ceiling)
+
+- **Ctrl+K chỉ là palette tối giản**: 5 màn hình + tối đa 6 tập gần đây từ `/api/control`, lọc theo
+  tiêu đề/gợi ý (không bỏ dấu tiếng Việt — gõ đúng dấu hoặc tiếng Anh trong tiêu đề). Không có
+  điều hướng phím mũi tên; Enter mở kết quả đầu tiên, Esc đóng. Nâng cấp khi cần: thêm lệnh hành động
+  (dừng pipeline, chạy mode) và fuzzy match có bỏ dấu.
+- **Sức khoẻ service trong Cài đặt là "đã cấu hình" (đọc env), không probe live** — muốn probe thật
+  thì thêm endpoint health tổng hợp ở `studio-server`.
+- **Màn legacy** (`/studio`, `/monitor`, `/mode-a`) vẫn dùng CSS/cấu trúc cũ, không áp dụng đầy đủ
+  tiêu chuẩn a11y/noir của P5.
+- **Nhãn trạng thái** đi qua `noir::status_display`; giá trị API lạ hiển thị "Chưa rõ" thay vì lộ
+  mã snake_case/tiếng Anh. Một số chuỗi kỹ thuật tự do từ server (log, `detail` của bucket, thông
+  báo lỗi) vẫn hiển thị nguyên văn.

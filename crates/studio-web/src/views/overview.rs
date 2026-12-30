@@ -94,7 +94,7 @@ fn stage_label(step: &str, fallback: Option<&str>) -> String {
         "video" => "Video".to_string(),
         "assemble" => "Dựng final".to_string(),
         "package" => "Đóng gói".to_string(),
-        other => other.replace('_', " "),
+        _ => "Khác".to_string(),
     }
 }
 
@@ -283,7 +283,27 @@ pub(crate) fn humanize_blocker(reason: &str, now_secs: i64) -> Option<String> {
             )
         });
     }
-    Some(raw.to_string())
+    let lower = raw.to_ascii_lowercase();
+    let label = if lower.starts_with("starting_frame_unavailable") {
+        "Thiếu ảnh khởi đầu"
+    } else if lower.starts_with("missing_scene_spec") {
+        "Thiếu đặc tả scene"
+    } else if lower.starts_with("gemini_missing_asset") {
+        "Thiếu tệp đầu vào Gemini"
+    } else if lower.starts_with("gemini_quota") {
+        "Chờ quota Gemini"
+    } else if lower.starts_with("gemini_contract") {
+        "Lỗi hợp đồng Gemini"
+    } else if lower.starts_with("manual_hold") {
+        "Đang giữ thủ công"
+    } else if lower.starts_with("manual_media_required") {
+        "Cần xử lý media thủ công"
+    } else if lower.contains("failed") {
+        "Tập đang ở trạng thái lỗi"
+    } else {
+        "Đang chờ xử lý tự động"
+    };
+    Some(label.to_string())
 }
 
 fn in_pipeline_count(counts: &HashMap<String, u64>) -> u64 {
@@ -787,7 +807,7 @@ pub fn overview_view() -> Html {
     let rhythm = html! {
         <section class="ns-card ns-card-pad" aria-label="Nhịp hôm nay">
             <div class="ns-section-head">
-                <h3 class="ns-h2">{ "Nhịp hôm nay" }</h3>
+                <h2 class="ns-h2">{ "Nhịp hôm nay" }</h2>
                 <span class="ns-eyebrow">{ tz_label }</span>
             </div>
             <div class="ns-ruler" aria-hidden="true">
@@ -851,7 +871,7 @@ pub fn overview_view() -> Html {
             awaiting_asset,
             "ns-gold",
             format!("{awaiting_asset} tập chờ duyệt ảnh"),
-            "Starting frame cần ok",
+            "Ảnh khởi đầu cần duyệt",
             "/episodes?trangthai=awaiting_asset_review",
         ));
     }
@@ -876,7 +896,7 @@ pub fn overview_view() -> Html {
     let attention = html! {
         <section class="ns-card ns-card-pad" aria-label="Cần bạn xử lý">
             <div class="ns-section-head">
-                <h3 class="ns-h2">{ "Cần bạn xử lý" }</h3>
+                <h2 class="ns-h2">{ "Cần bạn xử lý" }</h2>
                 { if attn_total > 0 {
                     html! { <Chip tone="ember">{ attn_total }</Chip> }
                 } else {
@@ -945,7 +965,7 @@ pub fn overview_view() -> Html {
     let recent_card = html! {
         <section class="ns-card ns-card-pad" aria-label="Tập gần đây">
             <div class="ns-section-head">
-                <h3 class="ns-h2">{ "Tập gần đây" }</h3>
+                <h2 class="ns-h2">{ "Tập gần đây" }</h2>
                 <a class="ns-link" href="/episodes">{ format!("Xem tất cả {episode_count} tập →") }</a>
             </div>
             { if recent.is_empty() {
@@ -968,7 +988,7 @@ pub fn overview_view() -> Html {
                         { for recent.iter().map(|ep| {
                             let mode_raw = ep.production_mode.as_deref().unwrap_or("");
                             let (chip_label, tone) = mode_visual(mode_raw);
-                            let mode_txt = if mode_raw.is_empty() { "—" } else { mode_raw };
+                            let mode_txt = mode_short_name(mode_raw);
                             let (pct, bar_cls, prog_text) = if ep.status == "published" {
                                 let when = ep
                                     .youtube
@@ -1038,6 +1058,7 @@ pub fn overview_view() -> Html {
 
     html! {
         <>
+            <h1 class="ns-sr">{ "Tổng quan" }</h1>
             { for errors.iter().map(|e| html! { <ErrorNote message={AttrValue::from(e.clone())} /> }) }
             { if !action_error.is_empty() {
                 html! { <ErrorNote message={(*action_error).clone()} /> }
@@ -1153,7 +1174,7 @@ mod tests {
         assert_eq!(humanize_blocker("", now), None);
         assert_eq!(
             humanize_blocker("some raw reason", now).as_deref(),
-            Some("some raw reason")
+            Some("Đang chờ xử lý tự động")
         );
     }
 
@@ -1162,7 +1183,20 @@ mod tests {
         assert_eq!(stage_label("rewrite", None), "Viết lời");
         assert_eq!(stage_label("assemble", None), "Dựng final");
         assert_eq!(stage_label("video", Some("Video")), "Video");
-        assert_eq!(stage_label("my_step", None), "my step");
+        assert_eq!(stage_label("my_step", None), "Khác");
+        assert_eq!(
+            humanize_blocker("starting_frame_unavailable: scene 4", 0).as_deref(),
+            Some("Thiếu ảnh khởi đầu")
+        );
+        assert_eq!(humanize_blocker("gemini_quota", 0).as_deref(), Some("Chờ quota Gemini"));
+        assert_eq!(
+            humanize_blocker("missing_scene_spec", 0).as_deref(),
+            Some("Thiếu đặc tả scene")
+        );
+        assert_eq!(
+            humanize_blocker("episode status is failed", 0).as_deref(),
+            Some("Tập đang ở trạng thái lỗi")
+        );
         assert_eq!(stage_class("done"), "ns-done");
         assert_eq!(stage_class("current"), "ns-active");
         assert_eq!(stage_class("failed"), "ns-blocked");

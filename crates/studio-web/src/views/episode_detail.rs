@@ -347,7 +347,7 @@ fn gate_label(gate: &str) -> &str {
         "assets" => "Storyboard · Ảnh",
         "final" => "Bản cuối",
         "operator_feedback" => "Góp ý vận hành",
-        other => other,
+        _ => "Cổng khác",
     }
 }
 
@@ -355,7 +355,7 @@ fn decision_label(decision: &str) -> &str {
     match decision {
         "approved" => "Đã duyệt",
         "changes_requested" => "Yêu cầu sửa",
-        other => other,
+        _ => "Quyết định khác",
     }
 }
 
@@ -1662,7 +1662,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                                 { for list.iter().map(|c| {
                                     let mut parts: Vec<String> = Vec::new();
                                     if let Some(h) = c.diagnosis.health.as_deref().filter(|s| !s.trim().is_empty()) {
-                                        parts.push(format!("Sức khoẻ: {h}"));
+                                        parts.push(format!("Sức khoẻ: {}", crate::views::channel::health_display(Some(h)).0));
                                     }
                                     if let Some(a) = c.diagnosis.recommended_action.as_deref().filter(|s| !s.trim().is_empty()) {
                                         parts.push(format!("Đề xuất: {a}"));
@@ -1841,7 +1841,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                     { if let Some(text) = &human_blocker {
                         html! {
                             <li>
-                                <span>{ "Blocker" }</span>
+                                <span>{ "Lý do chặn" }</span>
                                 <b class="ns-warn ns-kv-wrap">{ text.clone() }</b>
                             </li>
                         }
@@ -1999,10 +1999,10 @@ mod tests {
         assert_eq!(gate_label("script"), "Kịch bản");
         assert_eq!(gate_label("assets"), "Storyboard · Ảnh");
         assert_eq!(gate_label("final"), "Bản cuối");
-        assert_eq!(gate_label("custom"), "custom");
+        assert_eq!(gate_label("custom"), "Cổng khác");
         assert_eq!(decision_label("approved"), "Đã duyệt");
         assert_eq!(decision_label("changes_requested"), "Yêu cầu sửa");
-        assert_eq!(decision_label("other"), "other");
+        assert_eq!(decision_label("other"), "Quyết định khác");
 
         assert_eq!(log_tone("blocked", "Flow quota"), "ns-warn");
         assert_eq!(log_tone("quality_gate", "Quality gate pass 8.4"), "ns-ok");

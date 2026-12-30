@@ -15,7 +15,9 @@ use yew_router::prelude::{use_navigator, Navigator};
 
 use crate::api::{patch_json, post_empty_json, post_json, use_query_param, use_resource};
 use crate::components::app_shell::AppLink;
-use crate::components::ui::noir::{Chip, EmptyNote, ErrorNote, LoadingNote, PageHead, StatusChip};
+use crate::components::ui::noir::{
+    status_display, Chip, EmptyNote, ErrorNote, LoadingNote, PageHead, StatusChip,
+};
 use crate::format::{format_vn_int, stamp};
 use crate::routes::Route;
 use crate::types::{
@@ -230,14 +232,14 @@ fn frame_tone(index: usize) -> &'static str {
 
 fn role_label(ch: &Character) -> String {
     if ch.is_protagonist {
-        return "Protagonist".to_string();
+        return "Nhân vật chính".to_string();
     }
     if ch.is_primary_antagonist {
-        return "Antagonist".to_string();
+        return "Phản diện".to_string();
     }
     match ch.role.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(role) => humanize_key(role),
-        None => "Supporting".to_string(),
+        None => "Phụ".to_string(),
     }
 }
 
@@ -396,7 +398,8 @@ fn youtube_mode_label(raw: &str) -> String {
     match trimmed.to_ascii_lowercase().as_str() {
         "manual approval required" | "manual" => "Duyệt thủ công".to_string(),
         "auto" | "auto publish" | "automatic" => "Tự động đăng".to_string(),
-        _ => humanize_key(trimmed),
+        "semi_auto" | "semi-auto" | "semi auto" => "Bán tự động".to_string(),
+        _ => "Chưa rõ".to_string(),
     }
 }
 
@@ -406,7 +409,7 @@ fn privacy_display(raw: &str) -> (String, &'static str) {
         "private" => ("Riêng tư".to_string(), "muted"),
         "unlisted" => ("Không công khai".to_string(), "gold"),
         "" => ("—".to_string(), "muted"),
-        other => (humanize_key(other), "muted"),
+        _ => ("Chưa rõ".to_string(), "muted"),
     }
 }
 
@@ -429,11 +432,15 @@ fn variants_label(thumbnail: Option<&str>, title: Option<&str>) -> String {
 }
 
 fn category_label(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        "general".to_string()
-    } else {
-        humanize_key(trimmed)
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "general" => "Chung".to_string(),
+        "cadence" => "Nhịp đăng".to_string(),
+        "content_strategy" => "Chiến lược nội dung".to_string(),
+        "packaging" => "Đóng gói".to_string(),
+        "retention" => "Giữ chân".to_string(),
+        "needs_hook_fix" => "Cần sửa hook".to_string(),
+        "low_distribution" => "Phân phối yếu".to_string(),
+        _ => "Khác".to_string(),
     }
 }
 
@@ -454,7 +461,7 @@ fn verdict_display(raw: &str) -> (String, &'static str) {
         "warn" | "warning" | "needs_work" | "revise" => ("Cần chỉnh".to_string(), "gold"),
         "fail" | "failed" | "reject" | "rejected" => ("Chưa đạt".to_string(), "ember"),
         "" => ("—".to_string(), "muted"),
-        other => (humanize_key(other), "muted"),
+        _ => ("Chưa rõ".to_string(), "muted"),
     }
 }
 
@@ -464,7 +471,7 @@ fn decision_type_label(raw: &str) -> String {
         "strategy_update" => "Cập nhật chiến lược".to_string(),
         "packaging_update" => "Cập nhật đóng gói".to_string(),
         "retention_directive" => "Điều chỉnh giữ chân".to_string(),
-        other => humanize_key(other),
+        _ => "Quyết định khác".to_string(),
     }
 }
 
@@ -475,11 +482,11 @@ fn state_label(raw: &str) -> (String, &'static str) {
         "monitoring" => ("Đang theo dõi".to_string(), "steel"),
         "partial" | "pending" | "waiting" => ("Đang chờ".to_string(), "gold"),
         "error" | "failed" | "unavailable" => ("Lỗi".to_string(), "ember"),
-        other => (humanize_key(other), "muted"),
+        _ => ("Chưa rõ".to_string(), "muted"),
     }
 }
 
-fn health_display(health: Option<&str>) -> (String, &'static str) {
+pub(crate) fn health_display(health: Option<&str>) -> (String, &'static str) {
     let Some(raw) = health.map(str::trim).filter(|s| !s.is_empty()) else {
         return ("—".to_string(), "muted");
     };
@@ -489,7 +496,7 @@ fn health_display(health: Option<&str>) -> (String, &'static str) {
         "needs_hook_fix" => ("Cần sửa hook".to_string(), "ember"),
         "healthy" | "good" | "ok" | "strong" => ("Tốt".to_string(), "sage"),
         "critical" | "bad" | "poor" => ("Kém".to_string(), "ember"),
-        other => (humanize_key(other), "muted"),
+        _ => ("Chưa rõ".to_string(), "muted"),
     }
 }
 
@@ -534,7 +541,7 @@ fn production_mode_label(mode: &str) -> String {
         "code" => "Mode B · Code".to_string(),
         "gemini" => "Gemini".to_string(),
         "" => "—".to_string(),
-        other => humanize_key(other),
+        _ => "Mode khác".to_string(),
     }
 }
 
@@ -1663,7 +1670,7 @@ fn render_library(data: &LibraryPayload, off: i64) -> Html {
                                     >
                                         <b>{ &ep.title }</b>
                                     </AppLink>
-                                    <span>{ format!("{} · {}", short_id(&ep.id), humanize_key(ep.status.as_str())) }</span>
+                                    <span>{ format!("{} · {}", short_id(&ep.id), status_display(ep.status.as_str(), "").0) }</span>
                                 </span>
                                 <span class="ns-c-status">
                                     <StatusChip status={AttrValue::from(ep.status.clone())} />
@@ -2167,7 +2174,7 @@ fn render_analytics(data: &AnalyticsPayload, ctx: &AnalyticsCtx, off: i64) -> Ht
                                         }}
                                         { if let Some(url) = watch {
                                             html! {
-                                                <a class="ns-ext" href={url.to_string()} target="_blank" rel="noopener noreferrer" title="Mở trên YouTube">{"↗"}</a>
+                                                <a class="ns-ext" href={url.to_string()} target="_blank" rel="noopener noreferrer" title="Mở trên YouTube" aria-label="Mở trên YouTube (tab mới)">{"↗"}</a>
                                             }
                                         } else {
                                             html! {}
@@ -2564,13 +2571,13 @@ mod tests {
     #[test]
     fn role_labels_follow_flags_then_role_text() {
         let mut ch = Character::default();
-        assert_eq!(role_label(&ch), "Supporting");
+        assert_eq!(role_label(&ch), "Phụ");
         ch.role = Some("người_trung_gian".to_string());
         assert_eq!(role_label(&ch), "người trung gian");
         ch.is_primary_antagonist = true;
-        assert_eq!(role_label(&ch), "Antagonist");
+        assert_eq!(role_label(&ch), "Phản diện");
         ch.is_protagonist = true;
-        assert_eq!(role_label(&ch), "Protagonist");
+        assert_eq!(role_label(&ch), "Nhân vật chính");
     }
 
     #[test]
@@ -2700,7 +2707,7 @@ mod tests {
     fn youtube_privacy_and_variant_labels() {
         assert_eq!(youtube_mode_label("manual approval required"), "Duyệt thủ công");
         assert_eq!(youtube_mode_label(""), "Chưa rõ");
-        assert_eq!(youtube_mode_label("semi_auto"), "semi auto");
+        assert_eq!(youtube_mode_label("semi_auto"), "Bán tự động");
         assert_eq!(privacy_display("public"), ("Công khai".to_string(), "sage"));
         assert_eq!(privacy_display("unlisted"), ("Không công khai".to_string(), "gold"));
         assert_eq!(privacy_display("private"), ("Riêng tư".to_string(), "muted"));
@@ -2711,8 +2718,8 @@ mod tests {
 
     #[test]
     fn learnings_categories_and_tones() {
-        assert_eq!(category_label(""), "general");
-        assert_eq!(category_label("needs_hook_fix"), "needs hook fix");
+        assert_eq!(category_label(""), "Chung");
+        assert_eq!(category_label("needs_hook_fix"), "Cần sửa hook");
         assert_eq!(category_tone("cadence"), "steel");
         assert_eq!(category_tone("content_strategy"), "violet");
         assert_eq!(category_tone("packaging"), "gold");
@@ -2730,7 +2737,7 @@ mod tests {
         assert_eq!(decision_type_label(""), "Quyết định");
         assert_eq!(state_label("monitoring"), ("Đang theo dõi".to_string(), "steel"));
         assert_eq!(state_label("ok").0, "Ổn");
-        assert_eq!(state_label("weird_state").0, "weird state");
+        assert_eq!(state_label("weird_state").0, "Chưa rõ");
         assert_eq!(health_display(Some("monitoring")), ("Đang theo dõi".to_string(), "steel"));
         assert_eq!(health_display(Some("needs_hook_fix")), ("Cần sửa hook".to_string(), "ember"));
         assert_eq!(health_display(Some("low_distribution")), ("Phân phối yếu".to_string(), "gold"));

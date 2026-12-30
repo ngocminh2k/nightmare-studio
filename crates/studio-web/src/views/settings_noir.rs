@@ -534,6 +534,16 @@ fn flow_active_and_total(flow: Option<&FlowAccountsState>) -> (String, String) {
     (active, total)
 }
 
+fn flow_account_status(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ready" | "ok" | "active" => "Sẵn sàng",
+        "blocked" | "throttled" | "hold" => "Bị chặn",
+        "missing" | "no_project" | "unconfigured" => "Thiếu project",
+        "expired" => "Hết hạn",
+        _ => "Khác",
+    }
+}
+
 /// (label, tone, is_active) cho từng tài khoản Google Flow — chỉ đọc.
 fn flow_account_chips(flow: Option<&FlowAccountsState>) -> Vec<(String, &'static str, bool)> {
     let Some(f) = flow else {
@@ -554,7 +564,7 @@ fn flow_account_chips(flow: Option<&FlowAccountsState>) -> Vec<(String, &'static
                     let label = if status.trim().is_empty() {
                         a.label.clone()
                     } else {
-                        format!("{} · {}", a.label, status.trim())
+                        format!("{} · {}", a.label, flow_account_status(&status))
                     };
                     (label, if is_active { "sage" } else { "muted" }, is_active)
                 })
@@ -2475,7 +2485,7 @@ mod tests {
         );
         let chips = flow_account_chips(Some(&flow));
         assert_eq!(chips.len(), 2);
-        assert_eq!(chips[0], ("Account 1 · ready".to_string(), "muted", false));
+        assert_eq!(chips[0], ("Account 1 · Sẵn sàng".to_string(), "muted", false));
         assert_eq!(chips[1], ("Account 2".to_string(), "sage", true));
         assert_eq!(flow_active_and_total(None), ("—".to_string(), "—".to_string()));
         assert!(flow_account_chips(None).is_empty());

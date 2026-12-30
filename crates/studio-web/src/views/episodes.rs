@@ -11,7 +11,7 @@ use web_sys::HtmlInputElement;
 use crate::api::{use_query_param, use_resource};
 use crate::components::app_shell::AppLink;
 use crate::components::ui::noir::{
-    status_display, Chip, EmptyNote, ErrorNote, LoadingNote, PageHead, StatusChip,
+    mode_label, status_display, Chip, EmptyNote, ErrorNote, LoadingNote, PageHead, StatusChip,
 };
 use crate::format::format_vn_int;
 use crate::routes::Route;
@@ -423,7 +423,7 @@ pub fn episodes_view() -> Html {
     let head = html! {
         <PageHead title="Tập" sub={Some(AttrValue::from(sub))}>
             <a class="ns-btn ns-ghost" href="/mode-a">{ "Nhập truyện" }</a>
-            <a class="ns-btn ns-primary" href="/mode-a">{ "＋ Tập mới" }</a>
+            <a class="ns-btn ns-primary" href="/mode-a" aria-label="Tạo tập mới (Mode A)">{ "＋ Tập mới" }</a>
         </PageHead>
     };
 
@@ -551,7 +551,7 @@ pub fn episodes_view() -> Html {
     let rows = filtered[start..end].iter().map(|ep| {
         let mode_raw = ep.production_mode.as_deref();
         let (chip_label, tone) = mode_chip(mode_raw);
-        let mode_txt = mode_raw.filter(|s| !s.is_empty()).unwrap_or("—");
+        let mode_txt = mode_label(mode_raw.unwrap_or(""));
         let (pct, bar_cls, prog_text) = percent_for(ep, off);
         let date = parse_iso_epoch_secs(&ep.updated_at)
             .map(|e| ddmm_local(e, off))

@@ -192,7 +192,8 @@ pub(crate) fn gate_text(gate: &AutomationGate) -> Option<String> {
     match code {
         Some("pipeline_busy") => Some("Pipeline khác đang chạy — tự chạy khi xong".to_string()),
         Some("flow_quota_wait") => Some("Chờ quota Google Flow".to_string()),
-        _ => detail.map(str::to_string).or_else(|| code.map(str::to_string)),
+        Some(c) => detail.map(str::to_string).or_else(|| Some(gate_label(c).to_string())),
+        None => detail.map(str::to_string),
     }
 }
 
@@ -227,7 +228,7 @@ fn run_now_verdict(value: &Value) -> Result<String, String> {
         return Ok("Đã bắt đầu chạy ngay.".to_string());
     }
     let reason = gate_code
-        .map(|c| format!("{} ({c})", gate_label(c)))
+        .map(|c| gate_label(c).to_string())
         .unwrap_or_else(|| "Cổng đang chặn".to_string());
     let detail = gate
         .and_then(|g| g.get("detail"))
@@ -282,7 +283,8 @@ pub(crate) fn mode_next_text(
 pub(crate) fn cadence_line(c: &CadenceRaw) -> (String, String) {
     let label = match c.cadence.as_deref().map(str::trim) {
         None | Some("") | Some("1_episode_per_day") => "1 tập mỗi ngày".to_string(),
-        Some(other) => other.replace('_', " "),
+        Some(other) if !other.is_empty() => other.replace('_', " "),
+        _ => "1 tập mỗi ngày".to_string(),
     };
     let hour = c.publish_hour_vn.unwrap_or(17).min(23);
     let minute = c.publish_minute_vn.unwrap_or(0).min(59);
@@ -396,7 +398,8 @@ pub(crate) fn active_task_note(item: &ScheduleItem) -> Option<(String, bool)> {
             Some(("đang chuẩn bị YouTube…".to_string(), false))
         }
         Some(other) if !matches!(other, "done" | "succeeded" | "completed") => {
-            Some((format!("YouTube: {other}"), false))
+            let _ = other;
+            Some(("Đang xử lý YouTube…".to_string(), false))
         }
         _ => None,
     }
@@ -427,7 +430,7 @@ pub(crate) fn last_run_line(last: &AutomationLastRun, off: i64) -> Option<String
         "failed" => "Thất bại",
         "running" => "Đang chạy",
         "waiting" => "Đang chờ",
-        other => other,
+        _ => "Đã chạy",
     };
     let when = last
         .finished_at
@@ -1117,9 +1120,9 @@ pub fn schedule_noir_view() -> Html {
                 {
                     Ok(_) => {
                         notice.set(if privacy_val == "public" {
-                            "Đã gửi lệnh tự chuẩn bị SEO/Thumb (nếu thiếu) & đăng Public ngay lên YouTube.".to_string()
+                            "Đã gửi lệnh tự chuẩn bị SEO/Thumb (nếu thiếu) & đăng công khai ngay lên YouTube.".to_string()
                         } else if privacy_val == "unlisted" {
-                            "Đã gửi lệnh upload Unlisted lên YouTube (đang chạy nền).".to_string()
+                            "Đã gửi lệnh upload không công khai lên YouTube (đang chạy nền).".to_string()
                         } else {
                             format!(
                                 "Đã gửi lệnh upload & hẹn giờ {publish_hour:02}:00 VN lên YouTube (đang chạy nền)."
@@ -1659,8 +1662,8 @@ pub fn schedule_noir_view() -> Html {
                                         "Đang upload…"
                                     } else {
                                         match sel_privacy.as_str() {
-                                            "public" => "Tải lên & Public",
-                                            "unlisted" => "Tải lên Unlisted",
+                                            "public" => "Tải lên & công khai",
+                                            "unlisted" => "Tải lên không công khai",
                                             _ => "Tải lên YouTube",
                                         }
                                     };
@@ -1682,8 +1685,8 @@ pub fn schedule_noir_view() -> Html {
                                                 onchange={on_priv_change}
                                             >
                                                 <option value="private" selected={sel_privacy == "private"}>{ format!("Hẹn giờ {publish_hour:02}:00") }</option>
-                                                <option value="public" selected={sel_privacy == "public"}>{ "Public ngay" }</option>
-                                                <option value="unlisted" selected={sel_privacy == "unlisted"}>{ "Unlisted" }</option>
+                                                <option value="public" selected={sel_privacy == "public"}>{ "Công khai ngay" }</option>
+                                                <option value="unlisted" selected={sel_privacy == "unlisted"}>{ "Không công khai" }</option>
                                             </select>
                                             <button
                                                 type="button"
@@ -1768,14 +1771,8 @@ fn current_episode_html(ep: &AutomationCurrentEpisode, now: i64) -> Html {
     let pct_text = progress_percent(ep.progress.as_ref())
         .map(|p| format!("{:.0}%", p.clamp(0.0, 100.0)))
         .unwrap_or_else(|| "—".to_string());
+    // Always use the Vietnamese dictionary; server `status_label` is English ("Assets Approved").
     let (label, _, _) = status_display(&ep.status, ep.blocked_reason.as_deref().unwrap_or(""));
-    let label = ep
-        .status_label
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or(label);
     html! {
         <>
             <b><a class="ns-m-ep" href={href.clone()}>{ &ep.title }</a></b>
@@ -1925,7 +1922,7 @@ mod tests {
             detail: None,
             retry_at: None,
         };
-        assert_eq!(gate_text(&code_only).as_deref(), Some("kill_switch"));
+        assert_eq!(gate_text(&code_only).as_deref(), Some("Kill switch đang bật"));
         assert_eq!(gate_text(&AutomationGate::default()), None);
     }
 
@@ -2013,6 +2010,13 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(active_task_note(&item), None);
+        item.active_task = Some(crate::types::ScheduleActiveTask {
+            state: Some("weird_state".to_string()),
+            ..Default::default()
+        });
+        let note = active_task_note(&item).expect("note");
+        assert_eq!(note.0, "Đang xử lý YouTube…");
+        assert!(!note.0.contains("weird_state"));
     }
 
     #[test]
@@ -2046,6 +2050,11 @@ mod tests {
         };
         assert_eq!(last_run_line(&waiting, 420).as_deref(), Some("Lần chạy trước: Đang chờ"));
         assert_eq!(last_run_line(&AutomationLastRun::default(), 420), None);
+        let unknown = AutomationLastRun {
+            status: Some("cancelled".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(last_run_line(&unknown, 420).as_deref(), Some("Lần chạy trước: Đã chạy"));
     }
 
     #[test]
