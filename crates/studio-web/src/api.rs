@@ -32,13 +32,17 @@ impl std::fmt::Display for ApiError {
 async fn read_error(response: &Response) -> String {
     let status = response.status();
     if let Ok(body) = response.json::<Value>().await {
-        if let Some(detail) = body.get("detail") {
-            if let Some(s) = detail.as_str() {
-                return s.to_string();
-            }
-            if detail.is_array() {
-                if let Ok(serialized) = serde_json::to_string(detail) {
-                    return serialized;
+        for key in ["detail", "message", "error"] {
+            if let Some(detail) = body.get(key) {
+                if let Some(s) = detail.as_str() {
+                    if !s.trim().is_empty() {
+                        return s.to_string();
+                    }
+                }
+                if detail.is_array() {
+                    if let Ok(serialized) = serde_json::to_string(detail) {
+                        return serialized;
+                    }
                 }
             }
         }
@@ -83,6 +87,23 @@ pub async fn post_json<B: Serialize, T: DeserializeOwned>(
     let payload =
         serde_json::to_string(body).map_err(|err| format!("Không mã hoá được payload: {err}"))?;
     let response = Request::post(&api_path(path))
+        .header("content-type", "application/json")
+        .cache(RequestCache::NoStore)
+        .body(payload)
+        .map_err(|err| format!("Không tạo được yêu cầu HTTP: {err}"))?
+        .send()
+        .await
+        .map_err(|err| format!("Không gọi được API: {err}"))?;
+    parse_response(response).await
+}
+
+pub async fn put_json<B: Serialize, T: DeserializeOwned>(
+    path: &str,
+    body: &B,
+) -> Result<T, String> {
+    let payload =
+        serde_json::to_string(body).map_err(|err| format!("Không mã hoá được payload: {err}"))?;
+    let response = Request::put(&api_path(path))
         .header("content-type", "application/json")
         .cache(RequestCache::NoStore)
         .body(payload)

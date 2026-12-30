@@ -135,7 +135,7 @@ pub async fn quota_worker_tick(
         }
     }
 
-    let Ok(_guard) = state.pipeline_guard.try_lock() else {
+    let Some(lease) = state.try_lock_pipeline("") else {
         return false;
     };
     let Ok(episodes) = state.repository.list_episodes(None) else {
@@ -148,6 +148,7 @@ pub async fn quota_worker_tick(
         return false;
     };
 
+    lease.set_episode(&ep_id);
     match state.production.resume(&ep_id, true).await {
         Ok(_) => {
             tracing::info!(episode_id = %ep_id, "quota worker resumed episode");

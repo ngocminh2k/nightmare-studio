@@ -3,7 +3,7 @@
 //! Nút "Tạo video Mode C" ở Control gọi endpoint này: server tạo tập
 //! (`production_mode="gemini"`) rồi chạy pipeline **nền**
 //! rewrite → storyboard → assets → audio → video → assemble → quality gate.
-//! Mode C dừng ở `awaiting_final_review`, không tự publish (D-140).
+//! Với `approve_all=true` Mode C tự duyệt final → `final_approved` và chỉ publish khi auto-publish bật.
 
 use serde::{Deserialize, Serialize};
 

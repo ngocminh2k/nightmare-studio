@@ -4372,6 +4372,15 @@ impl JobRunner {
                 )
                 .await?;
             }
+            let non_empty_env = |key: &str| {
+                std::env::var(key)
+                    .ok()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+            };
+            let access_token = non_empty_env("NIGHTMARE_YOUTUBE_ACCESS_TOKEN");
+            let api_base = non_empty_env("NIGHTMARE_YOUTUBE_API_BASE");
+            let upload_base = non_empty_env("NIGHTMARE_YOUTUBE_UPLOAD_BASE");
             let receipt = publish_episode_to_youtube(
                 ep_id,
                 &out_dir,
@@ -4381,15 +4390,15 @@ impl JobRunner {
                 "private",
                 None,
                 Some(publish_hour_vn),
+                access_token.as_deref(),
                 None,
-                None,
-                None,
-                None,
+                api_base.as_deref(),
+                upload_base.as_deref(),
             )
             .await?;
             let vid_id = str_of(&receipt, "youtube_video_id");
             let pub_at = str_of(&receipt, "publish_at");
-            let _ = self.repository.transition_episode(
+            self.repository.transition_episode(
                 ep_id,
                 EpisodeStatus::Published.as_str(),
                 &format!("Scheduled on YouTube ({vid_id}) for {pub_at}"),
@@ -4400,7 +4409,7 @@ impl JobRunner {
             return Ok(Value::Object(out));
         }
 
-        let _ = self.repository.transition_episode(
+        self.repository.transition_episode(
             ep_id,
             EpisodeStatus::Published.as_str(),
             "Marked published; connect a YouTube provider to upload",

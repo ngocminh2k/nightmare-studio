@@ -57,8 +57,8 @@ fn schema_creates_all_tables_and_indexes_idempotently() {
     for idx in APP_INDEXES {
         assert!(indexes.contains(*idx), "missing index {idx}");
     }
-    assert_eq!(APP_TABLES.len(), 30);
-    assert_eq!(APP_INDEXES.len(), 11);
+    assert_eq!(APP_TABLES.len(), 31);
+    assert_eq!(APP_INDEXES.len(), 12);
 }
 
 #[test]
@@ -1104,4 +1104,126 @@ fn read_only_smoke_test_against_live_studio_db() {
     assert!(!episodes.is_empty() || episodes.is_empty());
     assert!(jobs.len() <= 10);
     let _ = (characters, decisions, batches, sessions, traces);
+}
+
+#[test]
+fn production_schedule_runs_persist_are_unique_for_cron_and_repeatable_for_manual() {
+    let (_dir, repo) = temp_repo();
+    let project = repo
+        .create_project("Scheduler Project", "", "")
+        .expect("create project");
+    let pid = project["id"].as_str().expect("project id").to_string();
+
+    // First cron run is created waiting.
+    let first = repo
+        .ensure_cron_schedule_run(&pid, "flow", "2026-12-30")
+        .expect("create cron run");
+    assert_eq!(first["status"], "waiting");
+    assert_eq!(first["trigger"], "cron");
+    assert_eq!(first["attempts"], 0);
+    let first_id = first["id"].as_str().unwrap().to_string();
+
+    // Duplicate cron tick returns the same row (DB unique index guards it).
+    let second = repo
+        .ensure_cron_schedule_run(&pid, "flow", "2026-12-30")
+        .expect("duplicate cron run");
+    assert_eq!(second["id"], first_id.as_str());
+
+    // Same date, different mode gets its own row.
+    let gemini = repo
+        .ensure_cron_schedule_run(&pid, "gemini", "2026-12-30")
+        .expect("gemini cron run");
+    assert_ne!(gemini["id"], first_id.as_str());
+
+    // Direct duplicate INSERT is ignored by the partial unique index.
+    {
+        let conn = rusqlite::Connection::open(repo.database_path().unwrap()).unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO production_schedule_runs(id, project_id, mode, local_date, trigger, status, created_at, updated_at) \
+             VALUES ('dup', ?1, 'flow', '2026-12-30', 'cron', 'waiting', 'now', 'now')",
+            rusqlite::params![pid],
+        )
+        .unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM production_schedule_runs WHERE project_id=?1 AND mode='flow' AND local_date='2026-12-30' AND trigger='cron'",
+                rusqlite::params![pid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    // Manual runs are repeatable for the same day/mode.
+    let m1 = repo
+        .create_manual_schedule_run(&pid, "flow", "2026-12-30")
+        .expect("manual run 1");
+    let m2 = repo
+        .create_manual_schedule_run(&pid, "flow", "2026-12-30")
+        .expect("manual run 2");
+    assert_ne!(m1["id"], m2["id"]);
+    assert_eq!(m1["trigger"], "manual");
+
+    // Update mutable fields + null clearing.
+    let updated = repo
+        .update_schedule_run(
+            &first_id,
+            &json!({
+                "status": "failed",
+                "gate_code": "discover_failed",
+                "gate_detail": "source down",
+                "error": "source down",
+                "attempts": 2,
+                "gate_retry_at": "2026-12-30T02:10:00Z",
+                "episode_id": null,
+                "action": "discover"
+            }),
+        )
+        .expect("update run")
+        .expect("row exists");
+    assert_eq!(updated["status"], "failed");
+    assert_eq!(updated["attempts"], 2);
+    assert_eq!(updated["gate_retry_at"], "2026-12-30T02:10:00Z");
+    assert_eq!(updated["action"], "discover");
+    assert!(updated["episode_id"].is_null());
+
+    // Survives reopen (restart persistence).
+    drop(repo);
+    let reopened = StudioRepository::open(dir_path(_dir.path())).expect("reopen");
+    let after = reopened
+        .get_schedule_run(&first_id)
+        .expect("get after reopen")
+        .expect("row persisted");
+    assert_eq!(after["status"], "failed");
+    assert_eq!(after["gate_code"], "discover_failed");
+
+    let latest = reopened
+        .latest_schedule_run(&pid, "flow")
+        .expect("latest")
+        .expect("latest exists");
+    assert_eq!(latest["trigger"], "manual"); // newest row wins
+    let listed = reopened
+        .list_schedule_runs(Some(&pid), Some("flow"), 10)
+        .expect("list runs");
+    assert_eq!(listed.len(), 3); // 1 cron + 2 manual
+    let keys = reopened
+        .get_schedule_run_by_key(&pid, "flow", "2026-12-30", "cron")
+        .expect("by key")
+        .expect("cron row");
+    assert_eq!(keys["id"], first_id.as_str());
+
+    // Orphaned `running` rows are failed on startup; non-running rows untouched.
+    reopened
+        .update_schedule_run(&m1["id"].as_str().unwrap().to_string(), &json!({"status": "running"}))
+        .expect("mark running");
+    let fixed = reopened
+        .fail_orphaned_schedule_runs("server restarted while run was in progress")
+        .expect("fail orphans");
+    assert_eq!(fixed, 1);
+    assert_eq!(reopened.get_schedule_run(&m1["id"].as_str().unwrap().to_string()).unwrap().unwrap()["status"], "failed");
+    assert_eq!(reopened.get_schedule_run(&m2["id"].as_str().unwrap().to_string()).unwrap().unwrap()["trigger"], "manual");
+}
+
+fn dir_path(p: &Path) -> std::path::PathBuf {
+    p.join("studio.db")
 }

@@ -41,7 +41,7 @@ Mỗi lần lịch đến hạn, hệ thống SHALL tạo hoặc cập nhật m�
 - **THEN** hệ thống cập nhật cùng bản ghi run (gate, thời điểm kiểm tra, attempts nếu có thử) và không tạo bản ghi mới
 
 ### Requirement: Cổng chặn có thứ tự và ghi rõ lý do
-Scheduler SHALL kiểm các cổng theo thứ tự `kill_switch`, `invalid_cron`, `pipeline_busy`, `mode_in_flight`, `discover_failed` trước khi bắt đầu pipeline; cổng đầu tiên chưa qua MUST được ghi vào `gate_code`/`gate_detail` của run và MUST NOT làm run bị đánh dấu đã hoàn thành trong ngày.
+Scheduler SHALL kiểm các cổng theo thứ tự `kill_switch`, `invalid_cron`, `pipeline_busy`, `mode_in_flight` trước khi bắt đầu pipeline; nếu `discover` thất bại sau khi qua cổng thì ghi `gate_code = discover_failed` (không phải cổng kiểm trước). Cổng đầu tiên chưa qua MUST được ghi vào `gate_code`/`gate_detail` của run và MUST NOT làm run bị đánh dấu đã hoàn thành trong ngày.
 
 #### Scenario: Kill switch đang bật
 - **WHEN** kill switch active khi đến lịch
@@ -56,7 +56,7 @@ Scheduler SHALL kiểm các cổng theo thứ tự `kill_switch`, `invalid_cron`
 - **THEN** run `flow` ở trạng thái `waiting`, `gate_code = mode_in_flight` kèm id episode, còn run `gemini`/`code` không bị chặn bởi episode `flow` đó
 
 ### Requirement: Episode kẹt không chặn vô hạn và được tự phục hồi
-Hệ thống SHALL coi episode chỉ "active in-flight" khi có job `running`/`queued`, pipeline đang giữ guard, hoặc đang chờ quota `flow_quota_wait:*`; episode non-terminal không có job/guard, không ở trạng thái `manual_hold`/`manual_media_required` và không ở `awaiting_*` SHALL được phân loại là `stalled`, MUST NOT chặn scheduler tạo run mới, và MUST được recovery worker tự động `resume` với backoff có giới hạn.
+Hệ thống SHALL coi episode chỉ "active in-flight" khi có job `running`/`queued`, pipeline đang giữ guard, hoặc đang chờ quota `flow_quota_wait:*`; episode non-terminal không có job/guard, không ở trạng thái `manual_hold`/`manual_media_required`/`missing_scene_spec` và không ở `awaiting_*` SHALL được phân loại là `stalled`, MUST NOT chặn scheduler tạo run mới, và MUST được recovery worker tự động `resume` với backoff có giới hạn. Episode có `production_mode` rỗng SHALL được coi là `flow`.
 
 #### Scenario: Episode `audio_ready` không có job
 - **WHEN** mode `flow` có episode `audio_ready`, `blocked_reason` rỗng, không có job `running`/`queued` và pipeline không giữ guard
@@ -67,7 +67,7 @@ Hệ thống SHALL coi episode chỉ "active in-flight" khi có job `running`/`q
 - **THEN** episode được coi là active in-flight (chặn run `flow` mới) nhưng không bị recovery worker coi là stalled; quota worker vẫn chịu trách nhiệm resume khi đến hạn
 
 #### Scenario: Episode chờ người duyệt hoặc manual hold
-- **WHEN** episode ở `awaiting_script_review`/`awaiting_asset_review`/`awaiting_final_review` hoặc `blocked_reason` là `manual_hold`/`manual_media_required`
+- **WHEN** episode ở `awaiting_script_review`/`awaiting_asset_review`/`awaiting_final_review` hoặc `blocked_reason` là `manual_hold`/`manual_media_required`/`missing_scene_spec`
 - **THEN** episode không chặn scheduler và recovery worker không tự resume
 
 #### Scenario: Recovery worker resume thành công

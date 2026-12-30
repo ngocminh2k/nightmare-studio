@@ -15,7 +15,7 @@ UI Settings SHALL hiển thị khối "Lịch sản xuất theo Mode" với ba d
 
 #### Scenario: Lưu lịch Mode C
 - **WHEN** người dùng bật Mode C, nhập cron hợp lệ và bấm lưu
-- **THEN** hệ thống ghi `production_schedules.gemini` vào `channel_manager.yaml`, giữ nguyên các khóa khác, và hiển thị giờ chạy kế tiếp mới
+- **THEN** hệ thống ghi `production_schedules.gemini` vào `channel_manager.yaml`, giữ nguyên ngữ nghĩa các khóa khác (định dạng/thứ tự YAML có thể chuẩn hóa lại), và hiển thị giờ chạy kế tiếp mới
 
 #### Scenario: Cron không hợp lệ
 - **WHEN** người dùng nhập cron sai định dạng và bấm lưu
@@ -49,7 +49,7 @@ Trang `/schedule` SHALL có khối "Tự động sản xuất" phía trên danh 
 
 #### Scenario: Theo dõi episode đang chạy
 - **WHEN** scheduled run đang xử lý một episode
-- **THEN** card hiển thị tên episode, trạng thái hiện tại, timeline các bước đã/chưa hoàn tất và lý do nếu episode bị chặn, có link tới episode để xem chi tiết
+- **THEN** card hiển thị tên episode, trạng thái hiện tại, timeline các bước đã/chưa hoàn tất và lý do nếu episode bị chặn, có link tới trang đang liệt kê episode (`/mode-a` hoặc `/review`)
 
 #### Scenario: Tự làm mới
 - **WHEN** người dùng để mở trang `/schedule`

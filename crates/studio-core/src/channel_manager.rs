@@ -5,6 +5,7 @@
 //! `config/prompt/channel_manager.yaml`. Pure, immutable evaluation logic.
 
 use crate::config_loader::{default_config_root, yaml_to_json, ConfigError};
+use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 use serde_yaml::Value as YamlValue;
 use std::collections::BTreeSet;
@@ -660,6 +661,216 @@ pub fn build_strategy_patch_from_retention(
         }),
     );
     JsonValue::Object(merged)
+}
+
+// ── Production schedules (per-mode) ─────────────────────────────────────────
+
+/// Production modes that can have their own daily production schedule.
+pub const PRODUCTION_SCHEDULE_MODES: [&str; 3] = ["flow", "code", "gemini"];
+pub const DEFAULT_SCHEDULE_TIMEZONE: &str = "Asia/Ho_Chi_Minh";
+pub const DEFAULT_PRODUCTION_CRON: &str = "0 9 * * *";
+
+/// One mode's daily production schedule entry from `production_schedules`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductionScheduleEntry {
+    pub mode: String,
+    pub enabled: bool,
+    pub cron_local: String,
+}
+
+/// Parse a daily 5-field cron `M H * * *`. Returns `(minute, hour)`.
+pub fn parse_daily_cron(cron: &str) -> Result<(u32, u32), ConfigError> {
+    let parts: Vec<&str> = cron.split_whitespace().collect();
+    if parts.len() != 5 || parts[2] != "*" || parts[3] != "*" || parts[4] != "*" {
+        return Err(ConfigError::new(format!(
+            "cron_local must be a daily 5-field cron 'M H * * *', got '{cron}'"
+        )));
+    }
+    let minute: u32 = parts[0]
+        .parse()
+        .map_err(|_| ConfigError::new(format!("cron_local minute must be 0-59, got '{}'", parts[0])))?;
+    let hour: u32 = parts[1]
+        .parse()
+        .map_err(|_| ConfigError::new(format!("cron_local hour must be 0-23, got '{}'", parts[1])))?;
+    if minute > 59 || hour > 23 {
+        return Err(ConfigError::new(format!(
+            "cron_local out of range (minute 0-59, hour 0-23), got '{cron}'"
+        )));
+    }
+    Ok((minute, hour))
+}
+
+fn default_schedule_offset() -> FixedOffset {
+    FixedOffset::east_opt(7 * 3600).expect("UTC+7 offset is valid")
+}
+
+/// Resolve a configured timezone to a fixed UTC offset.
+///
+/// ponytail: only fixed offsets + a small IANA map (`Asia/Ho_Chi_Minh` is UTC+7,
+/// no DST). Swap in `chrono-tz` if full IANA/DST support is required.
+pub fn parse_schedule_timezone(tz: &str) -> Result<FixedOffset, ConfigError> {
+    let raw = tz.trim();
+    if raw.is_empty() {
+        return Err(ConfigError::new("schedule timezone must not be empty"));
+    }
+    let lower = raw.to_ascii_lowercase();
+    let hours = match lower.as_str() {
+        "asia/ho_chi_minh" | "asia/saigon" | "asia/bangkok" | "asia/jakarta" => Some(7i32),
+        "utc" | "gmt" | "etc/utc" | "z" => Some(0),
+        "asia/tokyo" | "asia/seoul" => Some(9),
+        "asia/singapore" | "asia/kuala_lumpur" | "asia/manila" | "asia/shanghai" => Some(8),
+        "europe/london" => Some(0),
+        "america/new_york" => Some(-5),
+        "america/los_angeles" => Some(-8),
+        _ => None,
+    };
+    if let Some(h) = hours {
+        return FixedOffset::east_opt(h * 3600)
+            .ok_or_else(|| ConfigError::new(format!("invalid timezone offset: {raw}")));
+    }
+    let stripped = lower
+        .strip_prefix("utc")
+        .or_else(|| lower.strip_prefix("gmt"))
+        .unwrap_or(lower.as_str())
+        .trim();
+    let (sign, rest) = match stripped.chars().next() {
+        Some('+') => (1i32, &stripped[1..]),
+        Some('-') => (-1i32, &stripped[1..]),
+        _ => {
+            return Err(ConfigError::new(format!(
+                "unsupported timezone '{raw}' (use Asia/Ho_Chi_Minh or an offset like +07:00)"
+            )))
+        }
+    };
+    let (h_str, m_str) = match rest.split_once(':') {
+        Some((h, m)) => (h, m),
+        None if rest.len() == 4 => (&rest[..2], &rest[2..]),
+        None => (rest, "00"),
+    };
+    let h: i32 = h_str
+        .parse()
+        .map_err(|_| ConfigError::new(format!("invalid timezone offset: {raw}")))?;
+    let m: i32 = m_str
+        .parse()
+        .map_err(|_| ConfigError::new(format!("invalid timezone offset: {raw}")))?;
+    if !(0..=14).contains(&h) || !(0..=59).contains(&m) {
+        return Err(ConfigError::new(format!(
+            "timezone offset out of range: {raw}"
+        )));
+    }
+    FixedOffset::east_opt(sign * (h * 3600 + m * 60))
+        .ok_or_else(|| ConfigError::new(format!("invalid timezone offset: {raw}")))
+}
+
+fn resolve_schedule_offset(tz: &str) -> FixedOffset {
+    parse_schedule_timezone(tz).unwrap_or_else(|_| default_schedule_offset())
+}
+
+/// `YYYY-MM-DD` local date in the configured timezone.
+pub fn local_date(now_utc: DateTime<Utc>, timezone: &str) -> String {
+    now_utc
+        .with_timezone(&resolve_schedule_offset(timezone))
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+/// True when `now` is at or past today's configured cron time in `timezone`.
+pub fn is_schedule_due(
+    cron: &str,
+    timezone: &str,
+    now_utc: DateTime<Utc>,
+) -> Result<bool, ConfigError> {
+    let (minute, hour) = parse_daily_cron(cron)?;
+    let local = now_utc.with_timezone(&resolve_schedule_offset(timezone));
+    let target = chrono::NaiveTime::from_hms_opt(hour, minute, 0)
+        .ok_or_else(|| ConfigError::new(format!("invalid cron time '{cron}'")))?;
+    Ok(local.time() >= target)
+}
+
+/// Next UTC instant at which `cron` fires in `timezone` (strictly after `now_utc`).
+/// Returns `None` for an invalid cron.
+pub fn next_run_at(
+    cron: &str,
+    timezone: &str,
+    now_utc: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let (minute, hour) = parse_daily_cron(cron).ok()?;
+    let offset = resolve_schedule_offset(timezone);
+    let local_now = now_utc.with_timezone(&offset);
+    let time = chrono::NaiveTime::from_hms_opt(hour, minute, 0)?;
+    let mut date = local_now.date_naive();
+    let mut target = offset.from_local_datetime(&date.and_time(time)).single()?;
+    if target <= local_now {
+        date = date.succ_opt()?;
+        target = offset.from_local_datetime(&date.and_time(time)).single()?;
+    }
+    Some(target.with_timezone(&Utc))
+}
+
+/// Timezone string from `daily_publish_schedule.timezone` (default `Asia/Ho_Chi_Minh`).
+pub fn schedule_timezone_from_policy(policy: &JsonValue) -> String {
+    policy
+        .get("daily_publish_schedule")
+        .and_then(|c| c.get("timezone"))
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_SCHEDULE_TIMEZONE)
+        .to_string()
+}
+
+/// Resolve all three per-mode schedules, with backward compatibility: when
+/// `production_schedules` is absent, `flow` inherits the legacy
+/// `daily_publish_schedule.enabled` + `production_cron_local`, and `code`/`gemini`
+/// are disabled.
+pub fn production_schedules_from_policy(policy: &JsonValue) -> Vec<ProductionScheduleEntry> {
+    let explicit = policy
+        .get("production_schedules")
+        .and_then(JsonValue::as_object);
+    let legacy = policy.get("daily_publish_schedule");
+    let legacy_enabled = legacy
+        .and_then(|c| c.get("enabled"))
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false);
+    let legacy_cron = legacy
+        .and_then(|c| c.get("production_cron_local"))
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_PRODUCTION_CRON)
+        .to_string();
+    PRODUCTION_SCHEDULE_MODES
+        .iter()
+        .map(|mode| match explicit {
+            Some(map) => {
+                let entry = map.get(*mode).and_then(JsonValue::as_object);
+                ProductionScheduleEntry {
+                    mode: (*mode).to_string(),
+                    enabled: entry
+                        .and_then(|e| e.get("enabled"))
+                        .and_then(JsonValue::as_bool)
+                        .unwrap_or(false),
+                    cron_local: entry
+                        .and_then(|e| e.get("cron_local"))
+                        .and_then(JsonValue::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(DEFAULT_PRODUCTION_CRON)
+                        .to_string(),
+                }
+            }
+            None if *mode == "flow" => ProductionScheduleEntry {
+                mode: "flow".to_string(),
+                enabled: legacy_enabled,
+                cron_local: legacy_cron.clone(),
+            },
+            None => ProductionScheduleEntry {
+                mode: (*mode).to_string(),
+                enabled: false,
+                cron_local: DEFAULT_PRODUCTION_CRON.to_string(),
+            },
+        })
+        .collect()
 }
 
 #[cfg(test)]

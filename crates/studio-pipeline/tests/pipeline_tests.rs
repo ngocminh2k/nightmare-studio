@@ -783,7 +783,7 @@ async fn production_service_end_to_end_runs_quality_gate_and_exports_package() {
     let finished = service.resume(&eid, true).await.expect("resume");
     assert_eq!(
         finished["status"],
-        EpisodeStatus::AwaitingFinalReview.as_str()
+        EpisodeStatus::FinalApproved.as_str()
     );
     let activities = repo.list_activity(&eid).expect("activity");
     assert!(
@@ -912,7 +912,7 @@ async fn mode_c_resumable_quota_block_and_full_pipeline_with_traces() {
         .expect("mode c full resume");
     assert_eq!(
         done["status"],
-        EpisodeStatus::AwaitingFinalReview.as_str(),
+        EpisodeStatus::FinalApproved.as_str(),
         "unexpected state: blocked_reason={}, jobs={:?}",
         done["blocked_reason"],
         repo.list_jobs(&eid).expect("jobs")
@@ -993,7 +993,7 @@ async fn production_service_mode_b_reaches_awaiting_final_review_with_quality_ga
     let final_ep = service.resume(&eid, true).await.expect("resume");
     assert_eq!(
         final_ep["status"],
-        EpisodeStatus::AwaitingFinalReview.as_str()
+        EpisodeStatus::FinalApproved.as_str()
     );
 
     let activities = repo.list_activity(&eid).expect("activities");

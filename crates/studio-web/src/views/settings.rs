@@ -4,15 +4,15 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::{HtmlInputElement, HtmlSelectElement};
 use yew::prelude::*;
 
-use crate::api::{patch_json, post_empty_json, post_json, use_resource};
+use crate::api::{post_empty_json, post_json, put_json, use_resource};
 use crate::components::ui::data_table::{KeyValue, KvItem};
 use crate::components::ui::panel::{Field, Panel, PanelHead};
 use crate::components::ui::state::{EmptyState, ErrorNote, StateBadge};
 use crate::components::youtube_oauth::YouTubeOAuthControl;
 use crate::format::{stamp, Tone};
 use crate::types::{
-    EditableSettingsConfig, FlowProfileInfo, ModelStatusInfo, ModelsPayload, ProviderState,
-    SettingsPayload,
+    EditableSettingsConfig, FlowProfileInfo, ModelStatusInfo, ModelsPayload, ProductionScheduleEntry,
+    ProductionSchedules, ProviderState, SchedulePayload, SettingsPayload,
 };
 
 #[derive(Serialize)]
@@ -433,6 +433,142 @@ fn clamp_min_retention(raw: f64) -> f64 {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ScheduleMode {
+    Flow,
+    Code,
+    Gemini,
+}
+
+impl ScheduleMode {
+    const ALL: [ScheduleMode; 3] = [Self::Flow, Self::Code, Self::Gemini];
+
+    fn key(self) -> &'static str {
+        match self {
+            ScheduleMode::Flow => "flow",
+            ScheduleMode::Code => "code",
+            ScheduleMode::Gemini => "gemini",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            ScheduleMode::Flow => "Mode A · Google Flow",
+            ScheduleMode::Code => "Mode B · HyperFrames (code)",
+            ScheduleMode::Gemini => "Mode C · Gemini API",
+        }
+    }
+
+    fn entry(self, s: &ProductionSchedules) -> &ProductionScheduleEntry {
+        match self {
+            ScheduleMode::Flow => &s.flow,
+            ScheduleMode::Code => &s.code,
+            ScheduleMode::Gemini => &s.gemini,
+        }
+    }
+
+    fn entry_mut(self, s: &mut ProductionSchedules) -> &mut ProductionScheduleEntry {
+        match self {
+            ScheduleMode::Flow => &mut s.flow,
+            ScheduleMode::Code => &mut s.code,
+            ScheduleMode::Gemini => &mut s.gemini,
+        }
+    }
+}
+
+fn parse_cron_field(raw: &str, name: &str, max: u32) -> Result<(), String> {
+    if raw.is_empty() || !raw.chars().all(|c| c.is_ascii_digit()) {
+        return Err(format!("{name} phải là số nguyên 0–{max}."));
+    }
+    let value = raw
+        .parse::<u32>()
+        .map_err(|_| format!("{name} phải là số nguyên 0–{max}."))?;
+    if value > max {
+        return Err(format!("{name} phải trong khoảng 0–{max}."));
+    }
+    Ok(())
+}
+
+/// Validates the daily cron form `M H * * *` (minutes 0–59, hours 0–23), mirroring the server rule.
+fn validate_cron_local(raw: &str) -> Result<(), String> {
+    let parts: Vec<&str> = raw.split_whitespace().collect();
+    if parts.len() != 5 {
+        return Err("Cron phải có 5 trường dạng 'M H * * *'.".to_string());
+    }
+    parse_cron_field(parts[0], "Phút", 59)?;
+    parse_cron_field(parts[1], "Giờ", 23)?;
+    if parts[2] != "*" || parts[3] != "*" || parts[4] != "*" {
+        return Err("Chỉ hỗ trợ lịch hằng ngày dạng 'M H * * *' (3 trường cuối là '*').".to_string());
+    }
+    Ok(())
+}
+
+/// Legacy fallback when the API does not return `production_schedules` yet: flow mirrors the old
+/// single schedule fields; code/gemini stay off with blank placeholders (no fake schedule).
+fn legacy_schedules(cfg: &EditableSettingsConfig) -> ProductionSchedules {
+    ProductionSchedules {
+        flow: ProductionScheduleEntry {
+            enabled: cfg.daily_publish_enabled,
+            cron_local: cfg.production_cron_local.clone(),
+        },
+        code: ProductionScheduleEntry::default(),
+        gemini: ProductionScheduleEntry::default(),
+    }
+}
+
+fn effective_schedules(
+    cfg: &EditableSettingsConfig,
+    top: Option<&ProductionSchedules>,
+) -> ProductionSchedules {
+    cfg.production_schedules
+        .clone()
+        .or_else(|| top.cloned())
+        .unwrap_or_else(|| legacy_schedules(cfg))
+}
+
+fn normalize_production_schedules(schedules: &ProductionSchedules) -> ProductionSchedules {
+    let trim = |entry: &ProductionScheduleEntry| ProductionScheduleEntry {
+        enabled: entry.enabled,
+        cron_local: entry.cron_local.trim().to_string(),
+    };
+    ProductionSchedules {
+        flow: trim(&schedules.flow),
+        code: trim(&schedules.code),
+        gemini: trim(&schedules.gemini),
+    }
+}
+
+fn validate_production_schedules(
+    schedules: &ProductionSchedules,
+) -> Option<(ScheduleMode, String)> {
+    ScheduleMode::ALL.iter().find_map(|&mode| {
+        let entry = mode.entry(schedules);
+        // A disabled mode with a blank cron is simply "no schedule", not an invalid form.
+        if !entry.enabled && entry.cron_local.trim().is_empty() {
+            return None;
+        }
+        validate_cron_local(&entry.cron_local)
+            .err()
+            .map(|err| (mode, err))
+    })
+}
+
+fn update_schedule<F>(
+    draft: &UseStateHandle<Option<EditableSettingsConfig>>,
+    cfg: &EditableSettingsConfig,
+    top: Option<&ProductionSchedules>,
+    mode: ScheduleMode,
+    f: F,
+) where
+    F: FnOnce(&mut ProductionScheduleEntry),
+{
+    let mut schedules = effective_schedules(cfg, top);
+    f(mode.entry_mut(&mut schedules));
+    let mut next = cfg.clone();
+    next.production_schedules = Some(schedules);
+    draft.set(Some(next));
+}
+
 fn normalize_settings_for_save(cfg: &EditableSettingsConfig) -> EditableSettingsConfig {
     EditableSettingsConfig {
         mode_a_video_duration: clamp_video_duration_for_model(
@@ -466,6 +602,10 @@ fn normalize_settings_for_save(cfg: &EditableSettingsConfig) -> EditableSettings
             &cfg.mode_a_video_fallback_models,
         ),
         mode_a_video_resolution: normalize_video_resolution(&cfg.mode_a_video_resolution),
+        production_schedules: cfg
+            .production_schedules
+            .as_ref()
+            .map(normalize_production_schedules),
         ..cfg.clone()
     }
 }
@@ -537,6 +677,28 @@ pub fn settings_view() -> Html {
     let data = settings.data.as_ref();
     let models = use_resource::<ModelsPayload>(Some("providers/models".to_string()), Some(60_000));
     let models_data = models.data.clone();
+    let schedule_res = use_resource::<SchedulePayload>(Some("schedule".to_string()), None);
+    let schedule_payload = schedule_res.data.as_ref();
+    let top_schedules = data.and_then(|d| d.production_schedules.clone());
+    let timezone = data
+        .and_then(|d| d.timezone.clone())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            schedule_payload
+                .and_then(|s| s.cadence.as_ref())
+                .and_then(|c| c.timezone.clone())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            schedule_payload
+                .and_then(|s| s.automation.as_ref())
+                .and_then(|a| {
+                    a.modes
+                        .iter()
+                        .find_map(|m| m.timezone.clone().filter(|t| !t.trim().is_empty()))
+                })
+        })
+        .unwrap_or_else(|| "—".to_string());
     let refreshing_models = use_state(|| false);
     let models_msg = use_state(String::new);
     let save_warn = use_state(String::new);
@@ -585,13 +747,27 @@ pub fn settings_view() -> Html {
         let save_err = save_err.clone();
         let save_warn = save_warn.clone();
         let models_data = models_data.clone();
+        let top_schedules = top_schedules.clone();
         let refresh = settings.refresh.clone();
         let models_refresh = models.refresh.clone();
+        let schedule_refresh = schedule_res.refresh.clone();
         Callback::from(move |_: MouseEvent| {
             let Some(current) = form.clone() else {
                 return;
             };
-            let normalized = normalize_settings_for_save(&current);
+            let has_schedules = current.production_schedules.is_some() || top_schedules.is_some();
+            let effective = effective_schedules(&current, top_schedules.as_ref());
+            if has_schedules {
+                if let Some((mode, err)) = validate_production_schedules(&effective) {
+                    save_msg.set(String::new());
+                    save_err.set(format!("{}: {err}", mode.title()));
+                    return;
+                }
+            }
+            let mut normalized = normalize_settings_for_save(&current);
+            if has_schedules {
+                normalized.production_schedules = Some(normalize_production_schedules(&effective));
+            }
             let warnings = collect_model_warnings(&normalized, models_data.as_ref());
             saving.set(true);
             save_msg.set(String::new());
@@ -602,13 +778,14 @@ pub fn settings_view() -> Html {
                 format!("Cảnh báo (không chặn lưu): {}", warnings.join("; "))
             });
             let models_refresh = models_refresh.clone();
+            let schedule_refresh = schedule_refresh.clone();
             let draft_form = draft_form.clone();
             let saving = saving.clone();
             let save_msg = save_msg.clone();
             let save_err = save_err.clone();
             let refresh = refresh.clone();
             spawn_local(async move {
-                match patch_json::<_, SettingsPayload>("settings", &normalized).await {
+                match put_json::<_, SettingsPayload>("settings", &normalized).await {
                     Ok(updated) => {
                         if let Some(cfg) = updated.editable_config {
                             draft_form.set(Some(cfg));
@@ -620,6 +797,7 @@ pub fn settings_view() -> Html {
                         );
                         refresh.emit(());
                         models_refresh.emit(());
+                        schedule_refresh.emit(());
                     }
                     Err(msg) => {
                         save_err.set(if msg.is_empty() {
@@ -1068,6 +1246,131 @@ pub fn settings_view() -> Html {
                 }}
             </Panel>
 
+            <Panel class_name="block" aria_label="Lịch sản xuất theo Mode">
+                <PanelHead
+                    eyebrow="Scheduler · theo Mode"
+                    title={html! { "Lịch sản xuất theo Mode" }}
+                    level={2}
+                />
+                <p class="muted" style="margin: 0 0 10px; font-size: 12.5px;">
+                    { format!(
+                        "Mỗi Mode có lịch sản xuất riêng (giờ địa phương theo múi giờ {}). Cron dạng M H * * * — phút 0–59, giờ 0–23. Lưu bằng nút 'Lưu cấu hình' phía trên.",
+                        timezone
+                    ) }
+                </p>
+                { if let Some(cfg) = form.clone() {
+                    let schedules = effective_schedules(&cfg, top_schedules.as_ref());
+                    html! {
+                        <div class="stack">
+                            { for ScheduleMode::ALL.iter().map(|&mode| {
+                                let entry = mode.entry(&schedules).clone();
+                                let err = if !entry.enabled && entry.cron_local.trim().is_empty() {
+                                    None
+                                } else {
+                                    validate_cron_local(&entry.cron_local).err()
+                                };
+                                let next_run = schedule_payload
+                                    .and_then(|s| s.automation.as_ref())
+                                    .and_then(|a| a.modes.iter().find(|m| m.mode == mode.key()))
+                                    .and_then(|m| m.next_run_at.clone())
+                                    .filter(|s| !s.trim().is_empty());
+                                let mode_tz = schedule_payload
+                                    .and_then(|s| s.automation.as_ref())
+                                    .and_then(|a| a.modes.iter().find(|m| m.mode == mode.key()))
+                                    .and_then(|m| m.timezone.clone())
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or_else(|| timezone.clone());
+                                let on_toggle = {
+                                    let draft = draft_form.clone();
+                                    let cfg = cfg.clone();
+                                    let top = top_schedules.clone();
+                                    Callback::from(move |e: Event| {
+                                        if let Some(inp) = e.target_dyn_into::<HtmlInputElement>() {
+                                            let checked = inp.checked();
+                                            update_schedule(&draft, &cfg, top.as_ref(), mode, move |entry| {
+                                                entry.enabled = checked;
+                                            });
+                                        }
+                                    })
+                                };
+                                let on_cron = {
+                                    let draft = draft_form.clone();
+                                    let cfg = cfg.clone();
+                                    let top = top_schedules.clone();
+                                    Callback::from(move |e: InputEvent| {
+                                        if let Some(inp) = e.target_dyn_into::<HtmlInputElement>() {
+                                            let value = inp.value();
+                                            update_schedule(&draft, &cfg, top.as_ref(), mode, move |entry| {
+                                                entry.cron_local = value;
+                                            });
+                                        }
+                                    })
+                                };
+                                html! {
+                                    <div
+                                        key={mode.key()}
+                                        class="row wrap"
+                                        style="gap: 0.75rem; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2);"
+                                    >
+                                        <div style="flex: 1 1 180px; min-width: 0;">
+                                            <strong>{ mode.title() }</strong>
+                                            <div class="muted" style="font-size: 12px;">
+                                                <code>{ mode.key() }</code>
+                                            </div>
+                                        </div>
+                                        <label class="row" style="gap: 6px; cursor: pointer; align-items: center; min-height: 36px;">
+                                            <input
+                                                type="checkbox"
+                                                checked={entry.enabled}
+                                                onchange={on_toggle}
+                                                style="width: 16px; height: 16px;"
+                                            />
+                                            <span>{ if entry.enabled { "Đang bật" } else { "Đang tắt" } }</span>
+                                        </label>
+                                        <div class="stack" style="gap: 4px; flex: 1 1 220px;">
+                                            <label class="field" style="gap: 4px;">
+                                                <span>{ format!("Cron {} (M H * * *)", mode.key()) }</span>
+                                                <input
+                                                    value={entry.cron_local.clone()}
+                                                    oninput={on_cron}
+                                                    placeholder="M H * * *"
+                                                    aria-invalid={err.is_some().then_some("true")}
+                                                />
+                                            </label>
+                                            { if let Some(message) = err {
+                                                html! {
+                                                    <span class="notice error" role="alert" style="font-size: 12px;">
+                                                        { message }
+                                                    </span>
+                                                }
+                                            } else {
+                                                html! {}
+                                            }}
+                                        </div>
+                                        <div class="muted" style="font-size: 12px; flex: 1 1 180px;">
+                                            <div>{ format!("Múi giờ: {mode_tz}") }</div>
+                                            <div>
+                                                { match next_run.as_deref() {
+                                                    Some(ts) => format!("Chạy kế tiếp: {}", stamp(Some(ts))),
+                                                    None => "Chạy kế tiếp: —".to_string(),
+                                                }}
+                                            </div>
+                                        </div>
+                                    </div>
+                                }
+                            })}
+                        </div>
+                    }
+                } else {
+                    html! {
+                        <EmptyState
+                            title="Đang tải lịch sản xuất…"
+                            reason={Some("Đang đọc /api/settings.".to_string())}
+                        />
+                    }
+                }}
+            </Panel>
+
             <Panel class_name="block" aria_label="Model & fallback">
                 <div class="panel-head" style="align-items: center; flex-wrap: wrap;">
                     <div>
@@ -1445,6 +1748,7 @@ mod tests {
             mode_a_image_fallback_models: vec!["muse-image-2.0".to_string()],
             mode_a_video_fallback_models: Vec::new(),
             mode_a_video_resolution: "1080p".to_string(),
+            production_schedules: None,
         };
         let norm = normalize_settings_for_save(&flow_cfg);
         assert_eq!(norm.mode_a_video_duration, 10);
@@ -1520,5 +1824,141 @@ mod tests {
         assert_eq!(value_key_str(Some(&json!(7))), "7");
         assert_eq!(value_key_str(Some(&json!("acc-2"))), "acc-2");
         assert_eq!(value_key_str(None), "—");
+    }
+
+    fn base_cfg() -> EditableSettingsConfig {
+        EditableSettingsConfig {
+            project_id: "p1".to_string(),
+            default_production_mode: "flow".to_string(),
+            mode_b_gpu: false,
+            mode_a_video_model: "flow-video".to_string(),
+            mode_a_image_model: "flow-image".to_string(),
+            mode_a_video_duration: 8,
+            mode_a_shot_mode: "multishot".to_string(),
+            mode_a_multishot_max_seconds: 10,
+            mode_a_multishot_max_scenes: 4,
+            bgm_volume: 0.2,
+            daily_publish_enabled: true,
+            publish_hour_vn: 17,
+            production_cron_local: "15 6 * * *".to_string(),
+            min_ctr_pct: 4.0,
+            min_avg_view_pct: 35.0,
+            mode_a_llm_model: "muse-spark".to_string(),
+            mode_a_llm_fallback_models: Vec::new(),
+            mode_a_image_fallback_models: Vec::new(),
+            mode_a_video_fallback_models: Vec::new(),
+            mode_a_video_resolution: "720p".to_string(),
+            production_schedules: None,
+        }
+    }
+
+    #[test]
+    fn validates_daily_cron_format_and_ranges() {
+        assert!(validate_cron_local("0 9 * * *").is_ok());
+        assert!(validate_cron_local("59 23 * * *").is_ok());
+        assert!(validate_cron_local("05 00 * * *").is_ok());
+        assert!(validate_cron_local("0 9 * * * ").is_ok());
+
+        assert!(validate_cron_local("").is_err());
+        assert!(validate_cron_local("0 9 * *").is_err());
+        assert!(validate_cron_local("0 9 * * * *").is_err());
+        assert!(validate_cron_local("60 9 * * *").is_err());
+        assert!(validate_cron_local("0 24 * * *").is_err());
+        assert!(validate_cron_local("* 9 * * *").is_err());
+        assert!(validate_cron_local("0 9 1 * *").is_err());
+        assert!(validate_cron_local("0 9 * * 1").is_err());
+        assert!(validate_cron_local("a 9 * * *").is_err());
+    }
+
+    #[test]
+    fn maps_legacy_settings_and_scheduler_data_without_hardcoded_schedules() {
+        let cfg = base_cfg();
+        let derived = effective_schedules(&cfg, None);
+        assert!(derived.flow.enabled);
+        assert_eq!(derived.flow.cron_local, "15 6 * * *");
+        assert!(!derived.code.enabled);
+        assert_eq!(derived.code.cron_local, "");
+        assert!(!derived.gemini.enabled);
+        assert_eq!(derived.gemini.cron_local, "");
+
+        let top = ProductionSchedules {
+            flow: ProductionScheduleEntry {
+                enabled: false,
+                cron_local: "0 7 * * *".to_string(),
+            },
+            code: ProductionScheduleEntry {
+                enabled: true,
+                cron_local: "30 10 * * *".to_string(),
+            },
+            gemini: ProductionScheduleEntry {
+                enabled: false,
+                cron_local: "0 12 * * *".to_string(),
+            },
+        };
+        let from_top = effective_schedules(&cfg, Some(&top));
+        assert_eq!(from_top.flow.cron_local, "0 7 * * *");
+        assert!(from_top.code.enabled);
+        assert_eq!(from_top.gemini.cron_local, "0 12 * * *");
+
+        let embedded = ProductionSchedules {
+            flow: ProductionScheduleEntry {
+                enabled: true,
+                cron_local: " 1 2 * * * ".to_string(),
+            },
+            ..top.clone()
+        };
+        let cfg_with_embedded = EditableSettingsConfig {
+            production_schedules: Some(embedded),
+            ..cfg.clone()
+        };
+        let from_cfg = effective_schedules(&cfg_with_embedded, Some(&top));
+        assert_eq!(from_cfg.flow.cron_local, " 1 2 * * * ");
+        let normalized = normalize_production_schedules(&from_cfg);
+        assert_eq!(normalized.flow.cron_local, "1 2 * * *");
+        assert_eq!(normalized.code.cron_local, "30 10 * * *");
+
+        let mut invalid = normalized.clone();
+        invalid.gemini.cron_local = "99 9 * * *".to_string();
+        let (mode, err) = validate_production_schedules(&invalid).expect("gemini invalid");
+        assert_eq!(mode, ScheduleMode::Gemini);
+        assert!(err.contains("phút") || err.contains("Phút"));
+        assert!(validate_production_schedules(&normalized).is_none());
+
+        let only_flow = ProductionSchedules {
+            flow: ProductionScheduleEntry {
+                enabled: true,
+                cron_local: "0 9 * * *".to_string(),
+            },
+            code: ProductionScheduleEntry::default(),
+            gemini: ProductionScheduleEntry::default(),
+        };
+        assert!(validate_production_schedules(&only_flow).is_none());
+        let mut bad_enabled = only_flow.clone();
+        bad_enabled.code.enabled = true;
+        assert_eq!(
+            validate_production_schedules(&bad_enabled).map(|(m, _)| m),
+            Some(ScheduleMode::Code)
+        );
+    }
+
+    #[test]
+    fn serializes_production_schedules_in_put_body_only_when_present() {
+        let without = base_cfg();
+        let body = serde_json::to_value(&without).expect("serialize legacy config");
+        assert!(body.get("production_schedules").is_none());
+
+        let with = EditableSettingsConfig {
+            production_schedules: Some(ProductionSchedules {
+                flow: ProductionScheduleEntry {
+                    enabled: true,
+                    cron_local: "0 9 * * *".to_string(),
+                },
+                ..Default::default()
+            }),
+            ..base_cfg()
+        };
+        let body = serde_json::to_value(&with).expect("serialize config");
+        assert_eq!(body["production_schedules"]["flow"]["cron_local"], "0 9 * * *");
+        assert_eq!(body["production_schedules"]["gemini"]["enabled"], false);
     }
 }

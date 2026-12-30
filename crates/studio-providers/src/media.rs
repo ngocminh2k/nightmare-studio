@@ -2198,18 +2198,8 @@ impl Muse2ApiMediaProvider {
                     .iter()
                     .filter(|p| p.selected && !p.is_default && !p.missing)
                     .collect();
-                if !valid.is_empty()
-                    && valid
-                        .iter()
-                        .all(|p| p.credits_limit.is_some_and(|l| l < needed as i64))
-                {
-                    return Err(ProviderError::invalid_input(
-                        "muse2api",
-                        format!(
-                            "No Google Flow profile has credits_limit >= {needed} credits (needed for {dur}s at {resolution}); use 360p or a shorter duration"
-                        ),
-                    ));
-                }
+                // Insufficient credits (remaining or plan limit) is always QuotaExceeded:
+                // wait for the earliest credits_reset_at and let the quota worker resume.
                 let mut eligible: Vec<&FlowProfile> = valid
                     .iter()
                     .copied()
@@ -2957,11 +2947,13 @@ fn compute_flow_quota_retry_at(
     now: i64,
 ) -> i64 {
     if let Some(profiles) = profiles {
+        let valid = || {
+            profiles
+                .iter()
+                .filter(|p| p.selected && !p.is_default && !p.missing)
+        };
         let mut best: Option<i64> = None;
-        for p in profiles
-            .iter()
-            .filter(|p| p.selected && !p.is_default && !p.missing)
-        {
+        for p in valid() {
             let limit_ok = p
                 .credits_limit
                 .map(|l| l >= needed as i64)
@@ -2971,6 +2963,15 @@ fn compute_flow_quota_retry_at(
             }
             if let Some(reset) = p.credits_reset_at.filter(|r| *r > now) {
                 best = Some(best.map_or(reset, |b| b.min(reset)));
+            }
+        }
+        if best.is_none() {
+            // No profile's plan limit can ever cover this request; still wake at the
+            // earliest reset instead of a fixed blind wait.
+            for p in valid() {
+                if let Some(reset) = p.credits_reset_at.filter(|r| *r > now) {
+                    best = Some(best.map_or(reset, |b| b.min(reset)));
+                }
             }
         }
         if let Some(reset) = best {
@@ -3362,5 +3363,36 @@ impl MediaProvider for Muse2ApiMediaProvider {
 
     fn multishot_uses_at_image_tags(&self) -> bool {
         !is_flow_bridge_model(&self.settings.muse2api_video_model)
+    }
+}
+
+#[cfg(test)]
+mod flow_credit_retry_tests {
+    use super::*;
+
+    #[test]
+    fn quota_retry_uses_earliest_reset_even_when_no_plan_covers_needed() {
+        let now = 1_000_000;
+        let profiles = vec![
+            FlowProfile { id: None, name: "A".into(), is_default: false, selected: true, missing: false, credits: Some(8), credits_limit: Some(20), credits_reset_at: Some(now + 300) },
+            FlowProfile { id: None, name: "B".into(), is_default: false, selected: true, missing: false, credits: Some(23), credits_limit: Some(50), credits_reset_at: Some(now + 100) },
+            FlowProfile { id: None, name: "Unselected".into(), is_default: false, selected: false, missing: false, credits: Some(50), credits_limit: Some(50), credits_reset_at: Some(now + 10) },
+        ];
+        // needed=30: only B's limit covers it -> B's reset wins.
+        assert_eq!(compute_flow_quota_retry_at(Some(&profiles), 30, now), now + 100 + flow_quota_margin_seconds());
+        // needed=99: no limit covers it -> still wake at earliest valid reset (B), not fallback wait.
+        assert_eq!(compute_flow_quota_retry_at(Some(&profiles), 99, now), now + 100 + flow_quota_margin_seconds());
+    }
+
+    #[test]
+    fn quota_retry_falls_back_when_no_reset_known() {
+        let now = 1_000_000;
+        let profiles = vec![
+            FlowProfile { id: None, name: "A".into(), is_default: false, selected: true, missing: false, credits: Some(0), credits_limit: Some(20), credits_reset_at: None },
+        ];
+        assert_eq!(
+            compute_flow_quota_retry_at(Some(&profiles), 30, now),
+            now + flow_quota_fallback_wait_seconds()
+        );
     }
 }

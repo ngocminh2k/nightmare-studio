@@ -14,7 +14,31 @@ use crate::mode_c::{
     ModeCStartedEpisode, MODE_C_ENDPOINT,
 };
 use crate::routes::Route;
-use crate::types::{ControlPayload, EpisodeBrief};
+use crate::types::{ControlPayload, EpisodeBrief, ProductionSchedules};
+
+fn schedule_summary(schedules: Option<&ProductionSchedules>) -> String {
+    let Some(s) = schedules else {
+        return "chưa có dữ liệu lịch theo Mode (xem trang Schedule)".to_string();
+    };
+    let rows = [
+        ("Mode A (flow)", &s.flow),
+        ("Mode B (code)", &s.code),
+        ("Mode C (gemini)", &s.gemini),
+    ];
+    let enabled: Vec<String> = rows
+        .iter()
+        .filter(|(_, e)| e.enabled)
+        .map(|(name, e)| {
+            let cron = e.cron_local.trim();
+            format!("{name}: {}", if cron.is_empty() { "—" } else { cron })
+        })
+        .collect();
+    if enabled.is_empty() {
+        "chưa bật Mode nào".to_string()
+    } else {
+        enabled.join(" · ")
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FilterKey {
@@ -325,10 +349,15 @@ pub fn control_view() -> Html {
         .and_then(|s| s.publish_hour_vn)
         .unwrap_or(17);
     let publish_hour_str = format!("{publish_hour_vn:02}:00");
-    let cron_local = data
-        .and_then(|d| d.schedule.as_ref())
-        .and_then(|s| s.production_cron_local.as_deref())
-        .unwrap_or("0 9 * * *");
+    let cron_summary = schedule_summary(
+        data.and_then(|d| {
+            d.production_schedules.as_ref().or_else(|| {
+                d.schedule
+                    .as_ref()
+                    .and_then(|s| s.production_schedules.as_ref())
+            })
+        }),
+    );
     let youtube_configured = data
         .and_then(|d| d.providers.get("youtube"))
         .and_then(|p| p.configured)
@@ -471,12 +500,13 @@ pub fn control_view() -> Html {
                     } else {
                         html! {
                             <p class="card-detail">
-                                { format!("Không có job chạy tay. Cron Orca Automation chạy mỗi sáng ({cron_local}).") }
+                                { format!("Không có job chạy tay. Lịch tự động theo Mode: {cron_summary}.") }
                             </p>
                         }
                     }}
                     <div class="card-actions">
                         <AppLink class="button" route={Route::Monitor}>{ "Mở Monitor" }</AppLink>
+                        <AppLink class="button" route={Route::Schedule}>{ "Lịch tự động theo Mode" }</AppLink>
                     </div>
                 </article>
 
@@ -810,5 +840,40 @@ pub fn control_view() -> Html {
                 html! {}
             }}
         </>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::ProductionScheduleEntry;
+
+    fn entry(enabled: bool, cron: &str) -> ProductionScheduleEntry {
+        ProductionScheduleEntry {
+            enabled,
+            cron_local: cron.to_string(),
+        }
+    }
+
+    #[test]
+    fn schedule_summary_lists_enabled_modes_and_handles_missing_data() {
+        assert!(schedule_summary(None).contains("chưa có dữ liệu"));
+
+        let none_enabled = ProductionSchedules {
+            flow: entry(false, "15 6 * * *"),
+            code: entry(false, ""),
+            gemini: entry(false, ""),
+        };
+        assert_eq!(schedule_summary(Some(&none_enabled)), "chưa bật Mode nào");
+
+        let some_enabled = ProductionSchedules {
+            flow: entry(true, "15 6 * * *"),
+            code: entry(false, ""),
+            gemini: entry(true, "0 12 * * *"),
+        };
+        let text = schedule_summary(Some(&some_enabled));
+        assert!(text.contains("Mode A (flow): 15 6 * * *"));
+        assert!(text.contains("Mode C (gemini): 0 12 * * *"));
+        assert!(!text.contains("Mode B"));
     }
 }

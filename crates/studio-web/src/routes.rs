@@ -40,7 +40,7 @@ pub const NAV_ROUTES: &[RouteMeta] = &[
         route: Route::Control,
         path: "/",
         label: "Control",
-        hint: "Tạo tập mới · tổng quan",
+        hint: "Tạo tập mới · tổng quan · lịch theo Mode",
     },
     RouteMeta {
         route: Route::Studio,
@@ -82,7 +82,7 @@ pub const NAV_ROUTES: &[RouteMeta] = &[
         route: Route::Schedule,
         path: "/schedule",
         label: "Schedule",
-        hint: "Tới hạn · đã đăng · kế hoạch",
+        hint: "Tự động sản xuất theo Mode · lịch đăng",
     },
     RouteMeta {
         route: Route::Analytics,
@@ -94,6 +94,6 @@ pub const NAV_ROUTES: &[RouteMeta] = &[
         route: Route::Settings,
         path: "/settings",
         label: "Settings",
-        hint: "Provider · credit · ngân sách",
+        hint: "Provider · lịch sản xuất Mode · ngân sách",
     },
 ];

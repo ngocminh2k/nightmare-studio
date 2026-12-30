@@ -782,10 +782,10 @@ async fn resume_episode(
             "Episode already has a queued or running job",
         ));
     }
-    let Ok(guard) = state.pipeline_guard.clone().try_lock_owned() else {
+    let Some(lease) = state.try_lock_pipeline(&episode_id) else {
         return Err(ApiError::conflict("Another pipeline run is in progress"));
     };
-    spawn_pipeline_resume(&state, &episode, approve_all, Some(guard));
+    spawn_pipeline_resume(&state, &episode, approve_all, Some(lease));
     Ok((StatusCode::ACCEPTED, Json(json!({"status": "started", "approve_all": approve_all, "episode": episode}))))
 }
 
@@ -811,24 +811,7 @@ pub fn strategy_default_production_mode(state: &AppState, project_id: &str) -> S
 async fn auto_produce_episode(
     State(state): State<AppState>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    let projects = state.repository.list_projects()?;
-    let project_id = if let Some(first) = projects.first() {
-        first
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string()
-    } else {
-        let created =
-            state
-                .repository
-                .create_project("Night Shift", "Automated horror production", "")?;
-        created
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string()
-    };
+    let project_id = state.default_project_id()?;
     let existing_urls = state.repository.source_urls()?;
     let source = state
         .source_provider
@@ -920,35 +903,38 @@ async fn start_mode_c_episode(
 }
 
 fn spawn_mode_c_pipeline(state: &AppState, episode: &Value, approve_all: bool) {
-    spawn_pipeline_resume(state, episode, approve_all, None);
+    let _ = spawn_pipeline_resume(state, episode, approve_all, None);
 }
 
-fn spawn_pipeline_resume(
+/// Spawn `production.resume` in the background, holding `lease` until it finishes.
+/// Returns the join handle whose result is `Ok(pipeline_value)` or `Err(scrubbed_error)`.
+pub(crate) fn spawn_pipeline_resume(
     state: &AppState,
     episode: &Value,
     approve_all: bool,
-    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
-) {
-    let Some(ep_id) = episode
+    lease: Option<crate::state::PipelineLease>,
+) -> Option<tokio::task::JoinHandle<Result<Value, String>>> {
+    let ep_id = episode
         .get("id")
         .and_then(Value::as_str)
-        .map(ToString::to_string)
-    else {
-        return;
-    };
+        .map(ToString::to_string)?;
     let production = state.production.clone();
     let repo = state.repository.clone();
-    tokio::spawn(async move {
-        let _guard = guard;
-        if let Err(err) = production.resume(&ep_id, approve_all).await {
-            let safe_msg = scrub_secret_text(&err.to_string());
-            let _ = repo.add_activity(
-                &ep_id,
-                "error",
-                &format!("Pipeline dừng ở bước nền: {safe_msg}"),
-            );
+    Some(tokio::spawn(async move {
+        let _lease = lease;
+        match production.resume(&ep_id, approve_all).await {
+            Ok(value) => Ok(value),
+            Err(err) => {
+                let safe_msg = scrub_secret_text(&err.to_string());
+                let _ = repo.add_activity(
+                    &ep_id,
+                    "error",
+                    &format!("Pipeline dừng ở bước nền: {safe_msg}"),
+                );
+                Err(safe_msg)
+            }
         }
-    });
+    }))
 }
 
 async fn get_episode(

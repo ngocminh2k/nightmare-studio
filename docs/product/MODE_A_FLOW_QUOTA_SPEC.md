@@ -52,8 +52,9 @@ Mode C) · gateway `muse-flow2api` `API.md` (`/v1/models`, `/admin/flow/profiles
 | Quota / throttle | Lỗi hạn mức (`402`/body hết lượt) hoặc bị giới hạn tốc độ/anti-abuse (`429`) — khác lỗi hard |
 | Lỗi hard | Lỗi còn lại sau bounded retry (unavailable, timeout, bad output, invalid input…) — đi đường manual task như cũ |
 | Quota wait | Trạng thái episode có `blocked_reason = flow_quota_wait:<kind>:<until>`; chờ worker tự resume |
-| In-flight (Mode A) | Episode Mode A non-terminal **không** bị `manual_hold`/`manual_media_required` — chặn daily scheduler tạo tập mới |
-| Daily scheduler | Tác vụ tự tạo tập mới theo `production_cron_local` (09:00 local) khi chưa chạy hôm nay |
+| In-flight (Mode A) | Episode Mode A (`flow`) non-terminal, không parked, **có job chạy/chờ hoặc đang giữ `pipeline_guard` hoặc `flow_quota_wait:*`** — chặn scheduler tạo tập mới cho mode `flow` (episode `stalled` không chặn) |
+| Scheduler theo mode | Mỗi mode (`flow`/`code`/`gemini`) có lịch riêng trong `production_schedules` (xem §4.3.4); mode `flow` còn kế thừa `production_cron_local` khi khóa mới vắng mặt |
+| Recovery worker | Worker nền (mặc định 300s/tick) tự `resume` episode **stalled** (vd `audio_ready` không job) qua `pipeline_guard`; không đụng episode `parked`/quota wait |
 | Quota worker | Worker nền (mặc định 60s/tick) tự `resume` episode quota wait khi `until <= now` |
 | Pipeline guard | `tokio::sync::Mutex<()>` dùng chung để chỉ 1 luồng pipeline chạy tại một thời điểm |
 | Gateway `:18610` | `http://127.0.0.1:18610/v1` — `muse2api`/`muse-flow2api`: cùng phục vụ LLM (`/v1/chat/completions`, vd `muse-spark`), ảnh (`flow-image`, `muse-image`, `muse-image-2.0`), video (`flow-video`, `muse-video`, `muse-video-2.0`) |
@@ -88,7 +89,7 @@ stage chạy (ảnh hoặc video)
        ▼
 Episode giữ nguyên status hiện tại, blocked_reason = flow_quota_wait:<kind>:<until>
   ├─ batch worker: bỏ qua (không resume, không set cooldown)
-  ├─ daily scheduler: coi là in-flight → không tạo tập mới
+  ├─ scheduler mode flow: coi là in-flight → không tạo tập mới; recovery worker bỏ qua (không stalled)
   └─ quota worker (tick ≤60s): khi until <= now → production.resume(ep, true)
        ├─ bắt đầu stage: clear blocked_reason quota cũ
        ├─ còn quota → blocked_reason mới (until mới)
@@ -403,12 +404,14 @@ struct FlowProfile {
    lỗi throttle 429 ⇒ `throttled_until` (bước 6). Ghim profile ⇒ **không** fallback model (như ảnh
    §4.1.3).
 2. **Auto profile + có `admin_profiles`:**
-   - Nếu `valid` không rỗng và **mọi** profile trong `valid` đều có `credits_limit = Some(l)` với
-     `l < needed`: nếu `mode_a_video_fallback_models` có giá trị ⇒ thử chuỗi fallback §4.1.5 (fallback
-     đều lỗi ⇒ trả lỗi cuối của fallback); nếu không có fallback ⇒ trả
-     `ProviderError::invalid_input("muse2api", "No Google Flow profile has credits_limit >= {needed}
-     credits (needed for {dur}s at {resolution}); use 360p or a shorter duration")` — không chờ vô
-     hạn, không gọi video Flow.
+   - **REVISED 3 (PO 2026-12-30):** bên provider không đủ credits để tạo clip (kể cả khi `valid`
+     không rỗng và mọi profile có `credits_limit < needed`, hoặc mọi profile `credits < needed`) ⇒
+     **luôn là `ProviderError::quota_exceeded_until("muse2api", msg, retry_at)`**, KHÔNG phải
+     `invalid_input` và KHÔNG tạo manual task/manual hold. `retry_at` tính như dưới:
+     `reset_candidates` = `credits_reset_at > now` của các profile `valid` có `credits_limit` là
+     `None` hoặc `>= needed`; nếu không có thì lấy min `credits_reset_at > now` của mọi profile
+     `valid`; nếu vẫn không có ⇒ `now + NIGHTMARE_FLOW_QUOTA_FALLBACK_WAIT_SECONDS`. Quota worker
+     tự resume khi tới hạn. Fallback model chuỗi §4.1.5 vẫn được thử như bình thường nếu cấu hình.
    - `eligible` = các profile `valid` thỏa **cả**:
      - chưa được thử trong lần gọi này (`attempted`),
      - không bị exhausted cache tới hạn (`is_flow_profile_exhausted` với kind `video`),
@@ -822,6 +825,25 @@ Vòng worker (spawn trong `serve_api` cùng chỗ daily scheduler/batch worker):
 
 #### 4.3.4 Daily scheduler sửa đổi (`server.rs:251-334`)
 
+> **Cập nhật 2026-12-30 (change `auto-production-scheduler`):** phần "daily scheduler đơn lẻ" dưới
+> đây đã được thay bằng scheduler **theo từng mode**; chi tiết vận hành ở
+> `docs/PRODUCTION-RUNBOOK.md` §9. Tóm tắt thay đổi so với mục này:
+> - Lịch nằm ở `production_schedules.{flow,code,gemini}` (`enabled`, `cron_local`); scheduler chạy
+>   độc lập từng mode, không dùng `default_production_mode`. Khi khóa mới vắng mặt, `flow` kế thừa
+>   `daily_publish_schedule.enabled` + `production_cron_local`; `code`/`gemini` tắt.
+> - Trạng thái bền vững ở bảng `production_schedule_runs` (mỗi project/mode/ngày local một row
+>   `trigger=cron`), thay cho `last_run_day` in-memory. Cổng theo thứ tự `kill_switch` →
+>   `invalid_cron` → `pipeline_busy` → `mode_in_flight` → `discover_failed`; lỗi discover/start ghi
+>   trên run và thử lại theo backoff (`NIGHTMARE_SCHEDULE_MAX_ATTEMPTS_PER_DAY` mặc định 3,
+>   `NIGHTMARE_SCHEDULE_DISCOVER_BACKOFF_SECONDS` mặc định 600).
+> - In-flight = chỉ episode có job `queued`/`running`, đang giữ guard, hoặc `flow_quota_wait:*`
+>   (quota-wait **vẫn** tính in-flight, chặn run `flow` mới). Episode `audio_ready` không job là
+>   `stalled`: không chặn scheduler, được recovery worker (`NIGHTMARE_RECOVERY_WORKER_ENABLED`,
+>   mặc định bật, tick 300s) tự `resume(approve_all=true)`, cooldown lỗi 15 phút → tối đa 4h.
+> - Run qua cổng ưu tiên `resume_episode` tập `stalled` cũ nhất rồi mới discover/tạo tập mới
+>   (`create_episode`); `post /api/schedule/run` dùng chung đường này với `trigger=manual`.
+> - Timezone lấy từ `daily_publish_schedule.timezone`, offset cố định (không DST).
+
 1. **Điều kiện thời gian** (giờ địa phương của server): thay `hour == target && minute == target`
    bằng "đã đến/qua mốc trong ngày và chưa chạy hôm nay":
    - `today = now_local.format("%Y-%m-%d")`;
@@ -995,8 +1017,8 @@ server** sau khi đổi `.env`. Không in giá trị key/bí mật khi kiểm tr
 ### 4.5 Luồng end-to-end
 
 ```
-Daily scheduler (sau 09:00 local, chưa chạy hôm nay)
-  │  không có episode Mode A in-flight (quota_wait vẫn tính in-flight)
+Scheduler mode flow (sau giờ production_schedules.flow.cron_local; legacy production_cron_local)
+  │  không có episode Mode A active in-flight (quota_wait vẫn tính in-flight)
   ▼
 auto_produce / produce mode=flow  (hoặc Mode A tạo tay từ kho truyện)
   │

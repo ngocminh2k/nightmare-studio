@@ -61,6 +61,68 @@ impl WatchdogState {
     }
 }
 
+/// Public status snapshot for the background stalled-episode recovery worker.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoveryState {
+    pub enabled: bool,
+    pub interval_seconds: u64,
+    pub last_scan_at: Option<String>,
+    pub last_action: Option<Value>,
+    pub last_error: String,
+}
+
+impl RecoveryState {
+    pub fn from_env() -> Self {
+        let enabled = match std::env::var("NIGHTMARE_RECOVERY_WORKER_ENABLED") {
+            Ok(raw) => !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            ),
+            Err(_) => true,
+        };
+        let interval_seconds = std::env::var("NIGHTMARE_RECOVERY_WORKER_INTERVAL_SECONDS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(300)
+            .max(5);
+        Self {
+            enabled,
+            interval_seconds,
+            last_scan_at: None,
+            last_action: None,
+            last_error: String::new(),
+        }
+    }
+}
+
+/// Held pipeline guard that also records which episode currently owns the pipeline.
+/// Dropping the lease clears the owner and releases the mutex.
+pub struct PipelineLease {
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+    owner: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl PipelineLease {
+    pub fn set_episode(&self, episode_id: &str) {
+        let trimmed = episode_id.trim();
+        if let Ok(mut slot) = self.owner.lock() {
+            *slot = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
+    }
+}
+
+impl Drop for PipelineLease {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.owner.lock() {
+            *slot = None;
+        }
+    }
+}
+
 /// Public status snapshot for the 1-click YouTube OAuth2 Re-Auth session (zero secrets!).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct YouTubeOAuthSession {
@@ -124,6 +186,9 @@ pub struct AppState {
     /// Serializes pipeline entry points (batch worker, quota worker, daily scheduler)
     /// so two flows never call `production.resume` / `produce` concurrently.
     pub pipeline_guard: Arc<Mutex<()>>,
+    /// Episode id currently owning `pipeline_guard` (set by `PipelineLease`).
+    pub pipeline_owner: Arc<std::sync::Mutex<Option<String>>>,
+    pub recovery_state: Arc<RwLock<RecoveryState>>,
     pub sse_poll_seconds: f64,
     pub sse_heartbeat_seconds: f64,
 }
@@ -176,6 +241,8 @@ impl AppState {
             watchdog_state: Arc::new(RwLock::new(WatchdogState::from_env())),
             episode_write_locks: Arc::new(Mutex::new(HashMap::new())),
             pipeline_guard: Arc::new(Mutex::new(())),
+            pipeline_owner: Arc::new(std::sync::Mutex::new(None)),
+            recovery_state: Arc::new(RwLock::new(RecoveryState::from_env())),
             sse_poll_seconds: read_env_f64("NIGHTMARE_SSE_POLL_SECONDS", DEFAULT_SSE_POLL_SECONDS)
                 .max(0.25),
             sse_heartbeat_seconds: read_env_f64(
@@ -371,6 +438,35 @@ impl AppState {
                 .to_string());
         }
         Ok(self.preferred_project_id(&projects, None))
+    }
+
+    /// Try to take the shared pipeline guard for `episode_id`.
+    /// Returns `None` when another pipeline holds it.
+    pub fn try_lock_pipeline(&self, episode_id: &str) -> Option<PipelineLease> {
+        let guard = self.pipeline_guard.clone().try_lock_owned().ok()?;
+        if let Ok(mut slot) = self.pipeline_owner.lock() {
+            let trimmed = episode_id.trim();
+            *slot = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
+        Some(PipelineLease {
+            _guard: guard,
+            owner: self.pipeline_owner.clone(),
+        })
+    }
+
+    pub fn pipeline_owner_episode(&self) -> Option<String> {
+        self.pipeline_owner
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
+
+    pub fn pipeline_busy(&self) -> bool {
+        self.pipeline_guard.try_lock().is_err()
     }
 
     /// Deduplicate a manually pasted source URL by appending `#mc2`, `#mc3`, ... on collision.

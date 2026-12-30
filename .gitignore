@@ -50,3 +50,6 @@ data/canvas-cdp-profile/
 /.nofix.txt
 
 .next-prod/
+
+# Rust build output
+target/
