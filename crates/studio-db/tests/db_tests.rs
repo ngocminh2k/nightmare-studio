@@ -1266,3 +1266,40 @@ fn delete_episode_cascades_and_cleans_non_fk_references() {
     assert_eq!(batches[0]["episode_ids"], json!([oid.clone()]));
     assert!(repo.get_episode(&oid).unwrap().is_some());
 }
+
+#[test]
+fn auto_resolve_manual_tasks_closes_open_rows_only() {
+    let (_dir, repo) = temp_repo();
+    let project = repo.create_project("P", "", "").expect("project");
+    let pid = project["id"].as_str().unwrap().to_string();
+    let ep = repo
+        .create_episode(&pid, "AutoResolve", "", "text", "flow")
+        .expect("episode");
+    let eid = ep["id"].as_str().unwrap().to_string();
+
+    let t1 = repo
+        .create_manual_task(&eid, 1, "main", "transient error", "img", "vid", &json!([]))
+        .expect("task 1");
+    let t2 = repo
+        .create_manual_task(&eid, 2, "main", "uploaded", "img", "vid", &json!([]))
+        .expect("task 2");
+    let t2_id = t2["id"].as_str().unwrap();
+    repo.add_manual_artifact(t2_id, "output_image", "a.png", "image/png", 10, "sum1", "a.png", &json!({}))
+        .expect("img");
+    repo.add_manual_artifact(t2_id, "output_video", "a.mp4", "video/mp4", 10, "sum2", "a.mp4", &json!({}))
+        .expect("vid");
+    repo.confirm_manual_task(t2_id).expect("accept task 2");
+
+    assert_eq!(repo.open_manual_scene_numbers(&eid).unwrap(), vec![1]);
+    assert_eq!(repo.auto_resolve_manual_tasks(&eid, 1).unwrap(), 1);
+    assert!(repo.open_manual_scene_numbers(&eid).unwrap().is_empty());
+    assert_eq!(repo.auto_resolve_manual_tasks(&eid, 1).unwrap(), 0);
+    assert_eq!(repo.auto_resolve_manual_tasks(&eid, 2).unwrap(), 0);
+
+    let ws = repo.get_manual_workspace(&eid).unwrap().unwrap();
+    let tasks = ws["tasks"].as_array().unwrap();
+    let got_t1 = tasks.iter().find(|t| t["id"] == t1["id"]).unwrap();
+    let got_t2 = tasks.iter().find(|t| t["id"] == t2["id"]).unwrap();
+    assert_eq!(got_t1["status"], json!("auto_resolved"));
+    assert_eq!(got_t2["status"], json!("accepted"));
+}

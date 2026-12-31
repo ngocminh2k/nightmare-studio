@@ -2213,3 +2213,118 @@ async fn mode_a_flow_video_model_passes_guard_and_calls_provider() {
     assert_eq!(done["status"], json!("completed"), "done={done}");
     assert_eq!(media.video_calls.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn mode_a_video_continues_remaining_scenes_and_auto_recovers_transient_failure() {
+    use std::collections::HashMap;
+    use studio_pipeline::VideoShotMode;
+
+    struct FlakySceneMedia {
+        attempts: Arc<Mutex<HashMap<String, usize>>>,
+    }
+    #[async_trait]
+    impl MediaProvider for FlakySceneMedia {
+        fn name(&self) -> &str {
+            "muse2api"
+        }
+        fn video_model_name(&self) -> Option<&str> {
+            Some("flow-video")
+        }
+        async fn generate_image(
+            &self,
+            _prompt: &str,
+            output_path: &Path,
+        ) -> ProviderResult<PathBuf> {
+            fs::write(output_path, b"PNG").unwrap();
+            Ok(output_path.to_path_buf())
+        }
+        async fn generate_video(
+            &self,
+            _image_path: &Path,
+            _motion_prompt: &str,
+            output_path: &Path,
+            _duration_s: Option<u32>,
+        ) -> ProviderResult<PathBuf> {
+            let fname = output_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            let count = {
+                let mut map = self.attempts.lock().unwrap();
+                let entry = map.entry(fname.clone()).or_insert(0);
+                *entry += 1;
+                *entry
+            };
+            // Scene 2 fails all 3 attempts in main pass, then succeeds on solo retry (#4).
+            if fname == "scene-002.mp4" && count <= 3 {
+                return Err(ProviderError::unavailable(
+                    "muse2api",
+                    "Something went wrong. Please try again.",
+                ));
+            }
+            if let Some(parent) = output_path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(output_path, b"MP4_OK").unwrap();
+            Ok(output_path.to_path_buf())
+        }
+        fn multishot_uses_at_image_tags(&self) -> bool {
+            false
+        }
+    }
+
+    let (tmp, repo) = open_temp_repo();
+    let (_pid, eid) = create_project_and_episode(&repo, "flow", "audio_ready");
+    let episode_dir = tmp.path().join("outputs").join(&eid);
+    let frames_dir = episode_dir.join("starting_frames");
+    fs::create_dir_all(&frames_dir).unwrap();
+    let mut scenes = Vec::new();
+    for num in 1..=3 {
+        let frame = frames_dir.join(format!("scene-{num:03}.png"));
+        fs::write(&frame, b"PNG").unwrap();
+        scenes.push(json!({
+            "number": num,
+            "narration": format!("Scene {num} narration."),
+            "visual_description": format!("Scene {num} visual."),
+            "motion_prompt": format!("0-4s: Scene {num} slow camera move."),
+            "motion_prompt_plan_version": 3,
+            "audio_duration_seconds": 4.0,
+            "target_duration_seconds": 4.0,
+            "asset_path": frame.to_string_lossy(),
+            "starting_frame_path": frame.to_string_lossy(),
+        }));
+    }
+    repo.update_episode_storyboard(&eid, &Value::Array(scenes))
+        .unwrap();
+    // Pre-existing open manual_tasks row on scene 1 must NOT block or skip automatic generation.
+    repo.create_manual_task(&eid, 1, "main", "prior transient error", "img", "vid", &json!([]))
+        .unwrap();
+    assert_eq!(repo.open_manual_scene_numbers(&eid).unwrap(), vec![1]);
+
+    let attempts = Arc::new(Mutex::new(HashMap::new()));
+    let media = Arc::new(FlakySceneMedia {
+        attempts: attempts.clone(),
+    });
+    let runner = JobRunner::new(repo.clone())
+        .with_outputs_root(tmp.path().join("outputs"))
+        .with_config_dir(repo_config_dir())
+        .with_media(media)
+        .with_video_shot_mode(Some(VideoShotMode::OneShot));
+    let job = runner.enqueue(&eid, "video").unwrap();
+    let done = runner.run(job["id"].as_str().unwrap(), false).await.unwrap();
+
+    assert_eq!(done["status"], json!("completed"), "done={done}");
+    for num in 1..=3 {
+        let clip = episode_dir.join("clips").join(format!("scene-{num:03}.mp4"));
+        assert!(clip.is_file() && fs::metadata(&clip).unwrap().len() > 0, "missing clip {clip:?}");
+    }
+    assert!(
+        repo.open_manual_scene_numbers(&eid).unwrap().is_empty(),
+        "scene 1 manual task should have been auto_resolved"
+    );
+    let recorded = attempts.lock().unwrap().clone();
+    assert_eq!(recorded.get("scene-001.mp4").copied(), Some(1));
+    assert_eq!(recorded.get("scene-002.mp4").copied(), Some(4));
+    assert_eq!(recorded.get("scene-003.mp4").copied(), Some(1));
+}

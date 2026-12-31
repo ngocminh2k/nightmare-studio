@@ -342,6 +342,19 @@ impl StudioRepository {
         })
     }
 
+    /// Mark any open `needs_manual_media` tasks for a scene as resolved once the pipeline
+    /// generates the media automatically (manual assist is optional, never blocking).
+    pub fn auto_resolve_manual_tasks(&self, episode_id: &str, scene_number: i64) -> DbResult<usize> {
+        self.with_conn_mut(|conn| {
+            let changed = conn.execute(
+                "UPDATE manual_tasks SET status = 'auto_resolved', updated_at = ?3 \
+                 WHERE episode_id = ?1 AND scene_number = ?2 AND status = 'needs_manual_media'",
+                params![episode_id, scene_number, utc_now_py_iso()],
+            )?;
+            Ok(changed)
+        })
+    }
+
     pub fn list_episodes(&self, project_id: Option<&str>) -> DbResult<Vec<Value>> {
         self.with_conn(|conn| {
             let rows = match project_id {

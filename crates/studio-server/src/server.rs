@@ -150,7 +150,7 @@ pub fn classify_episode(
     let blocked = blocked_raw.to_ascii_lowercase();
     if matches!(
         blocked.as_str(),
-        "manual_hold" | "manual_media_required" | "missing_scene_spec"
+        "manual_hold" | "missing_scene_spec"
     ) || status.starts_with("awaiting_")
     {
         return EpisodeActivityClass::Parked;
@@ -447,7 +447,6 @@ pub async fn process_one_queued_batch_step(
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             if blocked.eq_ignore_ascii_case("manual_hold")
-                || blocked.eq_ignore_ascii_case("manual_media_required")
                 || blocked.starts_with("flow_quota_wait:")
                 || cooldowns.contains_key(eid)
             {
@@ -1465,7 +1464,6 @@ mod scheduler_tests {
         // Parked: manual holds and awaiting_* review statuses.
         for (status, blocked) in [
             ("audio_ready", "manual_hold"),
-            ("video_ready", "manual_media_required"),
             ("audio_ready", "missing_scene_spec"),
             ("awaiting_script_review", ""),
             ("awaiting_asset_review", ""),
@@ -1493,9 +1491,13 @@ mod scheduler_tests {
                 "expected terminal for {status}"
             );
         }
-        // Stalled: audio_ready with no job/guard/hold (the classic stuck flow fixture).
+        // Stalled: audio_ready with no job/guard/hold, or manual_media_required (auto-retried by recovery).
         assert_eq!(
             classify_episode(&ep("e4", "flow", "audio_ready", ""), false, None),
+            EpisodeActivityClass::Stalled
+        );
+        assert_eq!(
+            classify_episode(&ep("e4", "flow", "video_ready", "manual_media_required"), false, None),
             EpisodeActivityClass::Stalled
         );
         // unknown blocked reason still stalled (non-terminal, no job)

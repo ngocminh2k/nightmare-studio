@@ -2046,5 +2046,323 @@ async fn youtube_oauth_helpers_env_upsert_and_exchange() {
     assert!(err.to_string().contains("invalid_grant"));
 }
 
+#[tokio::test]
+async fn muse2api_flow_video_sends_auto_profile_even_when_admin_profiles_lists_ava_first() {
+    use axum::extract::Path as AxumPath;
+    let tmp = TempDir::new().unwrap();
+    let ref_img = tmp.path().join("ref.png");
+    image::RgbImage::from_pixel(8, 8, image::Rgb([10, 20, 30]))
+        .save(&ref_img)
+        .unwrap();
+
+    let seen_profiles = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let sp = seen_profiles.clone();
+    let app = Router::new()
+        .route(
+            "/admin/flow/profiles",
+            get(|| async move {
+                Json(json!({
+                    "profiles": [
+                        {
+                            "name": "Ava",
+                            "selected": true,
+                            "isDefault": false,
+                            "missing": false,
+                            "credits": 50,
+                            "credits_limit": 50,
+                            "credits_reset_at": 1893456000
+                        },
+                        {
+                            "name": "dreamlikeastar1997",
+                            "selected": true,
+                            "isDefault": false,
+                            "missing": false,
+                            "credits": 50,
+                            "credits_limit": 50,
+                            "credits_reset_at": 1893456100
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/v1/videos",
+            post(move |Json(body): Json<JsonValue>| {
+                let sp = sp.clone();
+                async move {
+                    let prof = body
+                        .get("profile")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_string);
+                    sp.lock().unwrap().push(prof.clone());
+                    if prof.as_deref() == Some("Ava") {
+                        return (
+                            StatusCode::PAYMENT_REQUIRED,
+                            Json(json!({"error": {"code": "no_credits", "message": "no_credits"}})),
+                        )
+                            .into_response();
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({"task_id": "vid-ok", "status": "queued"})),
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/v1/videos/{task_id}",
+            get(|AxumPath(_id): AxumPath<String>| async move {
+                Json(json!({
+                    "id": "vid-ok",
+                    "status": "completed",
+                    "video": {"url": "/v1/media/ok.mp4"}
+                }))
+            }),
+        )
+        .route(
+            "/v1/media/{name}",
+            get(|AxumPath(_name): AxumPath<String>| async move {
+                (StatusCode::OK, b"AUTO_OK_MP4".to_vec())
+            }),
+        );
+
+    let base = spawn_server(app).await;
+    for (idx, prof_cfg) in ["", "auto"].into_iter().enumerate() {
+        let provider = Muse2ApiMediaProvider::new(CanvasCDPSettings {
+            media_mode: "muse2api".to_string(),
+            muse2api_url: base.clone(),
+            muse2api_api_key: "flow-key".to_string(),
+            muse2api_video_model: "flow-video".to_string(),
+            muse2api_video_resolution: "720p".to_string(),
+            muse2api_profile: prof_cfg.to_string(),
+            muse2api_poll_interval_seconds: 0.05,
+            muse2api_video_timeout_seconds: 15,
+            ..CanvasCDPSettings::default()
+        });
+        let out = tmp.path().join(format!("auto_{idx}.mp4"));
+        provider
+            .generate_video(&ref_img, "slow camera pan", &out, Some(6))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"AUTO_OK_MP4");
+    }
+
+    let seen = seen_profiles.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        vec![Some("auto".to_string()), Some("auto".to_string())],
+        "expected both empty and 'auto' configs to send profile='auto' without pinning Ava"
+    );
+}
+
+#[tokio::test]
+async fn muse2api_flow_video_auto_402_no_credits_returns_quota_wait_with_reset_time() {
+    let tmp = TempDir::new().unwrap();
+    let ref_img = tmp.path().join("ref.png");
+    image::RgbImage::from_pixel(8, 8, image::Rgb([10, 20, 30]))
+        .save(&ref_img)
+        .unwrap();
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let reset_ava = now + 300;
+    let reset_dream = now + 600;
+    let seen_profiles = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let sp = seen_profiles.clone();
+    let app = Router::new()
+        .route(
+            "/admin/flow/profiles",
+            get(move || async move {
+                Json(json!({
+                    "profiles": [
+                        {
+                            "name": "Ava",
+                            "selected": true,
+                            "isDefault": false,
+                            "missing": false,
+                            "credits": 5,
+                            "credits_limit": 5,
+                            "credits_reset_at": reset_ava
+                        },
+                        {
+                            "name": "dreamlikeastar1997",
+                            "selected": true,
+                            "isDefault": false,
+                            "missing": false,
+                            "credits": 0,
+                            "credits_limit": 50,
+                            "credits_reset_at": reset_dream
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/v1/videos",
+            post(move |Json(body): Json<JsonValue>| {
+                let sp = sp.clone();
+                async move {
+                    let prof = body
+                        .get("profile")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_string);
+                    sp.lock().unwrap().push(prof);
+                    (
+                        StatusCode::PAYMENT_REQUIRED,
+                        Json(json!({"error": {"code": "no_credits", "message": "no_credits"}})),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+
+    let base = spawn_server(app).await;
+    let provider = Muse2ApiMediaProvider::new(CanvasCDPSettings {
+        media_mode: "muse2api".to_string(),
+        muse2api_url: base,
+        muse2api_api_key: "flow-key".to_string(),
+        muse2api_video_model: "flow-video".to_string(),
+        muse2api_video_resolution: "720p".to_string(),
+        muse2api_profile: String::new(),
+        muse2api_poll_interval_seconds: 0.05,
+        muse2api_video_timeout_seconds: 15,
+        ..CanvasCDPSettings::default()
+    });
+    let out = tmp.path().join("exhausted.mp4");
+    let err = provider
+        .generate_video(&ref_img, "slow push in", &out, Some(6))
+        .await
+        .unwrap_err();
+
+    let seen = seen_profiles.lock().unwrap().clone();
+    assert_eq!(seen, vec![Some("auto".to_string())]);
+    let expected_ts = reset_dream + studio_providers::media::flow_quota_margin_seconds();
+    match err {
+        ProviderError::QuotaExceeded { retry_at, .. } => {
+            assert_eq!(retry_at, Some(expected_ts));
+        }
+        other => panic!("expected QuotaExceeded with retry_at={expected_ts}, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn muse2api_flow_video_pinned_profile_402_no_credits_does_not_rotate() {
+    use axum::extract::Path as AxumPath;
+    let tmp = TempDir::new().unwrap();
+    let ref_img = tmp.path().join("ref.png");
+    image::RgbImage::from_pixel(8, 8, image::Rgb([10, 20, 30]))
+        .save(&ref_img)
+        .unwrap();
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let reset_ava = now + 300;
+    let reset_dream = now + 600;
+    let seen_profiles = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let sp = seen_profiles.clone();
+    let app = Router::new()
+        .route(
+            "/admin/flow/profiles",
+            get(move || async move {
+                Json(json!({
+                    "profiles": [
+                        {
+                            "name": "Ava",
+                            "selected": true,
+                            "isDefault": false,
+                            "missing": false,
+                            "credits": 5,
+                            "credits_limit": 5,
+                            "credits_reset_at": reset_ava
+                        },
+                        {
+                            "name": "dreamlikeastar1997",
+                            "selected": true,
+                            "isDefault": false,
+                            "missing": false,
+                            "credits": 50,
+                            "credits_limit": 50,
+                            "credits_reset_at": reset_dream
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/v1/videos",
+            post(move |Json(body): Json<JsonValue>| {
+                let sp = sp.clone();
+                async move {
+                    let prof = body
+                        .get("profile")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_string);
+                    sp.lock().unwrap().push(prof.clone());
+                    if prof.as_deref() == Some("Ava") {
+                        return (
+                            StatusCode::PAYMENT_REQUIRED,
+                            Json(json!({"error": {"code": "no_credits", "message": "no_credits"}})),
+                        )
+                            .into_response();
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({"task_id": "vid-ok", "status": "queued"})),
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/v1/videos/{task_id}",
+            get(|AxumPath(_id): AxumPath<String>| async move {
+                Json(json!({
+                    "id": "vid-ok",
+                    "status": "completed",
+                    "video": {"url": "/v1/media/ok.mp4"}
+                }))
+            }),
+        )
+        .route(
+            "/v1/media/{name}",
+            get(|AxumPath(_name): AxumPath<String>| async move {
+                (StatusCode::OK, b"OK_MP4".to_vec())
+            }),
+        );
+
+    let base = spawn_server(app).await;
+    let provider = Muse2ApiMediaProvider::new(CanvasCDPSettings {
+        media_mode: "muse2api".to_string(),
+        muse2api_url: base,
+        muse2api_api_key: "flow-key".to_string(),
+        muse2api_video_model: "flow-video".to_string(),
+        muse2api_video_resolution: "720p".to_string(),
+        muse2api_profile: "Ava".to_string(),
+        muse2api_poll_interval_seconds: 0.05,
+        muse2api_video_timeout_seconds: 15,
+        ..CanvasCDPSettings::default()
+    });
+    let out = tmp.path().join("pinned.mp4");
+    let err = provider
+        .generate_video(&ref_img, "slow push in", &out, Some(6))
+        .await
+        .unwrap_err();
+
+    let seen = seen_profiles.lock().unwrap().clone();
+    assert_eq!(seen, vec![Some("Ava".to_string())]);
+    let expected_ts = reset_ava + studio_providers::media::flow_quota_margin_seconds();
+    match err {
+        ProviderError::QuotaExceeded { retry_at, .. } => {
+            assert_eq!(retry_at, Some(expected_ts));
+        }
+        other => panic!("expected QuotaExceeded with retry_at={expected_ts}, got {other:?}"),
+    }
+}
+
 #[allow(dead_code)]
 fn _unused_story(_: SourceStory) {}
