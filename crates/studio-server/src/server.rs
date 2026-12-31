@@ -87,6 +87,52 @@ pub struct EpisodeSnapshot {
     pub has_active_job: bool,
 }
 
+/// Jobs left `running` without a lease can only be orphans from a previous server process
+/// (in-process pipeline jobs never set `lease_until`). They block the quota/recovery
+/// workers forever, so fail them once at startup.
+pub fn fail_orphaned_jobs(repo: &studio_db::StudioRepository) -> usize {
+    let Ok(episodes) = repo.list_episodes(None) else {
+        return 0;
+    };
+    let mut failed = 0;
+    for ep in episodes {
+        let Some(ep_id) = ep.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(jobs) = repo.list_jobs(ep_id) else {
+            continue;
+        };
+        for job in jobs {
+            let running = job.get("status").and_then(Value::as_str) == Some("running");
+            let no_lease = job
+                .get("lease_until")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty();
+            let Some(job_id) = job.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if running
+                && no_lease
+                && !job_id.is_empty()
+                && repo
+                    .update_job(
+                        job_id,
+                        Some("failed"),
+                        Some(100),
+                        Some("orphaned: server restarted while job was running (no lease)"),
+                        None,
+                    )
+                    .is_ok()
+            {
+                failed += 1;
+            }
+        }
+    }
+    failed
+}
+
 /// Classify an episode for scheduler in-flight / recovery decisions.
 pub fn classify_episode(
     ep: &Value,
@@ -1174,6 +1220,10 @@ pub async fn serve_api(
             tracing::warn!(count = n, "Marked orphaned running schedule runs as failed");
         }
     }
+    let orphan_jobs = fail_orphaned_jobs(&state.repository);
+    if orphan_jobs > 0 {
+        tracing::warn!(count = orphan_jobs, "Marked orphaned running jobs as failed");
+    }
     let (sched_stop_tx, mut sched_stop_rx) = oneshot::channel::<()>();
     let sched_state = state.clone();
     let scheduler_handle = tokio::spawn(async move {
@@ -1476,5 +1526,29 @@ mod scheduler_tests {
         assert!(env_cfg.max_attempts_per_day >= 1);
         assert!(env_cfg.discover_backoff_seconds >= 1);
         let _ = Utc.with_ymd_and_hms(2026, 12, 30, 2, 0, 0).unwrap();
+    }
+
+    #[test]
+    fn startup_sweep_fails_running_jobs_without_lease() {
+        let repo = studio_db::StudioRepository::open_in_memory().expect("repo");
+        let project = repo.create_project("P", "", "").expect("project");
+        let project_id = project["id"].as_str().unwrap();
+        let episode = repo
+            .create_episode(project_id, "Ep", "", "story", "flow")
+            .expect("episode");
+        let ep_id = episode["id"].as_str().unwrap();
+        let orphan = repo.create_job(ep_id, "assets", None, None, None).expect("job1");
+        let queued = repo.create_job(ep_id, "video", None, None, None).expect("job2");
+        let orphan_id = orphan["id"].as_str().unwrap();
+        let queued_id = queued["id"].as_str().unwrap();
+        repo.update_job(orphan_id, Some("running"), None, None, None).unwrap();
+
+        assert_eq!(fail_orphaned_jobs(&repo), 1);
+
+        let jobs = repo.list_jobs(ep_id).unwrap();
+        let find = |id: &str| jobs.iter().find(|j| j["id"] == id).cloned().unwrap();
+        assert_eq!(find(orphan_id)["status"], "failed");
+        assert!(find(orphan_id)["error"].as_str().unwrap().contains("orphaned"));
+        assert_eq!(find(queued_id)["status"], "queued");
     }
 }
