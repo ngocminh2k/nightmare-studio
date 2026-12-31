@@ -99,5 +99,21 @@ $tray.BalloonTipTitle = "Nightmare Studio"
 $tray.BalloonTipText = "Running. Left-click to open, right-click for menu."
 $tray.ShowBalloonTip(1500)
 
+# Supervision: api/web/mcp are restarted automatically if they die.
+$supervisor = New-Object System.Windows.Forms.Timer
+$supervisor.Interval = 15000
+$supervisor.Add_Tick({
+    foreach ($s in $services) {
+        try {
+            if (-not (Test-PortListening $s.Port)) {
+                Start-StudioService $s
+                Add-Content -Path (Join-Path $logDir "tray.log") -Value ("{0} restarted {1} (port {2})" -f (Get-Date -Format o), $s.Name, $s.Port)
+            }
+        } catch {}
+    }
+})
+$supervisor.Start()
+
 [System.Windows.Forms.Application]::Run()
+$supervisor.Stop()
 $tray.Dispose()
