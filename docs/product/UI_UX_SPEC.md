@@ -157,6 +157,16 @@ Mọi quyết định hiển thị `actor` + `evidence_strength` (R-UI-09).
 
 ## 7. Schedule (`/schedule`)
 
+- Khối **"Tự động sản xuất"** phía trên 3 cột lịch đăng: mỗi Mode (`flow` Mode A Flow, `code` Mode B
+  HyperFrames, `gemini` Mode C Gemini) một card — trạng thái lịch (Đã tắt lịch / Đang chờ / Chờ hạ
+  nhiệt / Đang chạy / Thành công / Thất bại, badge có text + tone), cron + timezone, giờ chạy kế
+  tiếp, cổng đang chờ kèm lý do/thời điểm thử lại, lần chạy gần nhất (trigger Theo lịch/Chạy ngay,
+  episode, lỗi), episode đang chạy kèm tiến độ + timeline các bước (`<ol>`, A11Y-5) và link xem
+  episode (`/mode-a` hoặc `/review`), danh sách tập bị kẹt, nút **"Chạy ngay"** (`POST
+  /api/schedule/run`, disable/loading khi gửi hoặc mode đang chạy, báo lỗi cổng nếu bị chặn). Dòng
+  trạng thái recovery worker (bật/tắt, quét gần nhất, thao tác/lỗi gần nhất) dưới các card.
+  Dữ liệu đọc từ `GET /api/schedule` khối `automation`, tự poll 30s (U-3), có loading/empty/error
+  và ẩn dữ liệu cũ khi fetch lỗi (U-4).
 - 3 cột: **Tới hạn** / **Đã đăng** / **Kế hoạch tương lai**.
 - Mỗi lịch có: ngày, chủ đề, format, rationale của Agent.
 - Cho phép user sửa ngày / đổi format / bỏ lịch (đây là quyền can thiệp ở cấp lịch, không phải duyệt nội dung).
@@ -174,6 +184,7 @@ Mọi quyết định hiển thị `actor` + `evidence_strength` (R-UI-09).
 | Google Flow | Danh sách account, credit, account đang active, nút đổi account |
 | YouTube | Trạng thái OAuth, kênh đang liên kết, nút reconnect |
 | **Chiến lược** (D-48, R-AGT-05) | Target thời lượng tập (~15 phút) · cadence publish · ngưỡng QC (8.0) · format bật/tắt (16:9 luôn bật) · pacing · prompt template hook/ending. **Đây là nơi duy nhất Agent được ghi chiến lược** — mọi thay đổi ở đây phải ghi `agent_decisions` (rationale + evidence) |
+| **Lịch sản xuất theo Mode** | 3 dòng Mode A (`flow`) / Mode B (`code`) / Mode C (`gemini`): checkbox bật/tắt, input cron `M H * * *` (validate tại chỗ, lưu qua `PUT /api/settings`), hiển thị timezone + giờ chạy kế tiếp. Giá trị đọc từ config/API, không hardcode (U-9). Lưu bằng nút "Lưu cấu hình" của trang |
 | Ngân sách | Cap credit Flow/tập (~900) · **re-render 30% — baseline để so sánh, KHÔNG chặn** (D-66) · cap quota ảnh **Flow** (Mode A) · cap quota ảnh **Antigravity** (Mode B) · cap publish/tuần · cap chi phí AI/tập. Giá trị đọc từ config |
 | An toàn | **Kill switch**, giới hạn ưu tiên evidence |
 | Hệ thống | Đường dẫn output, DB, log level |

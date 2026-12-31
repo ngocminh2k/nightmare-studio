@@ -193,6 +193,11 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
+fn local_gpu_tts_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 fn target_word_count() -> usize {
     std::env::var("NIGHTMARE_SCRIPT_TARGET_WORDS")
         .ok()
@@ -2439,6 +2444,11 @@ impl JobRunner {
             Some(p) => Arc::clone(p),
             None => self.effective_capabilities().resolve_audio()?,
         };
+        let _local_gpu_tts_guard = if provider.name().eq_ignore_ascii_case("voice_studio") {
+            Some(local_gpu_tts_lock().lock().await)
+        } else {
+            None
+        };
 
         let mut scenes = episode
             .get("storyboard")
@@ -2889,14 +2899,9 @@ impl JobRunner {
 
         let (shot_mode, strat_max_s, strat_max_scenes) =
             self.resolve_video_shot_mode(&episode, &branch);
-        let open_manual_scenes = self.repository.open_manual_scene_numbers(&ep_id)?;
         let mut pending: Vec<PendingVideoScene> = Vec::new();
-        let mut manual_scenes: Vec<u32> = open_manual_scenes.iter().map(|n| (*n).max(0) as u32).collect();
         for (idx, scene) in scenes.iter_mut().enumerate() {
             let num = i64_of(scene, "number").unwrap_or(0);
-            if open_manual_scenes.contains(&num) {
-                continue;
-            }
             let image_path = frame_paths
                 .get(&num.to_string())
                 .and_then(Value::as_str)
@@ -2971,16 +2976,6 @@ impl JobRunner {
             }
         }
 
-        if !manual_scenes.is_empty() && pending.is_empty() {
-            manual_scenes.sort_unstable();
-            manual_scenes.dedup();
-            return Err(PipelineError::blocked_scenes(
-                "manual_media_required",
-                format!("{} scene(s) are waiting for manual media", manual_scenes.len()),
-                manual_scenes,
-            ));
-        }
-
         let default_oneshot_cap = self
             .project_strategy_map(str_of(&episode, "project_id"))
             .and_then(|m| {
@@ -2991,6 +2986,7 @@ impl JobRunner {
         let mut multishot_groups_meta: Vec<Value> = Vec::new();
         let mut quota_scenes: Vec<u32> = Vec::new();
         let mut quota_until: Option<i64> = None;
+        let mut failed_items: Vec<(PendingVideoScene, String)> = Vec::new();
         if shot_mode == VideoShotMode::OneShot {
             for wave in pending.chunks(concurrency) {
                 let media = mode_a_media.as_ref();
@@ -3031,12 +3027,11 @@ impl JobRunner {
                             }
                         }
                     }
-                    (item.scene_idx, out_path, last_err, trace)
+                    (item.clone(), out_path, last_err, trace)
                 });
                 let results = futures::future::join_all(futs).await;
-                let mut first_err: Option<studio_providers::ProviderError> = None;
-                let mut manual_scenes: Vec<u32> = Vec::new();
-                for (idx, out_path, last_err, trace) in results {
+                for (item, out_path, last_err, trace) in results {
+                    let idx = item.scene_idx;
                     match (out_path, last_err) {
                         (Some(rendered_path), _) => {
                             if let Some(obj) = scenes[idx].as_object_mut() {
@@ -3057,6 +3052,9 @@ impl JobRunner {
                                     }
                                 }
                             }
+                            let _ = self
+                                .repository
+                                .auto_resolve_manual_tasks(&ep_id, item.scene_number);
                         }
                         (None, Some(err)) => {
                             let num = i64_of(&scenes[idx], "number").unwrap_or(0).max(0) as u32;
@@ -3072,31 +3070,30 @@ impl JobRunner {
                                     &format!("VIDEO_QUOTA_WAIT: scene {num} — {err} (retry_at {retry_at})"),
                                 );
                             } else {
-                                self.create_mode_a_manual_fallback(
-                                    &ep_id,
-                                    &scenes[idx],
-                                    format!("Mode A provider '{}' failed after 3 attempts: {}", err.provider_id(), err.message()),
+                                let msg = format!(
+                                    "Mode A provider '{}' failed after 3 attempts: {}",
+                                    err.provider_id(),
+                                    err.message()
                                 );
-                                manual_scenes.push(num);
-                                if first_err.is_none() {
-                                    first_err = Some(err);
-                                }
+                                let _ = self.repository.add_activity(
+                                    &ep_id,
+                                    "video",
+                                    &format!("Scene {num} deferred to end-of-pass solo retry: {msg}"),
+                                );
+                                failed_items.push((item, msg));
                             }
                         }
                         (None, None) => {
-                            let err = studio_providers::ProviderError::unavailable(
-                                media.name(),
-                                "Video generation failed without error detail",
+                            let msg = format!(
+                                "Mode A provider '{}' failed after 3 attempts: Video generation failed without error detail",
+                                media.name()
                             );
-                            self.create_mode_a_manual_fallback(
+                            let _ = self.repository.add_activity(
                                 &ep_id,
-                                &scenes[idx],
-                                format!("Mode A provider '{}' failed after 3 attempts: {}", err.provider_id(), err.message()),
+                                "video",
+                                &format!("Scene {} deferred to end-of-pass solo retry: {msg}", item.scene_number),
                             );
-                            manual_scenes.push(i64_of(&scenes[idx], "number").unwrap_or(0).max(0) as u32);
-                            if first_err.is_none() {
-                                first_err = Some(err);
-                            }
+                            failed_items.push((item, msg));
                         }
                     }
                 }
@@ -3105,16 +3102,6 @@ impl JobRunner {
                     .update_episode_storyboard(&ep_id, &Value::Array(scenes.clone()))?;
                 if !quota_scenes.is_empty() {
                     break;
-                }
-                if !manual_scenes.is_empty() {
-                    return Err(PipelineError::blocked_scenes(
-                        "manual_media_required",
-                        format!("Mode A provider failed after bounded retries; {} scene(s) require manual media", manual_scenes.len()),
-                        manual_scenes,
-                    ));
-                }
-                if let Some(err) = first_err {
-                    return Err(err.into());
                 }
             }
         } else {
@@ -3237,8 +3224,6 @@ impl JobRunner {
                     (group, out_res, trace)
                 });
                 let results = futures::future::join_all(futs).await;
-                let mut first_err: Option<PipelineError> = None;
-                let mut manual_scenes: Vec<u32> = Vec::new();
                 for (group, out_res, trace) in results {
                     match out_res {
                         Ok(group_path) => {
@@ -3269,6 +3254,9 @@ impl JobRunner {
                                         json!(group_path.to_string_lossy()),
                                     );
                                 }
+                                let _ = self
+                                    .repository
+                                    .auto_resolve_manual_tasks(&ep_id, slot.scene_number);
                                 multishot_groups_meta.push(json!({
                                     "group_clip_path": group_path.to_string_lossy(),
                                     "scene_numbers": [slot.scene_number],
@@ -3281,6 +3269,11 @@ impl JobRunner {
                                     Ok(()) => {
                                         let nums: Vec<i64> =
                                             group.slots.iter().map(|s| s.scene_number).collect();
+                                        for slot in &group.slots {
+                                            let _ = self
+                                                .repository
+                                                .auto_resolve_manual_tasks(&ep_id, slot.scene_number);
+                                        }
                                         let _ = self.repository.add_activity(
                                             &ep_id,
                                             "video",
@@ -3298,8 +3291,21 @@ impl JobRunner {
                                         }));
                                     }
                                     Err(err) => {
-                                        if first_err.is_none() {
-                                            first_err = Some(err);
+                                        let msg = format!("Multi-shot slice failed: {err}");
+                                        for slot in &group.slots {
+                                            failed_items.push((
+                                                PendingVideoScene {
+                                                    scene_idx: slot.scene_idx,
+                                                    scene_number: slot.scene_number,
+                                                    image_path: slot.image_path.clone(),
+                                                    video_path: slot.video_path.clone(),
+                                                    visual_description: slot.visual_description.clone(),
+                                                    motion_prompt: slot.motion_prompt.clone(),
+                                                    audio_duration_s: slot.duration_s,
+                                                    target_duration_s: slot.duration_s,
+                                                },
+                                                msg.clone(),
+                                            ));
                                         }
                                     }
                                 }
@@ -3325,16 +3331,30 @@ impl JobRunner {
                                     ),
                                 );
                             } else {
+                                let nums: Vec<i64> =
+                                    group.slots.iter().map(|s| s.scene_number).collect();
+                                let msg = format!("Mode A provider failed after 3 attempts: {err}");
+                                let _ = self.repository.add_activity(
+                                    &ep_id,
+                                    "video",
+                                    &format!(
+                                        "Scenes {nums:?} deferred to end-of-pass solo retry: {msg}"
+                                    ),
+                                );
                                 for slot in &group.slots {
-                                    self.create_mode_a_manual_fallback(
-                                        &ep_id,
-                                        &scenes[slot.scene_idx],
-                                        format!("Mode A provider failed after 3 attempts: {err}"),
-                                    );
-                                    manual_scenes.push(slot.scene_number.max(0) as u32);
-                                }
-                                if first_err.is_none() {
-                                    first_err = Some(err.into());
+                                    failed_items.push((
+                                        PendingVideoScene {
+                                            scene_idx: slot.scene_idx,
+                                            scene_number: slot.scene_number,
+                                            image_path: slot.image_path.clone(),
+                                            video_path: slot.video_path.clone(),
+                                            visual_description: slot.visual_description.clone(),
+                                            motion_prompt: slot.motion_prompt.clone(),
+                                            audio_duration_s: slot.duration_s,
+                                            target_duration_s: slot.duration_s,
+                                        },
+                                        msg.clone(),
+                                    ));
                                 }
                             }
                         }
@@ -3346,15 +3366,119 @@ impl JobRunner {
                 if !quota_scenes.is_empty() {
                     break;
                 }
-                if !manual_scenes.is_empty() {
-                    return Err(PipelineError::blocked_scenes(
-                        "manual_media_required",
-                        format!("Mode A provider failed after bounded retries; {} scene(s) require manual media", manual_scenes.len()),
-                        manual_scenes,
-                    ));
+            }
+        }
+
+        let mut still_failed_scenes: Vec<u32> = Vec::new();
+        if quota_scenes.is_empty() && !failed_items.is_empty() {
+            let _ = self.repository.add_activity(
+                &ep_id,
+                "video",
+                &format!(
+                    "Auto-retrying {} failed Mode A scene(s) solo after main pass",
+                    failed_items.len()
+                ),
+            );
+            let media = mode_a_media.as_ref();
+            let is_flow_vid = !media.multishot_uses_at_image_tags();
+            let min_dur = if is_flow_vid { 3 } else { 4 };
+            for wave in failed_items.chunks(concurrency) {
+                let futs = wave.iter().map(|(item, _prior_err)| async move {
+                    let base_dur = default_oneshot_cap.unwrap_or(item.target_duration_s);
+                    let raw_dur = calc_flow_duration_s(Some(base_dur));
+                    let dur_s = clamp_video_duration(Some(raw_dur), 8).clamp(min_dur, 10);
+                    let mut last_err: Option<studio_providers::ProviderError> = None;
+                    let mut out_path = None;
+                    let mut trace: Option<(String, Option<String>)> = None;
+                    for attempt in 1..=2u64 {
+                        match media
+                            .generate_video(
+                                &item.image_path,
+                                &item.motion_prompt,
+                                &item.video_path,
+                                Some(dur_s),
+                            )
+                            .await
+                        {
+                            Ok(p) => {
+                                out_path = Some(p);
+                                trace = media.last_model_info();
+                                break;
+                            }
+                            Err(err) => {
+                                let _ = fs::remove_file(&item.video_path);
+                                let stop_retry = err.is_quota_or_throttle();
+                                last_err = Some(err);
+                                if stop_retry {
+                                    break;
+                                }
+                                if attempt < 2 {
+                                    tokio::time::sleep(Duration::from_secs(2)).await;
+                                }
+                            }
+                        }
+                    }
+                    (item.clone(), out_path, last_err, trace)
+                });
+                let results = futures::future::join_all(futs).await;
+                for (item, out_path, last_err, trace) in results {
+                    let idx = item.scene_idx;
+                    match (out_path, last_err) {
+                        (Some(rendered_path), _) => {
+                            if let Some(obj) = scenes[idx].as_object_mut() {
+                                obj.insert(
+                                    "video_path".to_string(),
+                                    json!(rendered_path.to_string_lossy()),
+                                );
+                                if let Some((model_used, fallback_from)) = trace.clone() {
+                                    obj.insert("video_model".to_string(), json!(model_used));
+                                    if let Some(fb) = fallback_from {
+                                        obj.insert("video_fallback_from".to_string(), json!(fb));
+                                    }
+                                }
+                            }
+                            let _ = self
+                                .repository
+                                .auto_resolve_manual_tasks(&ep_id, item.scene_number);
+                        }
+                        (None, Some(err)) => {
+                            let num = item.scene_number.max(0) as u32;
+                            if let Some(retry_at) = quota_wait::provider_wait(&err, QuotaKind::Video) {
+                                quota_scenes.push(num);
+                                quota_until = Some(match quota_until {
+                                    Some(cur) => cur.min(retry_at),
+                                    None => retry_at,
+                                });
+                                let _ = self.repository.add_activity(
+                                    &ep_id,
+                                    "video",
+                                    &format!("VIDEO_QUOTA_WAIT: scene {num} — {err} (retry_at {retry_at})"),
+                                );
+                            } else {
+                                self.create_mode_a_manual_fallback(
+                                    &ep_id,
+                                    &scenes[idx],
+                                    format!("Mode A provider failed after main pass + solo retry: {err}"),
+                                );
+                                still_failed_scenes.push(num);
+                            }
+                        }
+                        (None, None) => {
+                            let num = item.scene_number.max(0) as u32;
+                            self.create_mode_a_manual_fallback(
+                                &ep_id,
+                                &scenes[idx],
+                                "Mode A provider failed after main pass + solo retry: no error detail".to_string(),
+                            );
+                            still_failed_scenes.push(num);
+                        }
+                    }
                 }
-                if let Some(err) = first_err {
-                    return Err(err);
+                let _ = self
+                    .repository
+                    .update_episode_storyboard(&ep_id, &Value::Array(scenes.clone()))?;
+                if !quota_scenes.is_empty() {
+                    break;
                 }
             }
         }
@@ -3371,6 +3495,19 @@ impl JobRunner {
                 format!(
                     "Google Flow video quota/throttle — {count} scene(s) waiting; retry after {until}"
                 ),
+            ));
+        }
+
+        if !still_failed_scenes.is_empty() {
+            still_failed_scenes.sort_unstable();
+            still_failed_scenes.dedup();
+            return Err(PipelineError::blocked_scenes(
+                "manual_media_required",
+                format!(
+                    "Mode A completed remaining scenes; {} scene(s) still failed and will auto-retry via recovery (manual upload optional)",
+                    still_failed_scenes.len()
+                ),
+                still_failed_scenes,
             ));
         }
 
@@ -4372,6 +4509,15 @@ impl JobRunner {
                 )
                 .await?;
             }
+            let non_empty_env = |key: &str| {
+                std::env::var(key)
+                    .ok()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+            };
+            let access_token = non_empty_env("NIGHTMARE_YOUTUBE_ACCESS_TOKEN");
+            let api_base = non_empty_env("NIGHTMARE_YOUTUBE_API_BASE");
+            let upload_base = non_empty_env("NIGHTMARE_YOUTUBE_UPLOAD_BASE");
             let receipt = publish_episode_to_youtube(
                 ep_id,
                 &out_dir,
@@ -4381,15 +4527,15 @@ impl JobRunner {
                 "private",
                 None,
                 Some(publish_hour_vn),
+                access_token.as_deref(),
                 None,
-                None,
-                None,
-                None,
+                api_base.as_deref(),
+                upload_base.as_deref(),
             )
             .await?;
             let vid_id = str_of(&receipt, "youtube_video_id");
             let pub_at = str_of(&receipt, "publish_at");
-            let _ = self.repository.transition_episode(
+            self.repository.transition_episode(
                 ep_id,
                 EpisodeStatus::Published.as_str(),
                 &format!("Scheduled on YouTube ({vid_id}) for {pub_at}"),
@@ -4400,7 +4546,7 @@ impl JobRunner {
             return Ok(Value::Object(out));
         }
 
-        let _ = self.repository.transition_episode(
+        self.repository.transition_episode(
             ep_id,
             EpisodeStatus::Published.as_str(),
             "Marked published; connect a YouTube provider to upload",

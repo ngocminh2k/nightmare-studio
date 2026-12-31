@@ -6,7 +6,7 @@ use rusqlite::Connection;
 
 use crate::error::DbResult;
 
-/// All 30 application tables in `data/studio.db` (`sqlite_sequence` is managed by SQLite
+/// All 31 application tables in `data/studio.db` (`sqlite_sequence` is managed by SQLite
 /// because `acp_events.seq` uses `INTEGER PRIMARY KEY AUTOINCREMENT`).
 pub const APP_TABLES: &[&str] = &[
     "projects",
@@ -39,9 +39,10 @@ pub const APP_TABLES: &[&str] = &[
     "episode_batches",
     "acp_sessions",
     "acp_events",
+    "production_schedule_runs",
 ];
 
-/// All 11 secondary indexes in `data/studio.db`.
+/// All 12 tracked secondary indexes in `data/studio.db`.
 pub const APP_INDEXES: &[&str] = &[
     "idx_jobs_queue",
     "idx_rule_findings_episode",
@@ -54,6 +55,7 @@ pub const APP_INDEXES: &[&str] = &[
     "idx_episode_batches_project",
     "idx_acp_sessions_episode",
     "idx_acp_events_session_seq",
+    "idx_production_schedule_runs_cron_unique",
 ];
 
 const CREATE_TABLES_SQL: &str = r#"
@@ -424,6 +426,25 @@ CREATE TABLE IF NOT EXISTS manual_artifacts (
     created_at TEXT NOT NULL,
     UNIQUE(task_id, role)
 );
+CREATE TABLE IF NOT EXISTS production_schedule_runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    local_date TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    status TEXT NOT NULL,
+    gate_code TEXT NOT NULL DEFAULT '',
+    gate_detail TEXT NOT NULL DEFAULT '',
+    gate_retry_at TEXT,
+    episode_id TEXT,
+    action TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    started_at TEXT,
+    finished_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 "#;
 
 const CREATE_INDEXES_SQL: &str = r#"
@@ -440,6 +461,9 @@ CREATE INDEX IF NOT EXISTS idx_acp_sessions_episode ON acp_sessions(episode_id, 
 CREATE INDEX IF NOT EXISTS idx_acp_events_session_seq ON acp_events(session_id, seq);
 CREATE INDEX IF NOT EXISTS idx_manual_tasks_episode ON manual_tasks(episode_id, scene_number);
 CREATE INDEX IF NOT EXISTS idx_manual_artifacts_task ON manual_artifacts(task_id, role);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_production_schedule_runs_cron_unique
+    ON production_schedule_runs(project_id, mode, local_date)
+    WHERE trigger = 'cron';
 "#;
 
 const EPISODE_EXTRA_COLUMNS: &[(&str, &str)] = &[

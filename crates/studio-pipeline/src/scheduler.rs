@@ -127,6 +127,18 @@ pub fn job_dedupe_key(episode_id: &str, kind: &str, extra: &[String]) -> String 
     parts.join(":")
 }
 
+pub const MAX_VIDEO_CONCURRENCY: i64 = 16;
+
+pub fn resolve_video_concurrency(resource_limit: i64, env_override: Option<&str>) -> usize {
+    let mut limit = resource_limit;
+    if let Some(raw) = env_override {
+        if let Ok(parsed) = raw.trim().parse::<i64>() {
+            limit = parsed;
+        }
+    }
+    limit.clamp(1, MAX_VIDEO_CONCURRENCY) as usize
+}
+
 pub fn video_concurrency(config: Option<&StudioConfig>) -> usize {
     let owned;
     let cfg = match config {
@@ -139,17 +151,13 @@ pub fn video_concurrency(config: Option<&StudioConfig>) -> usize {
             Err(_) => return 1,
         },
     };
-    let mut limit = cfg
+    let limit = cfg
         .resource("muse.video")
         .or_else(|_| cfg.resource("flow.render"))
         .map(|r| r.concurrency as i64)
         .unwrap_or(1);
-    if let Ok(raw) = std::env::var(VIDEO_CONCURRENCY_ENV) {
-        if let Ok(parsed) = raw.trim().parse::<i64>() {
-            limit = parsed;
-        }
-    }
-    limit.clamp(1, 6) as usize
+    let env_val = std::env::var(VIDEO_CONCURRENCY_ENV).ok();
+    resolve_video_concurrency(limit, env_val.as_deref())
 }
 
 fn now_micros_iso() -> String {
@@ -1395,5 +1403,20 @@ fn json_to_f64(v: &Value) -> Option<f64> {
         Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
         Value::String(s) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod concurrency_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_video_concurrency_supports_ten_and_clamps_bounds() {
+        assert_eq!(resolve_video_concurrency(1, None), 1);
+        assert_eq!(resolve_video_concurrency(1, Some("10")), 10);
+        assert_eq!(resolve_video_concurrency(1, Some("99")), 16);
+        assert_eq!(resolve_video_concurrency(1, Some("0")), 1);
+        assert_eq!(resolve_video_concurrency(1, Some("-5")), 1);
+        assert_eq!(resolve_video_concurrency(1, Some("bad")), 1);
     }
 }

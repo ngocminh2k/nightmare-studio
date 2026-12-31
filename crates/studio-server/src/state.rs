@@ -61,6 +61,82 @@ impl WatchdogState {
     }
 }
 
+/// Public status snapshot for the background stalled-episode recovery worker.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoveryState {
+    pub enabled: bool,
+    pub interval_seconds: u64,
+    pub last_scan_at: Option<String>,
+    pub last_action: Option<Value>,
+    pub last_error: String,
+}
+
+impl RecoveryState {
+    pub fn from_env() -> Self {
+        let enabled = match std::env::var("NIGHTMARE_RECOVERY_WORKER_ENABLED") {
+            Ok(raw) => !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            ),
+            Err(_) => true,
+        };
+        let interval_seconds = std::env::var("NIGHTMARE_RECOVERY_WORKER_INTERVAL_SECONDS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(300)
+            .max(5);
+        Self {
+            enabled,
+            interval_seconds,
+            last_scan_at: None,
+            last_action: None,
+            last_error: String::new(),
+        }
+    }
+}
+
+/// Normalize a production mode string into one of the three independent pipeline lanes.
+pub fn normalize_pipeline_mode(mode: &str) -> &'static str {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "code" => "code",
+        "gemini" => "gemini",
+        _ => "flow",
+    }
+}
+
+/// Held pipeline guard for a single production mode lane (`flow`, `code`, or `gemini`).
+/// Dropping the lease clears that mode's owner and releases only that mode's mutex.
+pub struct PipelineLease {
+    mode: String,
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+    owners: Arc<std::sync::Mutex<HashMap<String, String>>>,
+}
+
+impl PipelineLease {
+    pub fn mode(&self) -> &str {
+        &self.mode
+    }
+
+    pub fn set_episode(&self, episode_id: &str) {
+        let trimmed = episode_id.trim();
+        if let Ok(mut map) = self.owners.lock() {
+            if trimmed.is_empty() {
+                map.remove(&self.mode);
+            } else {
+                map.insert(self.mode.clone(), trimmed.to_string());
+            }
+        }
+    }
+}
+
+impl Drop for PipelineLease {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.owners.lock() {
+            map.remove(&self.mode);
+        }
+    }
+}
+
 /// Public status snapshot for the 1-click YouTube OAuth2 Re-Auth session (zero secrets!).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct YouTubeOAuthSession {
@@ -121,9 +197,11 @@ pub struct AppState {
     pub youtube_api_base: Option<String>,
     pub watchdog_state: Arc<RwLock<WatchdogState>>,
     pub episode_write_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
-    /// Serializes pipeline entry points (batch worker, quota worker, daily scheduler)
-    /// so two flows never call `production.resume` / `produce` concurrently.
-    pub pipeline_guard: Arc<Mutex<()>>,
+    /// Per-mode pipeline guards (`flow`, `code`, `gemini`) so Mode A never waits on Mode C or B.
+    pub mode_pipeline_guards: Arc<HashMap<String, Arc<Mutex<()>>>>,
+    /// Episode id currently owning each mode lane (updated by `PipelineLease`).
+    pub mode_pipeline_owners: Arc<std::sync::Mutex<HashMap<String, String>>>,
+    pub recovery_state: Arc<RwLock<RecoveryState>>,
     pub sse_poll_seconds: f64,
     pub sse_heartbeat_seconds: f64,
 }
@@ -175,7 +253,14 @@ impl AppState {
             youtube_api_base: None,
             watchdog_state: Arc::new(RwLock::new(WatchdogState::from_env())),
             episode_write_locks: Arc::new(Mutex::new(HashMap::new())),
-            pipeline_guard: Arc::new(Mutex::new(())),
+            mode_pipeline_guards: Arc::new(
+                ["flow", "code", "gemini"]
+                    .into_iter()
+                    .map(|m| (m.to_string(), Arc::new(Mutex::new(()))))
+                    .collect(),
+            ),
+            mode_pipeline_owners: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            recovery_state: Arc::new(RwLock::new(RecoveryState::from_env())),
             sse_poll_seconds: read_env_f64("NIGHTMARE_SSE_POLL_SECONDS", DEFAULT_SSE_POLL_SECONDS)
                 .max(0.25),
             sse_heartbeat_seconds: read_env_f64(
@@ -373,6 +458,89 @@ impl AppState {
         Ok(self.preferred_project_id(&projects, None))
     }
 
+    /// Try to take the pipeline guard for a single mode lane (`flow`, `code`, or `gemini`).
+    /// Returns `None` only when another pipeline in the SAME mode holds that lane.
+    pub fn try_lock_pipeline_for_mode(&self, mode: &str, episode_id: &str) -> Option<PipelineLease> {
+        let key = normalize_pipeline_mode(mode);
+        let guard_arc = self.mode_pipeline_guards.get(key)?;
+        let guard = guard_arc.clone().try_lock_owned().ok()?;
+        if let Ok(mut map) = self.mode_pipeline_owners.lock() {
+            let trimmed = episode_id.trim();
+            if trimmed.is_empty() {
+                map.remove(key);
+            } else {
+                map.insert(key.to_string(), trimmed.to_string());
+            }
+        }
+        Some(PipelineLease {
+            mode: key.to_string(),
+            _guard: guard,
+            owners: self.mode_pipeline_owners.clone(),
+        })
+    }
+
+    pub fn pipeline_owner_for_mode(&self, mode: &str) -> Option<String> {
+        let key = normalize_pipeline_mode(mode);
+        self.mode_pipeline_owners
+            .lock()
+            .ok()
+            .and_then(|map| map.get(key).cloned())
+    }
+
+    pub fn pipeline_owners(&self) -> HashMap<String, String> {
+        self.mode_pipeline_owners
+            .lock()
+            .ok()
+            .map(|map| map.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn pipeline_busy_for_mode(&self, mode: &str) -> bool {
+        let key = normalize_pipeline_mode(mode);
+        self.mode_pipeline_guards
+            .get(key)
+            .is_some_and(|g| g.try_lock().is_err())
+    }
+
+    pub fn pipeline_busy(&self) -> bool {
+        self.mode_pipeline_guards
+            .values()
+            .any(|g| g.try_lock().is_err())
+    }
+
+    /// Return `true` when an episode already has a verified YouTube publication on disk or in DB.
+    pub fn episode_has_publication(&self, episode_id: &str) -> bool {
+        if let Ok(out_dir) = safe_episode_output_dir(&self.outputs_root, episode_id) {
+            if let Some(yt) = read_json_file(&out_dir.join("youtube_publication.json")) {
+                if yt
+                    .get("youtube_video_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    return true;
+                }
+            }
+        }
+        if let Ok(Some(pkg)) = self.repository.get_episode_package(episode_id) {
+            let status = pkg
+                .get("publish_status")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if matches!(status, "scheduled" | "published") {
+                return true;
+            }
+            if pkg
+                .get("publication")
+                .and_then(|p| p.get("youtube_video_id"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Deduplicate a manually pasted source URL by appending `#mc2`, `#mc3`, ... on collision.
     pub fn unique_source_url(&self, raw_url: &str) -> ApiResult<String> {
         let url = raw_url.trim();
@@ -470,6 +638,7 @@ impl AppState {
     pub fn episode_media_summary(&self, episode_id: &str) -> Value {
         let empty = json!({
             "master_video_url": Value::Null,
+            "master_audio_url": Value::Null,
             "thumbnail_url": Value::Null,
             "backup_thumbnail_url": Value::Null,
             "subtitles_url": Value::Null,
@@ -494,6 +663,7 @@ impl AppState {
         .into_iter()
         .map(|name| (name, out_dir.join(name)))
         .find(|(_, p)| p.is_file() && p.metadata().map(|m| m.len() > 0).unwrap_or(false));
+        let master_audio = resolve_master_audio_filename(&out_dir);
 
         let thumb = [
             "thumbnail_a.jpg",
@@ -549,6 +719,7 @@ impl AppState {
 
         json!({
             "master_video_url": master.as_ref().map(|(name, _)| format!("/api/media/episode/{episode_id}/{name}")),
+            "master_audio_url": master_audio.map(|name| format!("/api/media/episode/{episode_id}/{name}")),
             "thumbnail_url": thumb.map(|name| format!("/api/media/episode/{episode_id}/{name}")),
             "backup_thumbnail_url": backup_thumb.map(|name| format!("/api/media/episode/{episode_id}/{name}")),
             "subtitles_url": subtitles_url,
@@ -665,6 +836,21 @@ fn read_json_file(path: &Path) -> Option<Value> {
     serde_json::from_str(trimmed).ok()
 }
 
+/// Resolve the best non-empty master voiceover file inside an episode output directory.
+pub fn resolve_master_audio_filename(out_dir: &Path) -> Option<&'static str> {
+    [
+        "full_voiceover.mp3",
+        "celo-turbo-full-story.mp3",
+        "master_synchronized_voiceover.wav",
+        "master_story_voiceover.wav",
+    ]
+    .into_iter()
+    .find(|name| {
+        let p = out_dir.join(name);
+        p.is_file() && p.metadata().map(|m| m.len() > 0).unwrap_or(false)
+    })
+}
+
 fn read_alignment_stats(out_dir: &Path) -> (usize, Option<f64>) {
     if let Some(al) = read_json_file(&out_dir.join("story_alignment.json")) {
         if let Some(scenes) = al.get("scenes").and_then(Value::as_array) {
@@ -686,6 +872,17 @@ fn read_alignment_stats(out_dir: &Path) -> (usize, Option<f64>) {
                 .and_then(Value::as_f64)
                 .map(round2);
             return (scenes.len(), dur);
+        }
+    }
+    if let Some(manifest) = read_json_file(&out_dir.join("audio_manifest.json")) {
+        if let Some(clips) = manifest.get("clips").and_then(Value::as_array) {
+            if !clips.is_empty() {
+                let dur = manifest
+                    .get("total_duration_seconds")
+                    .and_then(Value::as_f64)
+                    .map(round2);
+                return (clips.len(), dur);
+            }
         }
     }
     (0, None)

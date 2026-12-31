@@ -52,8 +52,9 @@ Mode C) · gateway `muse-flow2api` `API.md` (`/v1/models`, `/admin/flow/profiles
 | Quota / throttle | Lỗi hạn mức (`402`/body hết lượt) hoặc bị giới hạn tốc độ/anti-abuse (`429`) — khác lỗi hard |
 | Lỗi hard | Lỗi còn lại sau bounded retry (unavailable, timeout, bad output, invalid input…) — đi đường manual task như cũ |
 | Quota wait | Trạng thái episode có `blocked_reason = flow_quota_wait:<kind>:<until>`; chờ worker tự resume |
-| In-flight (Mode A) | Episode Mode A non-terminal **không** bị `manual_hold`/`manual_media_required` — chặn daily scheduler tạo tập mới |
-| Daily scheduler | Tác vụ tự tạo tập mới theo `production_cron_local` (09:00 local) khi chưa chạy hôm nay |
+| In-flight (Mode A) | Episode Mode A (`flow`) non-terminal, không parked, **có job chạy/chờ hoặc đang giữ `pipeline_guard` hoặc `flow_quota_wait:*`** — chặn scheduler tạo tập mới cho mode `flow` (episode `stalled` không chặn) |
+| Scheduler theo mode | Mỗi mode (`flow`/`code`/`gemini`) có lịch riêng trong `production_schedules` (xem §4.3.4); mode `flow` còn kế thừa `production_cron_local` khi khóa mới vắng mặt |
+| Recovery worker | Worker nền (mặc định 300s/tick) tự `resume` episode **stalled** (vd `audio_ready` không job) qua `pipeline_guard`; không đụng episode `parked`/quota wait |
 | Quota worker | Worker nền (mặc định 60s/tick) tự `resume` episode quota wait khi `until <= now` |
 | Pipeline guard | `tokio::sync::Mutex<()>` dùng chung để chỉ 1 luồng pipeline chạy tại một thời điểm |
 | Gateway `:18610` | `http://127.0.0.1:18610/v1` — `muse2api`/`muse-flow2api`: cùng phục vụ LLM (`/v1/chat/completions`, vd `muse-spark`), ảnh (`flow-image`, `muse-image`, `muse-image-2.0`), video (`flow-video`, `muse-video`, `muse-video-2.0`) |
@@ -88,7 +89,7 @@ stage chạy (ảnh hoặc video)
        ▼
 Episode giữ nguyên status hiện tại, blocked_reason = flow_quota_wait:<kind>:<until>
   ├─ batch worker: bỏ qua (không resume, không set cooldown)
-  ├─ daily scheduler: coi là in-flight → không tạo tập mới
+  ├─ scheduler mode flow: coi là in-flight → không tạo tập mới; recovery worker bỏ qua (không stalled)
   └─ quota worker (tick ≤60s): khi until <= now → production.resume(ep, true)
        ├─ bắt đầu stage: clear blocked_reason quota cũ
        ├─ còn quota → blocked_reason mới (until mới)
@@ -403,12 +404,14 @@ struct FlowProfile {
    lỗi throttle 429 ⇒ `throttled_until` (bước 6). Ghim profile ⇒ **không** fallback model (như ảnh
    §4.1.3).
 2. **Auto profile + có `admin_profiles`:**
-   - Nếu `valid` không rỗng và **mọi** profile trong `valid` đều có `credits_limit = Some(l)` với
-     `l < needed`: nếu `mode_a_video_fallback_models` có giá trị ⇒ thử chuỗi fallback §4.1.5 (fallback
-     đều lỗi ⇒ trả lỗi cuối của fallback); nếu không có fallback ⇒ trả
-     `ProviderError::invalid_input("muse2api", "No Google Flow profile has credits_limit >= {needed}
-     credits (needed for {dur}s at {resolution}); use 360p or a shorter duration")` — không chờ vô
-     hạn, không gọi video Flow.
+   - **REVISED 3 (PO 2026-12-30):** bên provider không đủ credits để tạo clip (kể cả khi `valid`
+     không rỗng và mọi profile có `credits_limit < needed`, hoặc mọi profile `credits < needed`) ⇒
+     **luôn là `ProviderError::quota_exceeded_until("muse2api", msg, retry_at)`**, KHÔNG phải
+     `invalid_input` và KHÔNG tạo manual task/manual hold. `retry_at` tính như dưới:
+     `reset_candidates` = `credits_reset_at > now` của các profile `valid` có `credits_limit` là
+     `None` hoặc `>= needed`; nếu không có thì lấy min `credits_reset_at > now` của mọi profile
+     `valid`; nếu vẫn không có ⇒ `now + NIGHTMARE_FLOW_QUOTA_FALLBACK_WAIT_SECONDS`. Quota worker
+     tự resume khi tới hạn. Fallback model chuỗi §4.1.5 vẫn được thử như bình thường nếu cấu hình.
    - `eligible` = các profile `valid` thỏa **cả**:
      - chưa được thử trong lần gọi này (`attempted`),
      - không bị exhausted cache tới hạn (`is_flow_profile_exhausted` với kind `video`),
@@ -822,6 +825,25 @@ Vòng worker (spawn trong `serve_api` cùng chỗ daily scheduler/batch worker):
 
 #### 4.3.4 Daily scheduler sửa đổi (`server.rs:251-334`)
 
+> **Cập nhật 2026-12-30 (change `auto-production-scheduler`):** phần "daily scheduler đơn lẻ" dưới
+> đây đã được thay bằng scheduler **theo từng mode**; chi tiết vận hành ở
+> `docs/PRODUCTION-RUNBOOK.md` §9. Tóm tắt thay đổi so với mục này:
+> - Lịch nằm ở `production_schedules.{flow,code,gemini}` (`enabled`, `cron_local`); scheduler chạy
+>   độc lập từng mode, không dùng `default_production_mode`. Khi khóa mới vắng mặt, `flow` kế thừa
+>   `daily_publish_schedule.enabled` + `production_cron_local`; `code`/`gemini` tắt.
+> - Trạng thái bền vững ở bảng `production_schedule_runs` (mỗi project/mode/ngày local một row
+>   `trigger=cron`), thay cho `last_run_day` in-memory. Cổng theo thứ tự `kill_switch` →
+>   `invalid_cron` → `pipeline_busy` → `mode_in_flight` → `discover_failed`; lỗi discover/start ghi
+>   trên run và thử lại theo backoff (`NIGHTMARE_SCHEDULE_MAX_ATTEMPTS_PER_DAY` mặc định 3,
+>   `NIGHTMARE_SCHEDULE_DISCOVER_BACKOFF_SECONDS` mặc định 600).
+> - In-flight = chỉ episode có job `queued`/`running`, đang giữ guard, hoặc `flow_quota_wait:*`
+>   (quota-wait **vẫn** tính in-flight, chặn run `flow` mới). Episode `audio_ready` không job là
+>   `stalled`: không chặn scheduler, được recovery worker (`NIGHTMARE_RECOVERY_WORKER_ENABLED`,
+>   mặc định bật, tick 300s) tự `resume(approve_all=true)`, cooldown lỗi 15 phút → tối đa 4h.
+> - Run qua cổng ưu tiên `resume_episode` tập `stalled` cũ nhất rồi mới discover/tạo tập mới
+>   (`create_episode`); `post /api/schedule/run` dùng chung đường này với `trigger=manual`.
+> - Timezone lấy từ `daily_publish_schedule.timezone`, offset cố định (không DST).
+
 1. **Điều kiện thời gian** (giờ địa phương của server): thay `hour == target && minute == target`
    bằng "đã đến/qua mốc trong ngày và chưa chạy hôm nay":
    - `today = now_local.format("%Y-%m-%d")`;
@@ -995,8 +1017,8 @@ server** sau khi đổi `.env`. Không in giá trị key/bí mật khi kiểm tr
 ### 4.5 Luồng end-to-end
 
 ```
-Daily scheduler (sau 09:00 local, chưa chạy hôm nay)
-  │  không có episode Mode A in-flight (quota_wait vẫn tính in-flight)
+Scheduler mode flow (sau giờ production_schedules.flow.cron_local; legacy production_cron_local)
+  │  không có episode Mode A active in-flight (quota_wait vẫn tính in-flight)
   ▼
 auto_produce / produce mode=flow  (hoặc Mode A tạo tay từ kho truyện)
   │
@@ -1814,3 +1836,77 @@ Trạng thái tập `666382b2` sau thử nghiệm: `audio_ready`, `clips/` rỗn
 Lưu ý vận hành: `data/rerender_character_videos.py` (Mode C) đang chạy nền giữ server cũ trên :8010
 và chiếm `target/release/nightmare-studio.exe` ⇒ chưa thể build lại binary release; bản sửa L1–L6
 hiện chạy bằng binary debug (`target/debug/nightmare-studio.exe`).
+
+
+## 13. REVISED 4 — Xoá tập (`DELETE /api/episodes/{id}`) + dọn 8 tập cũ (PO yêu cầu 2026-12-31)
+
+### 13.1 Mục tiêu & phạm vi
+
+- Thêm chức năng **xoá vĩnh viễn một tập** khỏi DB + media đầu ra (outputs), dùng cho mọi tập
+  (`flow` / `code` / `gemini`), từ API và UI.
+- Dọn 8 tập cũ trong `data/studio.db` bằng đúng API này:
+  `aa207463-c652-495c-a275-61272ccc0915`, `6fb2a4e5-…`, `812b393b-…`, `e82f170f-…`,
+  `a87b7580-…`, `ae61c2f4-…`, `c02ad948-…`, `e54b54cb-…` (uuid đầy đủ tra trong DB trước khi xoá).
+- Không áp dụng cho 3 tập còn lại (`666382b2`, `d61b0c1f`, `4cf20a30`).
+
+### 13.2 API
+
+`DELETE /api/episodes/{episode_id}`
+
+| Trường hợp | Mã | Body |
+|---|---|---|
+| Tập không tồn tại | 404 | `{"detail": "Episode not found"}` (format lỗi hiện có) |
+| Có job `running`/`queued` của tập đó | 409 | `{"detail": "Episode has running or queued jobs — stop/cancel them first"}` |
+| Thành công | 200 | `{"deleted": true, "episode_id": "<id>", "outputs_removed": true|false}` |
+
+- Guard 409 kiểm tra `jobs` của tập có `status IN ('running','queued')`; job `done/failed/cancelled`
+  không chặn. Không đụng job của tập khác.
+- Xoá DB trong **một transaction**: `DELETE FROM episodes WHERE id = ?` (cascade xoá `reviews`,
+  `jobs`, `episode_events`, `assets`, `starting_frames`, `scene_specs`, `llm_call_traces`,
+  `canon_entries`, `character_digest_entries`, `agent_tasks`, `agent_decisions`, `quality_reports`,
+  `video_metrics`, `acting_directions`, `channel_packaging_reviews`, `video_checkpoints`,
+  `channel_learnings`, `episode_casts`, `episode_packages`, `manual_tasks`, `manual_artifacts`;
+  `acp_sessions.episode_id` ⇒ `NULL`), kèm dọn các bảng **không** có FK cascade:
+  - `DELETE FROM rule_findings WHERE episode_id = ?`
+  - `UPDATE production_schedule_runs SET episode_id = NULL WHERE episode_id = ?`
+  - `episode_batches.episode_ids_json`: bỏ id khỏi mảng JSON (nếu có), giữ nguyên các id khác.
+- Xoá đĩa: `outputs_root/<episode_id>` (mặc định `data/outputs/<episode_id>`) — chỉ xoá khi đường
+  dẫn nằm trong `outputs_root` và là directory; lỗi xoá file không rollback DB nhưng trả
+  `outputs_removed: false` + log warning (DB đã xoá là kết quả chính).
+- Không có khôi phục (hard delete). UI phải hỏi xác nhận trước khi gọi.
+
+### 13.3 UI
+
+- `/mode-a`: mỗi thẻ tập Mode A thêm nút `Xoá tập` (tone nguy hiểm) cạnh `Mở xem & Hậu kiểm`.
+- `/review` toolbar: thêm nút `Xoá tập` cho tập đang chọn.
+- Bấm nút ⇒ `window.confirm("Xoá vĩnh viễn tập …? Không thể hoàn tác.")`; đồng ý ⇒ gọi
+  `DELETE episodes/{id}`; xong ⇒ refresh danh sách (`control` ở `/mode-a`; `episodes` + `review`
+  ở `/review`, tập đang chọn chuyển sang tập kế tiếp hoặc rỗng). Lỗi (409/404/500) hiển thị ở
+  `ErrorNote` sẵn có của màn hình, không đổi trang.
+
+### 13.4 Acceptance Criteria (REVISED 4)
+
+| ID | Given | When | Then |
+|---|---|---|---|
+| AC-54 | Tập có jobs/manual_tasks/events/reviews | `DELETE /api/episodes/{id}` | 200 `deleted=true`; `GET /api/episodes/{id}` ⇒ 404; không còn row nào của id trong các bảng `episode_id` (kể cả `rule_findings`, `episode_batches.episode_ids_json` không chứa id, `production_schedule_runs.episode_id` NULL); thư mục `outputs/<id>` không còn |
+| AC-55 | Tập có job `running`/`queued` | `DELETE /api/episodes/{id}` | 409; episode + jobs + outputs còn nguyên |
+| AC-56 | Id không tồn tại | `DELETE /api/episodes/{id}` | 404; không 500 |
+| AC-57 | Mở `/mode-a` hoặc `/review` | Bấm `Xoá tập`, xác nhận | Gọi DELETE, danh sách tải lại không còn tập đó; huỷ confirm ⇒ không gọi API |
+
+### 13.5 File cần sửa/thêm
+
+| File | Thay đổi |
+|---|---|
+| `crates/studio-db/src/repo.rs` | `delete_episode`: transaction + dọn `rule_findings`, `production_schedule_runs`, `episode_batches.episode_ids_json`; thêm `episode_has_active_jobs(id)` |
+| `crates/studio-server/src/routes_core.rs` | route `DELETE /api/episodes/{episode_id}` (`delete_episode` handler): 404/409/200 + xoá outputs dir |
+| `crates/studio-web/src/views/mode_a.rs` | nút `Xoá tập` + confirm + `delete_json` + refresh `control` |
+| `crates/studio-web/src/views/review.rs` | nút `Xoá tập` + confirm + `delete_json` + refresh `episodes`/`review` |
+| tests | `studio-db` unit test delete cascade + cleanup; `studio-server` handler test 200/404/409; `studio-web` pure test confirm text (nếu có helper thuần) |
+
+### 13.6 Dọn 8 tập (chạy sau khi build xong)
+
+1. Backup JSON các row `episodes` (id, title, status) + list outputs dir vào
+   `data/backups/deleted-episodes-20261231.json` (không copy DB/media).
+2. Gọi `DELETE /api/episodes/{id}` cho từng id trong danh sách 13.1 (hoặc cùng logic repo nếu
+   server chưa restart); kiểm tra 8 id không còn trong `episodes`, outputs dir đã xoá, các tập khác
+   (`666382b2`, `d61b0c1f`, `4cf20a30`) còn nguyên.

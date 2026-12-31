@@ -65,7 +65,7 @@ pub fn core_router() -> Router<AppState> {
         .route("/api/episodes/mode-c", post(start_mode_c_episode))
         .route(
             "/api/episodes/{episode_id}",
-            get(get_episode).patch(update_episode),
+            get(get_episode).patch(update_episode).delete(delete_episode),
         )
         .route("/api/episodes/{episode_id}/manifest", get(episode_manifest))
         // Uploads, media-revision & transitions (7)
@@ -414,23 +414,56 @@ async fn mode_a_workspace(State(state): State<AppState>, Path(episode_id): Path<
     }
 }
 
-/// GET /api/episodes/{id}/storyboard-view — per-scene media status for the
-/// storyboard grid (docs/product/STORYBOARD_VIEW_SPEC.md). Read-only: derives
-/// image/video presence from storyboard JSON paths + DB records, no filesystem
-/// scan beyond existence checks on the recorded paths.
-async fn storyboard_view(State(state): State<AppState>, Path(episode_id): Path<String>) -> ApiResult<Json<Value>> {
+/// GET /api/episodes/{id}/storyboard-view — unified per-scene media status for
+/// Mode A (`flow`), Mode B (`code`), and Mode C (`gemini`) episodes.
+/// Preserves all original fields and adds `production_mode`, `missing_audio_count`,
+/// `master_audio_url`, `master_video_url`, `art_assets`, and per-scene `audio_url`,
+/// `audio_missing`, `character_image_url`, `template`, `environment`, `subject`.
+async fn storyboard_view(
+    State(state): State<AppState>,
+    Path(episode_id): Path<String>,
+) -> ApiResult<Json<Value>> {
     let episode = state
         .repository
         .get_episode(&episode_id)?
         .ok_or_else(|| ApiError::not_found("Episode not found"))?;
+    let production_mode = crate::state::normalize_pipeline_mode(
+        episode
+            .get("production_mode")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    );
     let scenes = episode
         .get("storyboard")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
     let frame_paths = state.repository.starting_frame_paths(&episode_id)?;
-    let open_manual = state.repository.open_manual_scene_numbers(&episode_id)?;
-    let workspace = state.repository.get_manual_workspace(&episode_id)?.unwrap_or(Value::Null);
+    let spec_by_scene: std::collections::BTreeMap<i64, Value> = state
+        .repository
+        .list_specs(&episode_id)?
+        .into_iter()
+        .filter_map(|row| {
+            row.get("scene_number")
+                .and_then(Value::as_i64)
+                .map(|n| (n, row))
+        })
+        .collect();
+    let db_assets = state.repository.list_assets(&episode_id)?;
+    let ep_out_dir = state.outputs_root.join(&episode_id);
+    let db_asset_map = build_db_asset_map(&db_assets);
+    let db_asset_kinds = build_db_asset_kinds(&db_assets);
+    let (open_manual, workspace) = if production_mode == "flow" {
+        (
+            state.repository.open_manual_scene_numbers(&episode_id)?,
+            state
+                .repository
+                .get_manual_workspace(&episode_id)?
+                .unwrap_or(Value::Null),
+        )
+    } else {
+        (Vec::new(), Value::Null)
+    };
     let task_by_scene: std::collections::BTreeMap<i64, &Value> = workspace
         .get("tasks")
         .and_then(Value::as_array)
@@ -449,51 +482,39 @@ async fn storyboard_view(State(state): State<AppState>, Path(episode_id): Path<S
     let mut out_scenes: Vec<Value> = Vec::with_capacity(scenes.len());
     let mut missing_image_count = 0u64;
     let mut missing_video_count = 0u64;
-    for scene in &scenes {
+    let mut missing_audio_count = 0u64;
+    for (idx, scene) in scenes.iter().enumerate() {
         let num = scene
             .get("number")
+            .or_else(|| scene.get("scene_number"))
             .and_then(Value::as_i64)
-            .unwrap_or_default();
-        let image_path = scene
-            .get("starting_frame_path")
-            .and_then(Value::as_str)
-            .filter(|p| !p.is_empty())
-            .map(std::path::PathBuf::from)
-            .or_else(|| frame_paths.get(&num).map(std::path::PathBuf::from))
-            .or_else(|| {
-                scene
-                    .get("asset_path")
-                    .and_then(Value::as_str)
-                    .filter(|p| !p.is_empty())
-                    .map(std::path::PathBuf::from)
-                    .filter(|p| {
-                        p.extension()
-                            .and_then(|e| e.to_str())
-                            .map(|e| {
-                                matches!(
-                                    e.to_ascii_lowercase().as_str(),
-                                    "png" | "jpg" | "jpeg" | "webp"
-                                )
-                            })
-                            .unwrap_or(false)
-                    })
-            });
-        let image_missing = image_path
-            .as_ref()
-            .map(|p| !p.is_file())
-            .unwrap_or(true);
-        let video_path = scene
-            .get("video_path")
-            .and_then(Value::as_str)
-            .filter(|p| !p.is_empty())
-            .map(std::path::PathBuf::from);
-        let video_missing = video_path
-            .as_ref()
-            .map(|p| !p.is_file())
-            .unwrap_or(true);
+            .filter(|&n| n > 0)
+            .unwrap_or((idx + 1) as i64);
+        let spec_row = spec_by_scene.get(&num);
+        let spec_obj = spec_row.and_then(|r| r.get("spec"));
+        let spec_assets = spec_obj.and_then(|s| s.get("assets")).and_then(Value::as_object);
+
+        let image_path = resolve_scene_image_path(
+            scene,
+            num,
+            &frame_paths,
+            spec_assets,
+            &ep_out_dir,
+            &db_asset_map,
+        );
+        let image_missing = image_path.is_none();
+        let character_image_path = resolve_character_image_path(
+            spec_assets,
+            image_path.as_deref(),
+            &ep_out_dir,
+            &db_asset_map,
+        );
+        let video_path = resolve_scene_video_path(scene, num, &ep_out_dir);
+        let video_missing = video_path.is_none();
+        let audio_path = resolve_scene_audio_path(scene, num, &ep_out_dir);
+        let audio_missing = audio_path.is_none();
+
         let task = task_by_scene.get(&num).copied();
-        // STORYBOARD_VIEW_SPEC §2.1: `missing` = required roles without an uploaded
-        // artifact; `reason` = the task's fallback_reason column.
         let uploaded_roles: Vec<&str> = task
             .and_then(|t| t.get("artifacts"))
             .and_then(Value::as_array)
@@ -521,26 +542,71 @@ async fn storyboard_view(State(state): State<AppState>, Path(episode_id): Path<S
         if video_missing {
             missing_video_count += 1;
         }
+        if audio_missing {
+            missing_audio_count += 1;
+        }
+        let duration_seconds = scene
+            .get("audio_duration_seconds")
+            .filter(|v| !v.is_null())
+            .or_else(|| scene.get("target_duration_seconds").filter(|v| !v.is_null()))
+            .or_else(|| scene.get("target_duration").filter(|v| !v.is_null()))
+            .or_else(|| {
+                spec_obj
+                    .and_then(|s| s.get("duration_seconds"))
+                    .filter(|v| !v.is_null())
+            })
+            .cloned()
+            .unwrap_or(Value::Null);
+        let shot = scene
+            .get("shot_id")
+            .or_else(|| scene.get("shot_type"))
+            .or_else(|| scene.get("shot"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("main");
+        let template = spec_row
+            .and_then(|r| r.get("template"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                spec_obj
+                    .and_then(|s| s.get("template"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| scene.get("template").and_then(Value::as_str))
+            .unwrap_or("");
+        let environment = scene
+            .get("environment")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let subject = scene
+            .get("subject")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
         out_scenes.push(json!({
             "scene_number": num,
-            "shot": scene.get("shot_id").cloned().unwrap_or(json!("main")),
+            "shot": shot,
             "narration": scene.get("narration").cloned().unwrap_or(json!("")),
-            "duration_seconds": scene.get("audio_duration_seconds").cloned().unwrap_or(json!(null)),
+            "duration_seconds": duration_seconds,
             "image_url": image_path
                 .as_ref()
-                .filter(|p| p.is_file())
-                .map(|p| format!("/api/media/episode/{episode_id}/{}", media_rel_from_root(p, &episode_id))),
+                .map(|p| format!("/api/media/episode/{episode_id}/{}", media_rel_from_episode_dir(&ep_out_dir, p, &episode_id))),
             "image_missing": image_missing,
+            "character_image_url": character_image_path
+                .as_ref()
+                .map(|p| format!("/api/media/episode/{episode_id}/{}", media_rel_from_episode_dir(&ep_out_dir, p, &episode_id))),
             "image_prompt": scene
                 .get("prompt")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
+                .or_else(|| scene.get("visual_description").and_then(Value::as_str).filter(|s| !s.is_empty()))
                 .or_else(|| task.and_then(|t| t.get("image_prompt_snapshot")).and_then(Value::as_str))
                 .unwrap_or(""),
             "video_url": video_path
                 .as_ref()
-                .filter(|p| p.is_file())
-                .map(|p| format!("/api/media/episode/{episode_id}/{}", media_rel_from_root(p, &episode_id))),
+                .map(|p| format!("/api/media/episode/{episode_id}/{}", media_rel_from_episode_dir(&ep_out_dir, p, &episode_id))),
             "video_missing": video_missing,
             "video_prompt": scene
                 .get("motion_prompt")
@@ -548,6 +614,13 @@ async fn storyboard_view(State(state): State<AppState>, Path(episode_id): Path<S
                 .filter(|s| !s.is_empty())
                 .or_else(|| task.and_then(|t| t.get("video_prompt_snapshot")).and_then(Value::as_str))
                 .unwrap_or(""),
+            "audio_url": audio_path
+                .as_ref()
+                .map(|p| format!("/api/media/episode/{episode_id}/{}", media_rel_from_episode_dir(&ep_out_dir, p, &episode_id))),
+            "audio_missing": audio_missing,
+            "template": template,
+            "environment": environment,
+            "subject": subject,
             "manual_task": task.map(|t| json!({
                 "task_id": t.get("id").cloned().unwrap_or(Value::Null),
                 "status": t.get("status").cloned().unwrap_or(Value::Null),
@@ -565,15 +638,343 @@ async fn storyboard_view(State(state): State<AppState>, Path(episode_id): Path<S
                 && !s.get("video_missing").and_then(Value::as_bool).unwrap_or(false)
         })
         .count() as u64;
+    let master_audio_url = crate::state::resolve_master_audio_filename(&ep_out_dir)
+        .map(|name| format!("/api/media/episode/{episode_id}/{name}"));
+    let media_summary = state.episode_media_summary(&episode_id);
+    let master_video_url = media_summary
+        .get("master_video_url")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let art_assets = collect_episode_art_assets(&ep_out_dir, &episode_id, &db_asset_kinds);
+
     Ok(Json(json!({
         "episode_id": episode_id,
         "title": episode.get("title").cloned().unwrap_or(json!("")),
+        "production_mode": production_mode,
         "total_scenes": total,
         "complete_scenes": complete,
         "missing_image_count": missing_image_count,
         "missing_video_count": missing_video_count,
+        "missing_audio_count": missing_audio_count,
+        "master_audio_url": master_audio_url,
+        "master_video_url": master_video_url,
+        "art_assets": art_assets,
         "scenes": out_scenes,
     })))
+}
+
+fn is_image_ext(path: &StdPath) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp"))
+}
+
+fn build_db_asset_map(db_assets: &[Value]) -> std::collections::HashMap<String, PathBuf> {
+    let mut map = std::collections::HashMap::new();
+    for asset in db_assets {
+        let Some(path_str) = asset.get("path").and_then(Value::as_str).filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let path = PathBuf::from(path_str);
+        if !path.is_file() {
+            continue;
+        }
+        let kind = asset.get("kind").and_then(Value::as_str).unwrap_or("").trim();
+        let label = asset.get("label").and_then(Value::as_str).unwrap_or("").trim();
+        let mut keys = Vec::new();
+        if !label.is_empty() {
+            keys.push(label.to_string());
+            if !kind.is_empty() {
+                keys.push(format!("{kind}_{label}"));
+            }
+        }
+        if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
+            keys.push(fname.to_string());
+        }
+        if let Some(stem) = path.file_stem().and_then(|n| n.to_str()) {
+            keys.push(stem.to_string());
+        }
+        for key in keys {
+            map.entry(key.clone()).or_insert_with(|| path.clone());
+            map.entry(key.to_ascii_lowercase())
+                .or_insert_with(|| path.clone());
+        }
+    }
+    map
+}
+
+fn build_db_asset_kinds(db_assets: &[Value]) -> std::collections::HashMap<String, String> {
+    let mut kinds = std::collections::HashMap::new();
+    for asset in db_assets {
+        let kind = asset.get("kind").and_then(Value::as_str).unwrap_or("").trim();
+        if kind.is_empty() {
+            continue;
+        }
+        if let Some(path_str) = asset.get("path").and_then(Value::as_str) {
+            if let Some(fname) = StdPath::new(path_str).file_name().and_then(|n| n.to_str()) {
+                kinds.insert(fname.to_ascii_lowercase(), kind.to_string());
+            }
+        }
+    }
+    kinds
+}
+
+fn resolve_asset_key_file(
+    ep_out_dir: &StdPath,
+    db_asset_map: &std::collections::HashMap<String, PathBuf>,
+    raw_key: &str,
+) -> Option<PathBuf> {
+    let key = raw_key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let direct = PathBuf::from(key);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let assets_dir = ep_out_dir.join("assets");
+    let joined = assets_dir.join(key);
+    if joined.is_file() {
+        return Some(joined);
+    }
+    for ext in ["png", "jpg", "jpeg", "webp"] {
+        let candidate = assets_dir.join(format!("{key}.{ext}"));
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    db_asset_map
+        .get(key)
+        .or_else(|| db_asset_map.get(&key.to_ascii_lowercase()))
+        .filter(|p| p.is_file())
+        .cloned()
+}
+
+fn resolve_scene_image_path(
+    scene: &Value,
+    num: i64,
+    frame_paths: &std::collections::BTreeMap<i64, String>,
+    spec_assets: Option<&serde_json::Map<String, Value>>,
+    ep_out_dir: &StdPath,
+    db_asset_map: &std::collections::HashMap<String, PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(p) = scene
+        .get("starting_frame_path")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
+        return Some(p);
+    }
+    if let Some(p) = frame_paths
+        .get(&num)
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
+        return Some(p);
+    }
+    if let Some(p) = scene
+        .get("asset_path")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| is_image_ext(p) && p.is_file())
+    {
+        return Some(p);
+    }
+    if let Some(assets) = spec_assets {
+        for key in ["background", "character"] {
+            if let Some(val) = assets.get(key).and_then(Value::as_str) {
+                if let Some(p) = resolve_asset_key_file(ep_out_dir, db_asset_map, val) {
+                    return Some(p);
+                }
+            }
+        }
+        for val in assets.values().filter_map(Value::as_str) {
+            if let Some(p) = resolve_asset_key_file(ep_out_dir, db_asset_map, val) {
+                return Some(p);
+            }
+        }
+    }
+    if let Some(bg) = scene.get("background").and_then(Value::as_str) {
+        if let Some(p) = resolve_asset_key_file(ep_out_dir, db_asset_map, bg) {
+            return Some(p);
+        }
+    }
+    for ext in ["png", "jpg", "jpeg", "webp"] {
+        let candidate = ep_out_dir
+            .join("starting_frames")
+            .join(format!("scene-{num:03}.{ext}"));
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn resolve_character_image_path(
+    spec_assets: Option<&serde_json::Map<String, Value>>,
+    base_image: Option<&StdPath>,
+    ep_out_dir: &StdPath,
+    db_asset_map: &std::collections::HashMap<String, PathBuf>,
+) -> Option<PathBuf> {
+    let assets = spec_assets?;
+    for key in ["character", "character_open", "character_secondary"] {
+        let Some(val) = assets.get(key).and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(p) = resolve_asset_key_file(ep_out_dir, db_asset_map, val) else {
+            continue;
+        };
+        if base_image.is_some_and(|b| b == p.as_path()) {
+            continue;
+        }
+        return Some(p);
+    }
+    None
+}
+
+fn resolve_scene_video_path(scene: &Value, num: i64, ep_out_dir: &StdPath) -> Option<PathBuf> {
+    if let Some(p) = scene
+        .get("video_path")
+        .and_then(Value::as_str)
+        .filter(|p| !p.trim().is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
+        return Some(p);
+    }
+    for sub in ["clips_voiced", "clips"] {
+        let candidate = ep_out_dir.join(sub).join(format!("scene-{num:03}.mp4"));
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    for ext in ["mp4", "mov", "webm"] {
+        let candidate = ep_out_dir
+            .join("videos")
+            .join(format!("scene-{num:03}.{ext}"));
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn resolve_scene_audio_path(scene: &Value, num: i64, ep_out_dir: &StdPath) -> Option<PathBuf> {
+    if let Some(p) = scene
+        .get("audio_path")
+        .and_then(Value::as_str)
+        .filter(|p| !p.trim().is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
+        return Some(p);
+    }
+    for sub in ["audio", "audio_story"] {
+        for ext in ["mp3", "wav", "m4a", "ogg"] {
+            let candidate = ep_out_dir
+                .join(sub)
+                .join(format!("scene-{num:03}.{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let mixed = ep_out_dir
+        .join("audio_mixed")
+        .join(format!("scene-{num:03}-mix.m4a"));
+    if mixed.is_file() {
+        return Some(mixed);
+    }
+    for ext in ["mp3", "wav", "m4a"] {
+        let candidate = ep_out_dir
+            .join("audio_mixed")
+            .join(format!("scene-{num:03}.{ext}"));
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn infer_asset_kind(filename: &str) -> &'static str {
+    let lower = filename.to_ascii_lowercase();
+    if lower.starts_with("background_") || lower.starts_with("bg_") {
+        "background"
+    } else if lower.starts_with("character_")
+        || lower.starts_with("char_")
+        || lower.starts_with("victor_")
+        || lower.starts_with("hand_")
+    {
+        "character"
+    } else if lower.starts_with("prop_") || lower.starts_with("door_") {
+        "prop"
+    } else {
+        "asset"
+    }
+}
+
+fn collect_episode_art_assets(
+    ep_out_dir: &StdPath,
+    episode_id: &str,
+    db_asset_kinds: &std::collections::HashMap<String, String>,
+) -> Vec<Value> {
+    let assets_dir = ep_out_dir.join("assets");
+    let Ok(entries) = std::fs::read_dir(&assets_dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if path.is_file() && is_image_ext(&path) {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(ToString::to_string)
+            } else {
+                None
+            }
+        })
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+        .into_iter()
+        .map(|filename| {
+            let kind = db_asset_kinds
+                .get(&filename.to_ascii_lowercase())
+                .map(String::as_str)
+                .unwrap_or_else(|| infer_asset_kind(&filename))
+                .to_string();
+            let stem = StdPath::new(&filename)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&filename)
+                .replace('_', " ");
+            json!({
+                "kind": kind,
+                "label": stem,
+                "filename": filename,
+                "image_url": format!("/api/media/episode/{episode_id}/assets/{filename}"),
+            })
+        })
+        .collect()
+}
+
+fn media_rel_from_episode_dir(ep_out_dir: &StdPath, path: &StdPath, episode_id: &str) -> String {
+    if let Ok(rel) = path.strip_prefix(ep_out_dir) {
+        return rel.to_string_lossy().replace('\\', "/");
+    }
+    if let (Ok(base), Ok(target)) = (std::fs::canonicalize(ep_out_dir), std::fs::canonicalize(path))
+    {
+        if let Ok(rel) = target.strip_prefix(&base) {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+    }
+    media_rel_from_root(path, episode_id)
 }
 
 /// Convert an absolute output path to the relative path served by
@@ -782,10 +1183,18 @@ async fn resume_episode(
             "Episode already has a queued or running job",
         ));
     }
-    let Ok(guard) = state.pipeline_guard.clone().try_lock_owned() else {
-        return Err(ApiError::conflict("Another pipeline run is in progress"));
+    let mode = crate::state::normalize_pipeline_mode(
+        episode
+            .get("production_mode")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    );
+    let Some(lease) = state.try_lock_pipeline_for_mode(mode, &episode_id) else {
+        return Err(ApiError::conflict(format!(
+            "Another {mode} pipeline run is in progress"
+        )));
     };
-    spawn_pipeline_resume(&state, &episode, approve_all, Some(guard));
+    spawn_pipeline_resume(&state, &episode, approve_all, Some(lease));
     Ok((StatusCode::ACCEPTED, Json(json!({"status": "started", "approve_all": approve_all, "episode": episode}))))
 }
 
@@ -811,24 +1220,7 @@ pub fn strategy_default_production_mode(state: &AppState, project_id: &str) -> S
 async fn auto_produce_episode(
     State(state): State<AppState>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    let projects = state.repository.list_projects()?;
-    let project_id = if let Some(first) = projects.first() {
-        first
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string()
-    } else {
-        let created =
-            state
-                .repository
-                .create_project("Night Shift", "Automated horror production", "")?;
-        created
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string()
-    };
+    let project_id = state.default_project_id()?;
     let existing_urls = state.repository.source_urls()?;
     let source = state
         .source_provider
@@ -920,35 +1312,56 @@ async fn start_mode_c_episode(
 }
 
 fn spawn_mode_c_pipeline(state: &AppState, episode: &Value, approve_all: bool) {
-    spawn_pipeline_resume(state, episode, approve_all, None);
+    let ep_id = episode
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mode = crate::state::normalize_pipeline_mode(
+        episode
+            .get("production_mode")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    );
+    if let Some(lease) = state.try_lock_pipeline_for_mode(mode, ep_id) {
+        let _ = spawn_pipeline_resume(state, episode, approve_all, Some(lease));
+    } else {
+        tracing::info!(
+            episode_id = %ep_id,
+            mode = %mode,
+            "skipping background pipeline spawn because mode lane is already busy"
+        );
+    }
 }
 
-fn spawn_pipeline_resume(
+/// Spawn `production.resume` in the background, holding `lease` until it finishes.
+/// Returns the join handle whose result is `Ok(pipeline_value)` or `Err(scrubbed_error)`.
+pub(crate) fn spawn_pipeline_resume(
     state: &AppState,
     episode: &Value,
     approve_all: bool,
-    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
-) {
-    let Some(ep_id) = episode
+    lease: Option<crate::state::PipelineLease>,
+) -> Option<tokio::task::JoinHandle<Result<Value, String>>> {
+    let ep_id = episode
         .get("id")
         .and_then(Value::as_str)
-        .map(ToString::to_string)
-    else {
-        return;
-    };
+        .map(ToString::to_string)?;
     let production = state.production.clone();
     let repo = state.repository.clone();
-    tokio::spawn(async move {
-        let _guard = guard;
-        if let Err(err) = production.resume(&ep_id, approve_all).await {
-            let safe_msg = scrub_secret_text(&err.to_string());
-            let _ = repo.add_activity(
-                &ep_id,
-                "error",
-                &format!("Pipeline dừng ở bước nền: {safe_msg}"),
-            );
+    Some(tokio::spawn(async move {
+        let _lease = lease;
+        match production.resume(&ep_id, approve_all).await {
+            Ok(value) => Ok(value),
+            Err(err) => {
+                let safe_msg = scrub_secret_text(&err.to_string());
+                let _ = repo.add_activity(
+                    &ep_id,
+                    "error",
+                    &format!("Pipeline dừng ở bước nền: {safe_msg}"),
+                );
+                Err(safe_msg)
+            }
         }
-    });
+    }))
 }
 
 async fn get_episode(
@@ -956,6 +1369,31 @@ async fn get_episode(
     Path(episode_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(with_blocked_reason(state.episode_or_404(&episode_id)?)))
+}
+
+async fn delete_episode(
+    State(state): State<AppState>,
+    Path(episode_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    state.episode_or_404(&episode_id)?;
+    if state.repository.episode_has_active_jobs(&episode_id)? {
+        return Err(ApiError::conflict(
+            "Episode has running or queued jobs — stop/cancel them first",
+        ));
+    }
+    if !state.repository.delete_episode(&episode_id)? {
+        return Err(ApiError::not_found("Episode not found"));
+    }
+    let outputs_dir = state.outputs_root.join(&episode_id);
+    let outputs_removed = outputs_dir.is_dir() && std::fs::remove_dir_all(&outputs_dir).is_ok();
+    if outputs_dir.exists() && !outputs_removed {
+        tracing::warn!(episode_id = %episode_id, path = %outputs_dir.display(), "failed to remove episode outputs");
+    }
+    Ok(Json(json!({
+        "deleted": true,
+        "episode_id": episode_id,
+        "outputs_removed": outputs_removed,
+    })))
 }
 
 async fn episode_manifest(

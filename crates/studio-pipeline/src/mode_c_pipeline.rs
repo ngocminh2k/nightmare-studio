@@ -2537,11 +2537,8 @@ pub async fn make_art_set_with_library(
         target_path: PathBuf,
     }
 
-    let concurrency = std::env::var("NIGHTMARE_MODE_C_IMAGE_CONCURRENCY")
-        .ok()
-        .and_then(|raw| raw.trim().parse::<usize>().ok())
-        .unwrap_or(1)
-        .clamp(1, 4);
+    let env_c = std::env::var("NIGHTMARE_MODE_C_IMAGE_CONCURRENCY").ok();
+    let concurrency = resolve_mode_c_image_concurrency(env_c.as_deref());
 
     let mut created_slots: Vec<Option<Value>> = Vec::with_capacity(planned.len());
     let mut to_render: Vec<PendingArtRender> = Vec::new();
@@ -3690,4 +3687,26 @@ pub fn assemble_final(
         gpu_enabled,
         18,
     )?)
+}
+
+const MAX_MODE_C_IMAGE_CONCURRENCY: usize = 16;
+
+fn resolve_mode_c_image_concurrency(env_override: Option<&str>) -> usize {
+    env_override
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, MAX_MODE_C_IMAGE_CONCURRENCY)
+}
+
+#[cfg(test)]
+mod concurrency_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_mode_c_image_concurrency_supports_ten_and_clamps_bounds() {
+        assert_eq!(resolve_mode_c_image_concurrency(None), 1);
+        assert_eq!(resolve_mode_c_image_concurrency(Some("10")), 10);
+        assert_eq!(resolve_mode_c_image_concurrency(Some("99")), 16);
+        assert_eq!(resolve_mode_c_image_concurrency(Some("0")), 1);
+    }
 }

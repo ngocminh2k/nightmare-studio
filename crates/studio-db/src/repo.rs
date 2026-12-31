@@ -342,6 +342,19 @@ impl StudioRepository {
         })
     }
 
+    /// Mark any open `needs_manual_media` tasks for a scene as resolved once the pipeline
+    /// generates the media automatically (manual assist is optional, never blocking).
+    pub fn auto_resolve_manual_tasks(&self, episode_id: &str, scene_number: i64) -> DbResult<usize> {
+        self.with_conn_mut(|conn| {
+            let changed = conn.execute(
+                "UPDATE manual_tasks SET status = 'auto_resolved', updated_at = ?3 \
+                 WHERE episode_id = ?1 AND scene_number = ?2 AND status = 'needs_manual_media'",
+                params![episode_id, scene_number, utc_now_py_iso()],
+            )?;
+            Ok(changed)
+        })
+    }
+
     pub fn list_episodes(&self, project_id: Option<&str>) -> DbResult<Vec<Value>> {
         self.with_conn(|conn| {
             let rows = match project_id {
@@ -382,9 +395,50 @@ impl StudioRepository {
 
     pub fn delete_episode(&self, episode_id: &str) -> DbResult<bool> {
         self.with_conn_mut(|conn| {
-            let changed =
-                conn.execute("DELETE FROM episodes WHERE id = ?1", params![episode_id])?;
+            let tx = conn.unchecked_transaction()?;
+            // Tables without ON DELETE CASCADE but keyed by episode_id.
+            tx.execute(
+                "DELETE FROM rule_findings WHERE episode_id = ?1",
+                params![episode_id],
+            )?;
+            tx.execute(
+                "UPDATE production_schedule_runs SET episode_id = NULL WHERE episode_id = ?1",
+                params![episode_id],
+            )?;
+            {
+                let mut stmt = tx.prepare("SELECT id, episode_ids_json FROM episode_batches")?;
+                let batches: Vec<(String, String)> = stmt
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<_, _>>()?;
+                drop(stmt);
+                for (batch_id, raw) in batches {
+                    let Ok(mut ids) = serde_json::from_str::<Vec<String>>(&raw) else {
+                        continue;
+                    };
+                    let before = ids.len();
+                    ids.retain(|id| id != episode_id);
+                    if ids.len() != before {
+                        tx.execute(
+                            "UPDATE episode_batches SET episode_ids_json = ?1 WHERE id = ?2",
+                            params![json!(ids).to_string(), batch_id],
+                        )?;
+                    }
+                }
+            }
+            let changed = tx.execute("DELETE FROM episodes WHERE id = ?1", params![episode_id])?;
+            tx.commit()?;
             Ok(changed > 0)
+        })
+    }
+
+    pub fn episode_has_active_jobs(&self, episode_id: &str) -> DbResult<bool> {
+        self.with_conn(|conn| {
+            let n: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM jobs WHERE episode_id = ?1 AND status IN ('running','queued')",
+                params![episode_id],
+                |row| row.get(0),
+            )?;
+            Ok(n > 0)
         })
     }
 
@@ -752,6 +806,229 @@ impl StudioRepository {
                 &[&episode_id],
             )?;
             Ok(rows.into_iter().map(Value::Object).collect())
+        })
+    }
+
+    // ── Production schedule runs ────────────────────────────────────────────
+
+    /// Ensure a cron run row exists for `(project, mode, local_date)`.
+    /// Returns the existing row if already present (max 1 cron row/day/mode/project).
+    pub fn ensure_cron_schedule_run(
+        &self,
+        project_id: &str,
+        mode: &str,
+        local_date: &str,
+    ) -> DbResult<Value> {
+        let now = utc_now_py_iso();
+        let id = new_uuid();
+        self.with_conn_mut(|conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO production_schedule_runs(\
+                     id, project_id, mode, local_date, trigger, status, created_at, updated_at\
+                 ) VALUES (?1, ?2, ?3, ?4, 'cron', 'waiting', ?5, ?5)",
+                params![id, project_id, mode, local_date, now],
+            )?;
+            let row = query_row_opt(
+                conn,
+                "SELECT * FROM production_schedule_runs \
+                 WHERE project_id = ?1 AND mode = ?2 AND local_date = ?3 AND trigger = 'cron'",
+                &[&project_id, &mode, &local_date],
+            )?
+            .ok_or_else(|| DbError::NotFound("production_schedule_runs cron row".into()))?;
+            Ok(Value::Object(row))
+        })
+    }
+
+    /// Always create a fresh manual run row.
+    pub fn create_manual_schedule_run(
+        &self,
+        project_id: &str,
+        mode: &str,
+        local_date: &str,
+    ) -> DbResult<Value> {
+        let now = utc_now_py_iso();
+        let id = new_uuid();
+        self.with_conn_mut(|conn| {
+            conn.execute(
+                "INSERT INTO production_schedule_runs(\
+                     id, project_id, mode, local_date, trigger, status, created_at, updated_at\
+                 ) VALUES (?1, ?2, ?3, ?4, 'manual', 'waiting', ?5, ?5)",
+                params![id, project_id, mode, local_date, now],
+            )?;
+            let row = query_row_opt(
+                conn,
+                "SELECT * FROM production_schedule_runs WHERE id = ?1",
+                &[&id],
+            )?
+            .ok_or_else(|| DbError::NotFound("production_schedule_runs manual row".into()))?;
+            Ok(Value::Object(row))
+        })
+    }
+
+    pub fn get_schedule_run(&self, id: &str) -> DbResult<Option<Value>> {
+        self.with_conn(|conn| {
+            Ok(query_row_opt(
+                conn,
+                "SELECT * FROM production_schedule_runs WHERE id = ?1",
+                &[&id],
+            )?
+            .map(Value::Object))
+        })
+    }
+
+    /// Update mutable fields of a run row. Missing keys are left unchanged;
+    /// null clears nullable text columns (`gate_retry_at`, `episode_id`, timestamps).
+    pub fn update_schedule_run(&self, id: &str, changes: &Value) -> DbResult<Option<Value>> {
+        let Some(patch) = changes.as_object() else {
+            return Err(DbError::InvalidInput("schedule run update must be an object".into()));
+        };
+        let text_fields = [
+            "status",
+            "gate_code",
+            "gate_detail",
+            "gate_retry_at",
+            "episode_id",
+            "action",
+            "error",
+            "started_at",
+            "finished_at",
+        ];
+        self.with_conn_mut(|conn| {
+            let Some(current) = query_row_opt(
+                conn,
+                "SELECT * FROM production_schedule_runs WHERE id = ?1",
+                &[&id],
+            )?
+            else {
+                return Ok(None);
+            };
+            let field_str = |key: &str| -> Option<String> {
+                current.get(key).and_then(|v| match v {
+                    Value::Null => None,
+                    Value::String(s) => Some(s.clone()),
+                    other => Some(other.to_string()),
+                })
+            };
+            let mut values: Vec<rusqlite::types::Value> = Vec::new();
+            for field in text_fields {
+                let v = match patch.get(field) {
+                    Some(Value::Null) | Some(Value::String(_)) | Some(Value::Number(_)) => {
+                        if patch.get(field) == Some(&Value::Null) {
+                            None
+                        } else {
+                            Some(match patch.get(field).unwrap() {
+                                Value::String(s) => s.clone(),
+                                other => other.to_string(),
+                            })
+                        }
+                    }
+                    Some(_) => field_str(field),
+                    None => field_str(field),
+                };
+                values.push(match v {
+                    Some(s) => rusqlite::types::Value::Text(s),
+                    None => rusqlite::types::Value::Null,
+                });
+            }
+            let attempts = match patch.get("attempts").and_then(|v| v.as_i64()) {
+                Some(a) => a,
+                None => current
+                    .get("attempts")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0),
+            };
+            values.push(rusqlite::types::Value::Integer(attempts));
+            values.push(rusqlite::types::Value::Text(utc_now_py_iso()));
+            values.push(rusqlite::types::Value::Text(id.to_string()));
+            conn.execute(
+                "UPDATE production_schedule_runs SET \
+                     status = ?1, gate_code = ?2, gate_detail = ?3, gate_retry_at = ?4, \
+                     episode_id = ?5, action = ?6, error = ?7, started_at = ?8, \
+                     finished_at = ?9, attempts = ?10, updated_at = ?11 \
+                 WHERE id = ?12",
+                params_from_iter(values),
+            )?;
+            let row = query_row_opt(
+                conn,
+                "SELECT * FROM production_schedule_runs WHERE id = ?1",
+                &[&id],
+            )?;
+            Ok(row.map(Value::Object))
+        })
+    }
+
+    /// Mark rows left `running` by a previous process as `failed` so a crash mid-run
+    /// does not block that mode for the rest of the day.
+    pub fn fail_orphaned_schedule_runs(&self, error: &str) -> DbResult<usize> {
+        let now = utc_now_py_iso();
+        self.with_conn_mut(|conn| {
+            let n = conn.execute(
+                "UPDATE production_schedule_runs SET status = 'failed', error = ?1, \
+                     gate_code = 'server_restarted', gate_detail = ?1, finished_at = ?2, updated_at = ?2 \
+                 WHERE status = 'running'",
+                params![error, now],
+            )?;
+            Ok(n)
+        })
+    }
+
+    pub fn list_schedule_runs(
+        &self,
+        project_id: Option<&str>,
+        mode: Option<&str>,
+        limit: usize,
+    ) -> DbResult<Vec<Value>> {
+        self.with_conn(|conn| {
+            let mut sql = String::from("SELECT * FROM production_schedule_runs WHERE 1=1");
+            let mut binds: Vec<rusqlite::types::Value> = Vec::new();
+            if let Some(pid) = project_id.filter(|s| !s.is_empty()) {
+                sql.push_str(" AND project_id = ?");
+                binds.push(rusqlite::types::Value::Text(pid.to_string()));
+            }
+            if let Some(m) = mode.filter(|s| !s.is_empty()) {
+                sql.push_str(" AND mode = ?");
+                binds.push(rusqlite::types::Value::Text(m.to_string()));
+            }
+            sql.push_str(" ORDER BY local_date DESC, created_at DESC, rowid DESC LIMIT ?");
+            binds.push(rusqlite::types::Value::Integer(limit.max(1) as i64));
+            let rows = query_rows_owned(conn, &sql, binds)?;
+            Ok(rows.into_iter().map(Value::Object).collect())
+        })
+    }
+
+    pub fn latest_schedule_run(
+        &self,
+        project_id: &str,
+        mode: &str,
+    ) -> DbResult<Option<Value>> {
+        self.with_conn(|conn| {
+            Ok(query_row_opt(
+                conn,
+                "SELECT * FROM production_schedule_runs \
+                 WHERE project_id = ?1 AND mode = ?2 \
+                 ORDER BY local_date DESC, created_at DESC, rowid DESC LIMIT 1",
+                &[&project_id, &mode],
+            )?
+            .map(Value::Object))
+        })
+    }
+
+    pub fn get_schedule_run_by_key(
+        &self,
+        project_id: &str,
+        mode: &str,
+        local_date: &str,
+        trigger: &str,
+    ) -> DbResult<Option<Value>> {
+        self.with_conn(|conn| {
+            Ok(query_row_opt(
+                conn,
+                "SELECT * FROM production_schedule_runs \
+                 WHERE project_id = ?1 AND mode = ?2 AND local_date = ?3 AND trigger = ?4 \
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                &[&project_id, &mode, &local_date, &trigger],
+            )?
+            .map(Value::Object))
         })
     }
 

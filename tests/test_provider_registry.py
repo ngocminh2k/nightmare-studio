@@ -45,16 +45,17 @@ def _write(path: Path, text: str) -> None:
 def test_registry_exposes_the_declared_providers():
     registry = ProviderRegistry()
 
-    assert "flowkit" in registry.provider_ids()
+    assert "muse2api" in registry.provider_ids()
     assert "voicestudio" in registry.provider_ids()
 
 
 def test_registry_resolves_the_primary_of_every_declared_capability():
     registry = ProviderRegistry()
 
-    assert registry.declared_capabilities() == ("image", "tts", "video")
-    assert registry.primary_for("video").id == "flowkit"
-    assert registry.primary_for("image").id == "flowkit"
+    assert registry.declared_capabilities() == ("image", "llm_text", "tts", "video")
+    assert registry.primary_for("video").id == "muse2api"
+    assert registry.primary_for("image").id == "muse2api"
+    assert registry.primary_for("llm_text").id == "muse_llm"
     assert registry.primary_for("tts").id == "voicestudio"
 
 
@@ -113,9 +114,9 @@ def test_registry_declares_the_cooldown_instead_of_a_constant():
     """The 1800 s block duration is data, not a literal in the code (D-101)."""
     registry = ProviderRegistry()
 
-    spec = registry.provider("flowkit")
+    spec = registry.provider("muse2api")
     assert spec.cooldown["seconds"] == 1800
-    assert registry.cooldown_seconds("flowkit", "unusual activity") == 1800
+    assert registry.cooldown_seconds("muse2api", "unusual activity") == 1800
 
 
 # --------------------------------------------------------------------------- #
@@ -133,13 +134,13 @@ def test_registry_refuses_a_synthetic_provider_by_default(config_copy, monkeypat
             kind: command
             capabilities: [tts]
             argv: [pink-noise]
-          flowkit:
+          muse2api:
             kind: http_json
             capabilities: [video, image]
             base_url: "http://127.0.0.1:8100"
         capabilities:
-          video: {primary: flowkit, fallback: []}
-          image: {primary: flowkit, fallback: []}
+          video: {primary: muse2api, fallback: []}
+          image: {primary: muse2api, fallback: []}
           tts: {primary: deterministic, fallback: []}
         """,
     )
@@ -160,13 +161,13 @@ def test_registry_allows_a_synthetic_provider_for_a_test_run(config_copy, monkey
             kind: command
             capabilities: [tts]
             argv: [pink-noise]
-          flowkit:
+          muse2api:
             kind: http_json
             capabilities: [video, image]
             base_url: "http://127.0.0.1:8100"
         capabilities:
-          video: {primary: flowkit, fallback: []}
-          image: {primary: flowkit, fallback: []}
+          video: {primary: muse2api, fallback: []}
+          image: {primary: muse2api, fallback: []}
           tts: {primary: deterministic, fallback: []}
         """,
     )
@@ -185,7 +186,7 @@ def test_registry_refuses_to_serve_a_synthetic_provider_without_the_flag(config_
             kind: command
             capabilities: [tts]
             argv: [pink-noise]
-          flowkit:
+          muse2api:
             kind: http_json
             capabilities: [video, image]
             base_url: "http://127.0.0.1:8100"
@@ -195,8 +196,8 @@ def test_registry_refuses_to_serve_a_synthetic_provider_without_the_flag(config_
             base_url: "http://127.0.0.1:3900"
             path: /v1/audio/speech
         capabilities:
-          video: {primary: flowkit, fallback: []}
-          image: {primary: flowkit, fallback: []}
+          video: {primary: muse2api, fallback: []}
+          image: {primary: muse2api, fallback: []}
           tts: {primary: deterministic, fallback: []}
         """,
     )
@@ -232,13 +233,13 @@ def test_registry_resolves_a_declared_fallback_chain(config_copy):
             kind: command
             capabilities: [tts]
             argv: [edge-tts]
-          flowkit:
+          muse2api:
             kind: http_json
             capabilities: [video, image]
             base_url: "http://127.0.0.1:8100"
         capabilities:
-          video: {primary: flowkit, fallback: []}
-          image: {primary: flowkit, fallback: []}
+          video: {primary: muse2api, fallback: []}
+          image: {primary: muse2api, fallback: []}
           tts: {primary: primary_tts, fallback: [backup_tts]}
         """,
     )
@@ -257,7 +258,7 @@ def test_registry_resolves_a_declared_fallback_chain(config_copy):
 
 
 def test_every_legacy_media_mode_still_resolves():
-    """D-70: flowkit is ONE option. No provider may disappear."""
+    """Legacy media modes stay resolvable."""
     ProviderRegistry()
 
     for mode in MEDIA_MODE_CLASSES:
@@ -265,7 +266,6 @@ def test_every_legacy_media_mode_still_resolves():
     assert set(MEDIA_MODE_CLASSES) >= {
         "canvas_cdp",
         "google_flow_cdp",
-        "flowkit",
         "kira_api",
         "google_veo",
         "not_configured",
@@ -300,7 +300,7 @@ def test_media_provider_builds_the_declared_provider_from_yaml(config_copy):
             base_url: "http://127.0.0.1:9999"
             path: /render
             response: {mode: binary}
-          flowkit:
+          muse2api:
             kind: http_json
             capabilities: [video, image]
             base_url: "http://127.0.0.1:8100"
@@ -310,7 +310,7 @@ def test_media_provider_builds_the_declared_provider_from_yaml(config_copy):
             base_url: "http://127.0.0.1:3900"
             path: /v1/audio/speech
         capabilities:
-          video: {primary: flowkit, fallback: []}
+          video: {primary: muse2api, fallback: []}
           image: {primary: new_vendor, fallback: []}
           tts: {primary: voicestudio, fallback: []}
         """,
@@ -332,12 +332,12 @@ def test_circuit_breaker_opens_after_the_threshold_and_closes_again():
     breaker = CircuitBreaker(cooldown_seconds=1800, threshold=3, clock=lambda: clock["now"])
 
     for _ in range(3):
-        breaker.record_failure("flowkit", "unusual activity")
-    assert breaker.is_blocked("flowkit")
-    assert breaker.remaining("flowkit") == pytest.approx(1800, abs=1)
+        breaker.record_failure("muse2api", "unusual activity")
+    assert breaker.is_blocked("muse2api")
+    assert breaker.remaining("muse2api") == pytest.approx(1800, abs=1)
 
     clock["now"] += 1801
-    assert not breaker.is_blocked("flowkit")
+    assert not breaker.is_blocked("muse2api")
 
 
 def test_circuit_breaker_resets_on_success():
@@ -354,10 +354,10 @@ def test_circuit_breaker_resets_on_success():
 def test_circuit_breaker_can_be_opened_by_hand():
     breaker = CircuitBreaker(clock=lambda: 0.0)
 
-    breaker.open_gate("flowkit", 60)
-    assert breaker.is_blocked("flowkit")
-    breaker.reset("flowkit")
-    assert not breaker.is_blocked("flowkit")
+    breaker.open_gate("muse2api", 60)
+    assert breaker.is_blocked("muse2api")
+    breaker.reset("muse2api")
+    assert not breaker.is_blocked("muse2api")
 
 
 def test_cooldown_is_read_from_the_declaration():
@@ -438,25 +438,25 @@ def test_provider_health_uses_the_declared_health_block():
     from app.platform.health import provider_health
 
     class _Spec:
-        id = "flowkit"
+        id = "muse2api"
         base_url = "http://127.0.0.1:8100"
         health = {"path": "/health", "expect_status": 200, "timeout_s": 1.0}
 
     result = provider_health(_Spec(), opener=lambda *_a, **_k: _FakeResponse(200))
 
     assert result["ok"] is True
-    assert result["provider_id"] == "flowkit"
+    assert result["provider_id"] == "muse2api"
     assert result["url"].endswith("/health")
 
 
-def test_the_declared_flowkit_health_path_is_probed():
+def test_the_declared_muse2api_health_path_is_probed():
     from app.platform.health import provider_health
 
-    spec = ProviderRegistry().provider("flowkit")
+    spec = ProviderRegistry().provider("muse2api")
     result = provider_health(spec, opener=lambda *_a, **_k: _FakeResponse(200))
 
     assert result["ok"] is True
-    assert result["url"].endswith("/health")
+    assert result["url"].endswith("/healthz")
 
 
 # --------------------------------------------------------------------------- #
@@ -478,7 +478,7 @@ class _RecordingAdapter:
 def test_a_declared_media_provider_renders_an_image_and_a_clip(tmp_path):
     from app.platform.registry import DeclaredMediaProvider
 
-    spec = ProviderRegistry().provider("flowkit")
+    spec = ProviderRegistry().provider("muse2api")
     adapter = _RecordingAdapter()
     provider = DeclaredMediaProvider(spec=spec, adapter=adapter)
 
@@ -495,14 +495,14 @@ def test_a_declared_media_provider_renders_an_image_and_a_clip(tmp_path):
 def test_the_declared_request_parameters_reach_the_adapter(tmp_path):
     from app.platform.registry import DeclaredMediaProvider
 
-    spec = ProviderRegistry().provider("flowkit")
+    spec = ProviderRegistry().provider("muse2api")
     adapter = _RecordingAdapter()
     provider = DeclaredMediaProvider(spec=spec, adapter=adapter)
 
     provider.generate_image("a prompt", tmp_path / "image.png")
 
-    # The flowkit block declares per-kind request paths.
-    assert adapter.calls[0]["path"] == "/api/flow/generate-image"
+    # The muse2api block declares per-kind request paths.
+    assert adapter.calls[0]["path"] == "/v1/images/generations"
 
 
 def test_the_default_registry_reads_the_repo_config():
@@ -516,12 +516,12 @@ def test_the_default_registry_reads_the_repo_config():
 def test_the_registry_reports_a_blocked_provider():
     registry = ProviderRegistry()
 
-    assert not registry.is_blocked("flowkit")
-    registry.breaker.open_gate("flowkit", 60)
-    assert registry.is_blocked("flowkit")
+    assert not registry.is_blocked("muse2api")
+    registry.breaker.open_gate("muse2api", 60)
+    assert registry.is_blocked("muse2api")
 
 
 def test_the_registry_reports_the_cooldown_of_a_provider():
     registry = ProviderRegistry()
 
-    assert registry.cooldown_seconds("flowkit", "unusual activity") == 1800
+    assert registry.cooldown_seconds("muse2api", "unusual activity") == 1800

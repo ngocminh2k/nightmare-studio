@@ -1,6 +1,6 @@
 """`providers verify --health` — probe sức khoẻ provider mà không sinh media.
 
-Provider nhiều operation (flowkit khai báo một path cho mỗi operation) không có
+Provider nhiều operation (muse2api khai báo một path cho mỗi operation) không có
 một endpoint "chính" để gọi; probe `health.path` là bằng chứng rẻ và không tốn credit.
 """
 
@@ -11,7 +11,7 @@ from app.cli import cmd_providers_verify
 
 
 class _Args:
-    provider_id = "flowkit"
+    provider_id = "muse2api"
     text = ""
     voice = ""
     out = ""
@@ -59,5 +59,5 @@ def test_evidence_file_is_valid_json(tmp_path, monkeypatch):
     result = cmd_providers_verify(_Args(), None)
 
     payload = json.loads(Path(result["evidence"]).read_text(encoding="utf-8"))
-    assert payload["provider_id"] == "flowkit"
+    assert payload["provider_id"] == "muse2api"
     assert payload["ok"] is True

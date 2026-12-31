@@ -41,6 +41,20 @@ function Test-PortListening([int]$Port) {
     return $false
 }
 
+function Start-StudioProcess([string]$Name, [string]$Arguments) {
+    $outLog = Join-Path $logDir "$Name.out.log"
+    $errLog = Join-Path $logDir "$Name.err.log"
+    # CreateNoWindow: no console window at all (detached from this terminal's console).
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = "cmd.exe"
+    $psi.Arguments = '/s /c ""' + $rustBin + '" ' + $Arguments + ' 1>"' + $outLog + '" 2>"' + $errLog + '""'
+    $psi.WorkingDirectory = $studioRoot
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    Write-Host ("[OK] Started {0} hidden (pid {1}), log: {2}" -f $Name, $proc.Id, $outLog) -ForegroundColor Green
+}
+
 if ($LegacyPython) {
     Write-Host "=== Starting Nightmare Studio App (Legacy Python + Next.js) ===" -ForegroundColor Cyan
     if (Test-PortListening 8000) {
@@ -90,26 +104,23 @@ if ($LegacyPython) {
     if (Test-PortListening 8000) {
         Write-Host "[OK] Rust API already running on http://127.0.0.1:8000" -ForegroundColor Green
     } else {
-        Write-Host "[..] Starting Rust API on http://127.0.0.1:8000 ..." -ForegroundColor Yellow
-        $apiCmd = "Set-Location '$studioRoot'; `$env:NIGHTMARE_TTS_MODE='story'; `$env:NIGHTMARE_WATCHDOG_ENABLED='1'; & '$rustBin' serve --host 127.0.0.1 --port 8000"
-        Start-Process powershell -ArgumentList @("-NoExit", "-Command", $apiCmd) -WindowStyle Minimized
+        Write-Host "[..] Starting Rust API on http://127.0.0.1:8000 (hidden) ..." -ForegroundColor Yellow
+        Start-StudioProcess "api" "serve --host 127.0.0.1 --port 8000"
     }
 
     if (Test-PortListening 3001) {
         Write-Host "[OK] Rust Web UI already running on http://127.0.0.1:3001" -ForegroundColor Green
     } else {
-        Write-Host "[..] Starting Rust Web UI (WASM + /api proxy) on http://127.0.0.1:3001 ..." -ForegroundColor Yellow
-        $webCmd = "Set-Location '$studioRoot'; & '$rustBin' web --host 127.0.0.1 --port 3001 --dist '$wasmDist' --api-url 'http://127.0.0.1:8000'"
-        Start-Process powershell -ArgumentList @("-NoExit", "-Command", $webCmd) -WindowStyle Minimized
+        Write-Host "[..] Starting Rust Web UI (WASM + /api proxy) on http://127.0.0.1:3001 (hidden) ..." -ForegroundColor Yellow
+        Start-StudioProcess "web" "web --host 127.0.0.1 --port 3001 --dist `"$wasmDist`" --api-url http://127.0.0.1:8000"
     }
 
     if (-not $SkipMcp) {
         if (Test-PortListening 8200) {
             Write-Host "[OK] Rust MCP Server already running on http://127.0.0.1:8200" -ForegroundColor Green
         } else {
-            Write-Host "[..] Starting Rust MCP Server on http://127.0.0.1:8200 ..." -ForegroundColor Yellow
-            $mcpCmd = "Set-Location '$studioRoot'; & '$rustBin' mcp --host 127.0.0.1 --port 8200"
-            Start-Process powershell -ArgumentList @("-NoExit", "-Command", $mcpCmd) -WindowStyle Minimized
+            Write-Host "[..] Starting Rust MCP Server on http://127.0.0.1:8200 (hidden) ..." -ForegroundColor Yellow
+            Start-StudioProcess "mcp" "mcp --host 127.0.0.1 --port 8200"
         }
     }
 }

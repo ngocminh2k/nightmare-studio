@@ -60,6 +60,7 @@ pub struct ScheduleBlock {
     pub next_step: Option<String>,
     pub publish_hour_vn: Option<u32>,
     pub production_cron_local: Option<String>,
+    pub production_schedules: Option<ProductionSchedules>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -226,6 +227,7 @@ pub struct ControlPayload {
     pub credit: Option<Unavailable>,
     pub metrics_30d: Option<Metrics30d>,
     pub schedule: Option<ScheduleBlock>,
+    pub production_schedules: Option<ProductionSchedules>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -272,6 +274,7 @@ pub struct QcVerdict {
 #[serde(default)]
 pub struct EpisodeMediaSummary {
     pub master_video_url: Option<String>,
+    pub master_audio_url: Option<String>,
     pub thumbnail_url: Option<String>,
     pub backup_thumbnail_url: Option<String>,
     pub qc_frames: Vec<String>,
@@ -663,6 +666,100 @@ pub struct SchedulePlannedBlock {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct AutomationGate {
+    pub code: Option<String>,
+    pub detail: Option<String>,
+    pub retry_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutomationLastRun {
+    pub status: Option<String>,
+    pub trigger: Option<String>,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub episode_id: Option<String>,
+    pub episode_title: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutomationProgress {
+    pub completed_jobs: Option<u64>,
+    pub total_steps: Option<u64>,
+    pub current_step: Option<String>,
+    pub percent: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutomationStageStep {
+    pub step: String,
+    pub label: Option<String>,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutomationCurrentEpisode {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub status_label: Option<String>,
+    pub blocked_reason: Option<String>,
+    pub progress: Option<AutomationProgress>,
+    pub stage_timeline: Vec<AutomationStageStep>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutomationStalledEpisode {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutomationMode {
+    pub mode: String,
+    pub label: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_bool_or_int")]
+    pub enabled: bool,
+    pub cron_local: String,
+    pub timezone: Option<String>,
+    pub next_run_at: Option<String>,
+    pub state: String,
+    pub gate: Option<AutomationGate>,
+    pub last_run: Option<AutomationLastRun>,
+    pub active_run: Value,
+    pub current_episode: Option<AutomationCurrentEpisode>,
+    pub stalled_episodes: Vec<AutomationStalledEpisode>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutomationRecovery {
+    #[serde(default, deserialize_with = "deserialize_bool_or_int")]
+    pub enabled: bool,
+    pub interval_seconds: Option<u64>,
+    pub last_scan_at: Option<String>,
+    pub last_action: Option<Value>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutomationBlock {
+    pub modes: Vec<AutomationMode>,
+    pub recovery: Option<AutomationRecovery>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SchedulePayload {
     pub generated_at: String,
     pub cadence: Option<ScheduleCadence>,
@@ -671,6 +768,7 @@ pub struct SchedulePayload {
     pub due: Option<ScheduleListBlock>,
     pub published: ScheduleListBlock,
     pub planned: Option<SchedulePlannedBlock>,
+    pub automation: Option<AutomationBlock>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -720,6 +818,8 @@ pub struct AnalyticsPublishedVideo {
     pub publish_at: Option<String>,
     pub title: Option<String>,
     pub thumbnail_url: Option<String>,
+    pub thumbnail_variant: Option<String>,
+    pub title_variant: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -875,6 +975,8 @@ pub struct EditableSettingsConfig {
     pub mode_a_video_fallback_models: Vec<String>,
     #[serde(default = "default_video_resolution")]
     pub mode_a_video_resolution: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub production_schedules: Option<ProductionSchedules>,
 }
 
 fn default_llm_model() -> String {
@@ -883,6 +985,22 @@ fn default_llm_model() -> String {
 
 fn default_video_resolution() -> String {
     "720p".to_string()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProductionScheduleEntry {
+    #[serde(default, deserialize_with = "deserialize_bool_or_int")]
+    pub enabled: bool,
+    pub cron_local: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProductionSchedules {
+    pub flow: ProductionScheduleEntry,
+    pub code: ProductionScheduleEntry,
+    pub gemini: ProductionScheduleEntry,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -977,6 +1095,8 @@ pub struct SettingsPayload {
     pub generated_at: String,
     pub providers: Providers,
     pub editable_config: Option<EditableSettingsConfig>,
+    pub production_schedules: Option<ProductionSchedules>,
+    pub timezone: Option<String>,
     #[serde(default)]
     pub fallback_events: Vec<String>,
     pub flow_accounts: Option<FlowAccountsState>,
@@ -1019,6 +1139,7 @@ pub struct RenderedEpisode {
     pub scene_count: Option<u64>,
     pub duration_seconds: Option<f64>,
     pub size_mb: Option<f64>,
+    pub subtitles_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1101,5 +1222,88 @@ mod tests {
         assert_eq!(plain.blocked_reason, "");
         let blocked: Episode = serde_json::from_str(r#"{"id":"e2","status":"blocked","blocked_reason":"quota_wait:daily"}"#).expect("episode");
         assert_eq!(blocked.blocked_reason, "quota_wait:daily");
+    }
+
+    #[test]
+    fn deserializes_schedule_automation_with_missing_or_null_fields() {
+        let json = r#"{
+            "generated_at": "2026-12-30T01:00:00Z",
+            "automation": {
+                "modes": [
+                    {
+                        "mode": "flow",
+                        "label": "Mode A",
+                        "enabled": true,
+                        "cron_local": "15 6 * * *",
+                        "timezone": "Asia/Ho_Chi_Minh",
+                        "next_run_at": "2026-12-31T06:15:00+07:00",
+                        "state": "waiting",
+                        "gate": { "code": "mode_in_flight", "detail": "ep1 đang chạy" },
+                        "last_run": null,
+                        "active_run": null,
+                        "current_episode": {
+                            "id": "ep1",
+                            "title": "Truyện 1",
+                            "status": "audio_ready",
+                            "blocked_reason": "",
+                            "progress": { "completed_jobs": 2, "total_steps": 8, "current_step": "audio" },
+                            "stage_timeline": [
+                                { "step": "rewrite", "state": "done" },
+                                { "step": "audio", "state": "current" }
+                            ]
+                        },
+                        "stalled_episodes": []
+                    },
+                    {
+                        "mode": "gemini",
+                        "enabled": 0,
+                        "cron_local": "",
+                        "state": "disabled"
+                    }
+                ],
+                "recovery": {
+                    "enabled": 1,
+                    "interval_seconds": 300,
+                    "last_scan_at": null,
+                    "last_action": null,
+                    "last_error": null
+                }
+            }
+        }"#;
+        let payload: SchedulePayload =
+            serde_json::from_str(json).expect("schedule with automation");
+        let block = payload.automation.expect("automation block");
+        assert_eq!(block.modes.len(), 2);
+        let flow = &block.modes[0];
+        assert!(flow.enabled);
+        assert_eq!(flow.gate.as_ref().and_then(|g| g.code.as_deref()), Some("mode_in_flight"));
+        assert!(flow.last_run.is_none());
+        let ep = flow.current_episode.as_ref().expect("current episode");
+        assert_eq!(ep.stage_timeline.len(), 2);
+        assert_eq!(ep.progress.as_ref().and_then(|p| p.completed_jobs), Some(2));
+        let gemini = &block.modes[1];
+        assert!(!gemini.enabled);
+        assert!(gemini.gate.is_none());
+        assert!(gemini.current_episode.is_none());
+        let recovery = block.recovery.expect("recovery");
+        assert!(recovery.enabled);
+        assert_eq!(recovery.interval_seconds, Some(300));
+    }
+
+    #[test]
+    fn deserializes_production_schedules_in_settings_payload() {
+        let json = r#"{
+            "production_schedules": {
+                "flow": { "enabled": true, "cron_local": "15 6 * * *" },
+                "code": { "enabled": false, "cron_local": "" },
+                "gemini": { "enabled": 1, "cron_local": "0 12 * * *" }
+            }
+        }"#;
+        let payload: SettingsPayload = serde_json::from_str(json).expect("settings");
+        let schedules = payload.production_schedules.expect("schedules");
+        assert!(schedules.flow.enabled);
+        assert!(!schedules.code.enabled);
+        assert!(schedules.gemini.enabled);
+        assert_eq!(schedules.gemini.cron_local, "0 12 * * *");
     }
 }

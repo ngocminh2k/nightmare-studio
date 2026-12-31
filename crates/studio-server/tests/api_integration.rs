@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
+use chrono::TimeZone;
 use http_body_util_fallback::collect_body;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -1719,6 +1720,202 @@ async fn storyboard_view_reports_missing_media_and_manual_tasks() {
 }
 
 #[tokio::test]
+async fn storyboard_view_resolves_mode_c_specs_assets_clips_and_audio() {
+    let h = make_harness();
+    let proj = h.state.repository.create_project("Mode C SB", "", "").unwrap();
+    let pid = proj["id"].as_str().unwrap().to_string();
+    let ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Subway Rule", "https://example.com/mc-sb", "Text", "gemini")
+        .unwrap();
+    let eid = ep["id"].as_str().unwrap().to_string();
+
+    let out_dir = h.state.outputs_root.join(&eid);
+    let assets_dir = out_dir.join("assets");
+    let audio_story_dir = out_dir.join("audio_story");
+    let clips_dir = out_dir.join("clips");
+    fs::create_dir_all(&assets_dir).unwrap();
+    fs::create_dir_all(&audio_story_dir).unwrap();
+    fs::create_dir_all(&clips_dir).unwrap();
+    let bg = assets_dir.join("background_bg_01_subway_tunnel.png");
+    let ch = assets_dir.join("character_jackson.png");
+    let clip = clips_dir.join("scene-001.mp4");
+    let aud = audio_story_dir.join("scene-001.mp3");
+    let master_aud = out_dir.join("master_story_voiceover.wav");
+    let master_vid = out_dir.join("final_master_with_voiceover.mp4");
+    fs::write(&bg, minimal_png_bytes()).unwrap();
+    fs::write(&ch, minimal_png_bytes()).unwrap();
+    fs::write(&clip, b"MP4").unwrap();
+    fs::write(&aud, b"ID3AUDIO").unwrap();
+    fs::write(&master_aud, b"RIFFWAVE").unwrap();
+    fs::write(&master_vid, b"MASTERMP4").unwrap();
+
+    h.state
+        .repository
+        .update_episode_storyboard(
+            &eid,
+            &json!([{
+                "number": 1,
+                "narration": "Jackson's mouth was open wide.",
+                "shot_type": "Medium shot",
+                "environment": "Subway tunnel",
+                "subject": "Jackson",
+                "visual_description": "Dark subway tunnel with amber emergency lights",
+                "audio_duration_seconds": 6.92,
+                "video_path": clip.to_string_lossy()
+            }]),
+        )
+        .unwrap();
+    h.state
+        .repository
+        .upsert_spec(
+            &eid,
+            1,
+            &json!({
+                "scene_number": 1,
+                "template": "comic_scene_v2.html",
+                "duration_seconds": 6.92,
+                "assets": {
+                    "background": "background_bg_01_subway_tunnel",
+                    "character": "character_jackson"
+                }
+            }),
+            "comic_scene_v2.html",
+        )
+        .unwrap();
+
+    let app = build_api_router(h.state.clone());
+    let (status, body) = send_json(&app, "GET", &format!("/api/episodes/{eid}/storyboard-view"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["production_mode"], json!("gemini"));
+    assert_eq!(body["total_scenes"], json!(1));
+    assert_eq!(body["missing_image_count"], json!(0));
+    assert_eq!(body["missing_video_count"], json!(0));
+    assert_eq!(body["missing_audio_count"], json!(0));
+    assert_eq!(
+        body["master_audio_url"],
+        json!(format!("/api/media/episode/{eid}/master_story_voiceover.wav"))
+    );
+    assert_eq!(
+        body["master_video_url"],
+        json!(format!("/api/media/episode/{eid}/final_master_with_voiceover.mp4"))
+    );
+    assert_eq!(body["art_assets"].as_array().unwrap().len(), 2);
+
+    let s1 = &body["scenes"][0];
+    assert_eq!(s1["image_missing"], json!(false));
+    assert_eq!(s1["video_missing"], json!(false));
+    assert_eq!(s1["audio_missing"], json!(false));
+    assert_eq!(
+        s1["image_url"],
+        json!(format!("/api/media/episode/{eid}/assets/background_bg_01_subway_tunnel.png"))
+    );
+    assert_eq!(
+        s1["character_image_url"],
+        json!(format!("/api/media/episode/{eid}/assets/character_jackson.png"))
+    );
+    assert_eq!(
+        s1["video_url"],
+        json!(format!("/api/media/episode/{eid}/clips/scene-001.mp4"))
+    );
+    assert_eq!(
+        s1["audio_url"],
+        json!(format!("/api/media/episode/{eid}/audio_story/scene-001.mp3"))
+    );
+    assert_eq!(s1["template"], json!("comic_scene_v2.html"));
+    assert_eq!(s1["environment"], json!("Subway tunnel"));
+    assert_eq!(s1["subject"], json!("Jackson"));
+}
+
+#[tokio::test]
+async fn storyboard_view_resolves_mode_b_png_specs_clips_voiced_and_audio() {
+    let h = make_harness();
+    let proj = h.state.repository.create_project("Mode B SB", "", "").unwrap();
+    let pid = proj["id"].as_str().unwrap().to_string();
+    let ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Beacon", "https://example.com/mb-sb", "Text", "code")
+        .unwrap();
+    let eid = ep["id"].as_str().unwrap().to_string();
+
+    let out_dir = h.state.outputs_root.join(&eid);
+    let assets_dir = out_dir.join("assets");
+    let audio_dir = out_dir.join("audio");
+    let clips_voiced_dir = out_dir.join("clips_voiced");
+    fs::create_dir_all(&assets_dir).unwrap();
+    fs::create_dir_all(&audio_dir).unwrap();
+    fs::create_dir_all(&clips_voiced_dir).unwrap();
+    fs::write(assets_dir.join("bg_study.png"), minimal_png_bytes()).unwrap();
+    fs::write(assets_dir.join("victor_closed.png"), minimal_png_bytes()).unwrap();
+    fs::write(clips_voiced_dir.join("scene-001.mp4"), b"VOICEDMP4").unwrap();
+    fs::write(audio_dir.join("scene-001.mp3"), b"ID3AUDIO").unwrap();
+    fs::write(out_dir.join("full_voiceover.mp3"), b"FULLAUDIO").unwrap();
+
+    h.state
+        .repository
+        .update_episode_storyboard(
+            &eid,
+            &json!([{
+                "scene_number": 1,
+                "narration": "People imagine lighthouses exist to warn ships.",
+                "background": "bg_study.png",
+                "target_duration": 7.82
+            }]),
+        )
+        .unwrap();
+    h.state
+        .repository
+        .upsert_spec(
+            &eid,
+            1,
+            &json!({
+                "scene_number": 1,
+                "template": "talking_character_v1.html",
+                "duration_seconds": 7.82,
+                "assets": {
+                    "background": "bg_study.png",
+                    "character": "victor_closed.png"
+                }
+            }),
+            "talking_character_v1.html",
+        )
+        .unwrap();
+
+    let app = build_api_router(h.state.clone());
+    let (status, body) = send_json(&app, "GET", &format!("/api/episodes/{eid}/storyboard-view"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["production_mode"], json!("code"));
+    assert_eq!(body["total_scenes"], json!(1));
+    assert_eq!(body["missing_image_count"], json!(0));
+    assert_eq!(body["missing_video_count"], json!(0));
+    assert_eq!(body["missing_audio_count"], json!(0));
+    assert_eq!(
+        body["master_audio_url"],
+        json!(format!("/api/media/episode/{eid}/full_voiceover.mp3"))
+    );
+    let s1 = &body["scenes"][0];
+    assert_eq!(
+        s1["image_url"],
+        json!(format!("/api/media/episode/{eid}/assets/bg_study.png"))
+    );
+    assert_eq!(
+        s1["character_image_url"],
+        json!(format!("/api/media/episode/{eid}/assets/victor_closed.png"))
+    );
+    assert_eq!(
+        s1["video_url"],
+        json!(format!("/api/media/episode/{eid}/clips_voiced/scene-001.mp4"))
+    );
+    assert_eq!(
+        s1["audio_url"],
+        json!(format!("/api/media/episode/{eid}/audio/scene-001.mp3"))
+    );
+    assert_eq!(s1["duration_seconds"], json!(7.82));
+}
+
+#[tokio::test]
 async fn episodes_payloads_always_include_blocked_reason_string() {
     let h = make_harness();
     let proj = h.state.repository.create_project("L5 Proj", "", "").unwrap();
@@ -2125,4 +2322,1603 @@ async fn providers_models_mocked_gateway_reports_alive_and_refreshes_credits() {
     assert!(refreshed.get("refresh_error").is_none(), "{refreshed}");
     assert_eq!(refreshed["flow_profiles"][0]["credits"], json!(100));
     assert_eq!(credits_calls.load(Ordering::SeqCst), 1);
+}
+
+// ── Auto production scheduler (openspec auto-production-scheduler) ──────────
+
+fn scheduler_policy_path(h: &TestHarness) -> PathBuf {
+    h.state.config_dir.join("prompt").join("channel_manager.yaml")
+}
+
+fn update_scheduler_policy<F: FnOnce(&mut Value)>(h: &TestHarness, f: F) {
+    let path = scheduler_policy_path(h);
+    let raw = fs::read_to_string(&path).unwrap_or_default();
+    let mut value: Value = serde_yaml::from_str(&raw).unwrap_or_else(|_| json!({}));
+    if !value.is_object() {
+        value = json!({});
+    }
+    f(&mut value);
+    fs::write(&path, serde_yaml::to_string(&value).expect("serialize policy")).expect("write policy");
+}
+
+fn set_schedule(h: &TestHarness, flow: (bool, &str), code: (bool, &str), gemini: (bool, &str)) {
+    update_scheduler_policy(h, |p| {
+        p["production_schedules"] = json!({
+            "flow": {"enabled": flow.0, "cron_local": flow.1},
+            "code": {"enabled": code.0, "cron_local": code.1},
+            "gemini": {"enabled": gemini.0, "cron_local": gemini.1},
+        });
+        if p.get("daily_publish_schedule").map(Value::is_object) != Some(true) {
+            p["daily_publish_schedule"] = json!({"enabled": false, "timezone": "Asia/Ho_Chi_Minh"});
+        } else {
+            p["daily_publish_schedule"]["timezone"] = json!("Asia/Ho_Chi_Minh");
+        }
+    });
+}
+
+fn scheduler_cfg() -> studio_server::server::SchedulerConfig {
+    studio_server::server::SchedulerConfig {
+        max_attempts_per_day: 3,
+        discover_backoff_seconds: 600,
+    }
+}
+
+async fn wait_pipeline_idle(state: &AppState) {
+    for _ in 0..400 {
+        if !state.pipeline_busy() {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("pipeline guard was not released in time");
+}
+
+#[tokio::test]
+async fn schedule_settings_roundtrip_validation_and_legacy() {
+    let h = make_harness();
+    h.state
+        .repository
+        .create_project("Victor Kane Night Shift", "", "")
+        .unwrap();
+    let app = build_api_router(h.state.clone());
+
+    let (st, body) = send_json(&app, "GET", "/api/settings", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["production_schedules"]["flow"]["enabled"], json!(true));
+    assert_eq!(
+        body["production_schedules"]["flow"]["cron_local"],
+        json!("0 9 * * *")
+    );
+    assert_eq!(body["production_schedules"]["code"]["enabled"], json!(false));
+    assert_eq!(body["production_schedules"]["gemini"]["enabled"], json!(false));
+    assert_eq!(body["timezone"], json!("Asia/Ho_Chi_Minh"));
+    assert_eq!(
+        body["editable_config"]["production_schedules"]["gemini"]["enabled"],
+        json!(false)
+    );
+
+    let policy_path = scheduler_policy_path(&h);
+    let before: Value = serde_yaml::from_str(&fs::read_to_string(&policy_path).unwrap()).unwrap();
+    let other_key_before = before["retention_rules"].clone();
+    assert!(!other_key_before.is_null());
+    assert_eq!(before["production_schedules"]["flow"]["enabled"], json!(true));
+
+    // PUT (UI path) updates gemini only, preserves other policy keys.
+    let (st, body) = send_json(
+        &app,
+        "PUT",
+        "/api/settings",
+        Some(json!({
+            "production_schedules": {
+                "flow": {"enabled": true, "cron_local": "0 9 * * *"},
+                "code": {"enabled": false, "cron_local": "0 9 * * *"},
+                "gemini": {"enabled": true, "cron_local": "30 14 * * *"}
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["production_schedules"]["gemini"]["enabled"], json!(true));
+    assert_eq!(
+        body["production_schedules"]["gemini"]["cron_local"],
+        json!("30 14 * * *")
+    );
+    let saved: Value = serde_yaml::from_str(&fs::read_to_string(&policy_path).unwrap()).unwrap();
+    assert_eq!(saved["production_schedules"]["gemini"]["enabled"], json!(true));
+    assert_eq!(
+        saved["production_schedules"]["gemini"]["cron_local"],
+        json!("30 14 * * *")
+    );
+    assert_eq!(saved["retention_rules"], other_key_before);
+
+    // Invalid cron rejected with 422 and YAML untouched.
+    let before_raw = fs::read_to_string(&policy_path).unwrap();
+    let (st, err) = send_json(
+        &app,
+        "PATCH",
+        "/api/settings",
+        Some(json!({
+            "production_schedules": {"gemini": {"enabled": true, "cron_local": "not a cron"}}
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    assert_eq!(fs::read_to_string(&policy_path).unwrap(), before_raw);
+
+    // Partial PATCH preserves other modes and existing gemini cron.
+    let (st, body) = send_json(
+        &app,
+        "PATCH",
+        "/api/settings",
+        Some(json!({
+            "production_schedules": {"gemini": {"enabled": false}}
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["production_schedules"]["gemini"]["enabled"], json!(false));
+    assert_eq!(
+        body["production_schedules"]["gemini"]["cron_local"],
+        json!("30 14 * * *")
+    );
+    assert_eq!(body["production_schedules"]["flow"]["enabled"], json!(true));
+
+    // Legacy production_cron_local updates flow schedule and legacy key.
+    let (st, body) = send_json(
+        &app,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "production_cron_local": "15 7 * * *" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["production_schedules"]["flow"]["cron_local"],
+        json!("15 7 * * *")
+    );
+    let saved: Value = serde_yaml::from_str(&fs::read_to_string(&policy_path).unwrap()).unwrap();
+    assert_eq!(
+        saved["production_schedules"]["flow"]["cron_local"],
+        json!("15 7 * * *")
+    );
+    assert_eq!(
+        saved["daily_publish_schedule"]["production_cron_local"],
+        json!("15 7 * * *")
+    );
+
+    // Invalid legacy cron also rejected.
+    let (st, _) = send_json(
+        &app,
+        "PATCH",
+        "/api/settings",
+        Some(json!({ "production_cron_local": "99 99 * * *" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn schedule_automation_reports_db_state_progress_and_survives_restart() {
+    let h = make_harness();
+    let pid = h
+        .state
+        .repository
+        .create_project("Victor Kane Night Shift", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let app = build_api_router(h.state.clone());
+
+    // Enable gemini schedule through API so the test covers settings -> schedule roundtrip.
+    let (st, _) = send_json(
+        &app,
+        "PATCH",
+        "/api/settings",
+        Some(json!({
+            "production_schedules": {
+                "flow": {"enabled": true, "cron_local": "0 9 * * *"},
+                "code": {"enabled": false, "cron_local": "0 9 * * *"},
+                "gemini": {"enabled": true, "cron_local": "0 9 * * *"}
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Flow stalled fixture: audio_ready with empty blocked_reason and no job.
+    let stuck = h
+        .state
+        .repository
+        .create_episode(&pid, "Stuck Flow", "https://example.com/stuck", "text", "flow")
+        .unwrap();
+    let stuck_id = stuck["id"].as_str().unwrap().to_string();
+    h.state
+        .repository
+        .update_episode_status(&stuck_id, "audio_ready")
+        .unwrap();
+    h.state
+        .repository
+        .update_episode_storyboard(&stuck_id, &json!([]))
+        .unwrap();
+
+    // Active flow episode with rewrite done + storyboard running for timeline/progress.
+    let active = h
+        .state
+        .repository
+        .create_episode(&pid, "Running Flow", "https://example.com/active", "text", "flow")
+        .unwrap();
+    let active_id = active["id"].as_str().unwrap().to_string();
+    h.state
+        .repository
+        .update_episode_status(&active_id, "audio_ready")
+        .unwrap();
+    let rewrite_job = h
+        .state
+        .repository
+        .create_job(&active_id, "rewrite", None, None, None)
+        .unwrap();
+    h.state
+        .repository
+        .update_job(
+            rewrite_job["id"].as_str().unwrap(),
+            Some("succeeded"),
+            Some(100),
+            None,
+            None,
+        )
+        .unwrap();
+    let storyboard_job = h
+        .state
+        .repository
+        .create_job(&active_id, "storyboard", None, None, None)
+        .unwrap();
+    h.state
+        .repository
+        .update_job(
+            storyboard_job["id"].as_str().unwrap(),
+            Some("running"),
+            Some(10),
+            None,
+            None,
+        )
+        .unwrap();
+
+    // Gemini parked episode for last_run title.
+    let gem_ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Awaiting Gemini", "https://example.com/gem", "text", "gemini")
+        .unwrap();
+    let gem_id = gem_ep["id"].as_str().unwrap().to_string();
+    h.state
+        .repository
+        .update_episode_status(&gem_id, "awaiting_final_review")
+        .unwrap();
+
+    // Before any run: enabled modes report waiting with null last/active run.
+    let (st, sched) = send_json(&app, "GET", "/api/schedule", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let modes = sched["automation"]["modes"].as_array().unwrap();
+    assert_eq!(modes.len(), 3);
+    let flow = modes.iter().find(|m| m["mode"] == json!("flow")).unwrap();
+    assert_eq!(flow["enabled"], json!(true));
+    assert_eq!(flow["state"], json!("waiting"));
+    assert_eq!(flow["last_run"], Value::Null);
+    assert_eq!(flow["active_run"], Value::Null);
+    assert!(flow["next_run_at"].is_string());
+    assert_eq!(flow["gate"], Value::Null);
+    let stalled = flow["stalled_episodes"].as_array().unwrap();
+    assert!(stalled.iter().any(|e| e["id"] == json!(stuck_id)), "{stalled:?}");
+    assert!(!stalled.iter().any(|e| e["id"] == json!(active_id)));
+    assert_eq!(flow["current_episode"]["id"], json!(active_id));
+    assert_eq!(flow["current_episode"]["title"], json!("Running Flow"));
+    assert_eq!(flow["current_episode"]["status_label"].is_string(), true);
+    let timeline = flow["current_episode"]["stage_timeline"].as_array().unwrap();
+    let step_state = |step: &str| {
+        timeline
+            .iter()
+            .find(|s| s["step"] == json!(step))
+            .unwrap()["state"]
+            .clone()
+    };
+    assert_eq!(step_state("rewrite"), json!("done"));
+    assert_eq!(step_state("storyboard"), json!("current"));
+    assert_eq!(step_state("audio"), json!("pending"));
+    let progress = &flow["current_episode"]["progress"];
+    assert_eq!(progress["completed_jobs"], json!(1));
+    assert_eq!(progress["total_steps"], json!(7));
+    assert_eq!(progress["current_step"], json!("Storyboard"));
+
+    // Code is disabled: disabled state, null next_run_at regardless of stalled episodes.
+    let code = modes.iter().find(|m| m["mode"] == json!("code")).unwrap();
+    assert_eq!(code["enabled"], json!(false));
+    assert_eq!(code["state"], json!("disabled"));
+    assert_eq!(code["next_run_at"], Value::Null);
+
+    // Gemini run persisted as succeeded -> last_run shows trigger/status/title.
+    let now = studio_core::domain::utc_now_py_iso();
+    let gem_run = h
+        .state
+        .repository
+        .ensure_cron_schedule_run(&pid, "gemini", "2026-12-29")
+        .unwrap();
+    let gem_run_id = gem_run["id"].as_str().unwrap().to_string();
+    h.state
+        .repository
+        .update_schedule_run(
+            &gem_run_id,
+            &json!({
+                "status": "succeeded",
+                "started_at": now,
+                "finished_at": now,
+                "episode_id": gem_id,
+                "action": "create_episode",
+                "attempts": 1,
+            }),
+        )
+        .unwrap();
+    // Gemini parked awaiting_* episode is not listed as stalled.
+    let (_, sched) = send_json(&app, "GET", "/api/schedule", None).await;
+    let gem = sched["automation"]["modes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["mode"] == json!("gemini"))
+        .unwrap()
+        .clone();
+    assert_eq!(gem["state"], json!("succeeded"));
+    assert_eq!(gem["last_run"]["status"], json!("succeeded"));
+    assert_eq!(gem["last_run"]["trigger"], json!("cron"));
+    assert_eq!(gem["last_run"]["episode_id"], json!(gem_id));
+    assert_eq!(gem["last_run"]["episode_title"], json!("Awaiting Gemini"));
+    assert_eq!(gem["gate"], Value::Null);
+    assert!(gem["stalled_episodes"].as_array().unwrap().is_empty());
+
+    // Failed run with pipeline_failed gate is surfaced as failed state + error.
+    h.state
+        .repository
+        .update_schedule_run(
+            &gem_run_id,
+            &json!({
+                "status": "failed",
+                "gate_code": "pipeline_failed",
+                "gate_detail": "scrubbed pipeline error",
+                "error": "scrubbed pipeline error",
+            }),
+        )
+        .unwrap();
+    let (_, sched) = send_json(&app, "GET", "/api/schedule", None).await;
+    let gem = sched["automation"]["modes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["mode"] == json!("gemini"))
+        .unwrap()
+        .clone();
+    assert_eq!(gem["state"], json!("failed"));
+    assert_eq!(gem["last_run"]["status"], json!("failed"));
+    assert_eq!(gem["last_run"]["error"], json!("scrubbed pipeline error"));
+    assert_eq!(gem["gate"]["code"], json!("pipeline_failed"));
+
+    // Flow waiting run with mode_in_flight gate.
+    let flow_run = h
+        .state
+        .repository
+        .ensure_cron_schedule_run(&pid, "flow", "2026-12-30")
+        .unwrap();
+    let flow_run_id = flow_run["id"].as_str().unwrap().to_string();
+    h.state
+        .repository
+        .update_schedule_run(
+            &flow_run_id,
+            &json!({
+                "status": "waiting",
+                "gate_code": "mode_in_flight",
+                "gate_detail": format!("Episode {active_id} vẫn đang xử lý (audio_ready)"),
+                "attempts": 1,
+            }),
+        )
+        .unwrap();
+    let (_, sched) = send_json(&app, "GET", "/api/schedule", None).await;
+    let flow = sched["automation"]["modes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["mode"] == json!("flow"))
+        .unwrap()
+        .clone();
+    assert_eq!(flow["state"], json!("waiting"));
+    assert_eq!(flow["gate"]["code"], json!("mode_in_flight"));
+    assert!(flow["gate"]["detail"].as_str().unwrap().contains(&active_id));
+    assert_eq!(flow["last_run"]["status"], json!("waiting"));
+    assert_eq!(flow["active_run"], Value::Null);
+
+    // Running flow run -> active_run + current_episode.
+    h.state
+        .repository
+        .update_schedule_run(
+            &flow_run_id,
+            &json!({
+                "status": "running",
+                "gate_code": "",
+                "gate_detail": "",
+                "gate_retry_at": null,
+                "episode_id": active_id,
+                "action": "resume_episode",
+                "started_at": now,
+                "finished_at": null,
+            }),
+        )
+        .unwrap();
+
+    // Reopen DB to simulate server restart: rows come from SQLite, not memory.
+    let db_path = h.state.repository.database_path().unwrap().to_path_buf();
+    let reopened = StudioRepository::open(&db_path).unwrap();
+    let persisted = reopened
+        .list_schedule_runs(Some(&pid), Some("flow"), 5)
+        .unwrap();
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0]["id"], json!(flow_run_id));
+    assert_eq!(persisted[0]["status"], json!("running"));
+
+    let fresh_app = build_api_router(h.state.clone());
+    let (_, sched) = send_json(&fresh_app, "GET", "/api/schedule", None).await;
+    let flow = sched["automation"]["modes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["mode"] == json!("flow"))
+        .unwrap()
+        .clone();
+    assert_eq!(flow["state"], json!("running"));
+    assert_eq!(flow["active_run"]["id"], json!(flow_run_id));
+    assert_eq!(flow["active_run"]["episode_id"], json!(active_id));
+    assert_eq!(flow["current_episode"]["id"], json!(active_id));
+    assert_eq!(flow["last_run"]["status"], json!("running"));
+    assert_eq!(flow["gate"], Value::Null);
+    // Recovery visibility block always present.
+    assert!(sched["automation"]["recovery"].is_object());
+    assert!(sched["automation"]["recovery"]["enabled"].is_boolean());
+}
+
+#[tokio::test]
+async fn scheduler_tick_respects_cron_timezone_persistence_and_mode_independence() {
+    let h = make_harness();
+    let pid = h
+        .state
+        .repository
+        .create_project("Victor Kane Night Shift", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    h.state
+        .repository
+        .update_strategy(
+            &pid,
+            &json!({"default_production_mode": "flow"}),
+            "test",
+            &json!({}),
+            "orchestrator",
+        )
+        .unwrap();
+    // Only gemini scheduled; default production mode stays flow.
+    set_schedule(&h, (false, "0 9 * * *"), (false, "0 9 * * *"), (true, "0 9 * * *"));
+    let cfg = scheduler_cfg();
+
+    // 01:59 UTC = 08:59 Asia/Ho_Chi_Minh -> not due yet.
+    let early = chrono::Utc.with_ymd_and_hms(2026, 12, 30, 1, 59, 0).unwrap();
+    let out = studio_server::server::production_scheduler_tick(&h.state, early, &cfg).await;
+    assert!(out.is_empty(), "{out:?}");
+    assert!(h
+        .state
+        .repository
+        .list_schedule_runs(Some(&pid), None, 10)
+        .unwrap()
+        .is_empty());
+
+    // 02:00 UTC = 09:00 local -> gemini run starts with production_mode gemini.
+    let due = chrono::Utc.with_ymd_and_hms(2026, 12, 30, 2, 0, 0).unwrap();
+    let out = studio_server::server::production_scheduler_tick(&h.state, due, &cfg).await;
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0]["mode"], json!("gemini"));
+    assert_eq!(out[0]["started"], json!(true), "{out:?}");
+    let run = &out[0]["run"];
+    assert_eq!(run["trigger"], json!("cron"));
+    assert_eq!(run["status"], json!("running"));
+    assert_eq!(run["action"], json!("create_episode"));
+    assert_eq!(run["project_id"], json!(pid));
+    let run_id = run["id"].as_str().unwrap().to_string();
+    let ep_id = run["episode_id"].as_str().unwrap().to_string();
+    let ep = h.state.repository.get_episode(&ep_id).unwrap().unwrap();
+    assert_eq!(ep["production_mode"], json!("gemini"));
+
+    wait_pipeline_idle(&h.state).await;
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+    // Same day tick again (simulates server restart since no in-memory last_run_day):
+    // the cron row is reused, never duplicated.
+    let _ = studio_server::server::production_scheduler_tick(&h.state, due, &cfg).await;
+    let runs = h
+        .state
+        .repository
+        .list_schedule_runs(Some(&pid), Some("gemini"), 20)
+        .unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["id"], json!(run_id));
+    assert_eq!(runs[0]["trigger"], json!("cron"));
+}
+
+#[tokio::test]
+async fn scheduler_tick_invalid_cron_creates_gate_run_without_episode() {
+    let h = make_harness();
+    let pid = h
+        .state
+        .repository
+        .create_project("Victor Kane Night Shift", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    set_schedule(&h, (true, "bad cron"), (false, "0 9 * * *"), (false, "0 9 * * *"));
+    let due = chrono::Utc.with_ymd_and_hms(2026, 12, 30, 2, 0, 0).unwrap();
+    let out = studio_server::server::production_scheduler_tick(&h.state, due, &scheduler_cfg()).await;
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0]["started"], json!(false));
+    assert_eq!(out[0]["gate"]["code"], json!("invalid_cron"));
+    let runs = h
+        .state
+        .repository
+        .list_schedule_runs(Some(&pid), Some("flow"), 5)
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["status"], json!("waiting"));
+    assert_eq!(runs[0]["gate_code"], json!("invalid_cron"));
+    assert!(h
+        .state
+        .repository
+        .list_episodes(Some(&pid))
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn scheduler_discover_failure_backs_off_and_caps_attempts() {
+    let h = make_harness();
+    let pid = h
+        .state
+        .repository
+        .create_project("Victor Kane Night Shift", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Exhaust both fake stories so discover fails.
+    for (i, url) in [
+        "https://reddit.com/r/nosleep/comments/ridge9",
+        "https://reddit.com/r/nosleep/comments/station11",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let ep = h
+            .state
+            .repository
+            .create_episode(&pid, &format!("Seen {i}"), url, "text", "flow")
+            .unwrap();
+        h.state
+            .repository
+            .update_episode_status(ep["id"].as_str().unwrap(), "published")
+            .unwrap();
+    }
+    set_schedule(&h, (true, "0 9 * * *"), (false, "0 9 * * *"), (false, "0 9 * * *"));
+    let cfg = scheduler_cfg();
+    let due = chrono::Utc.with_ymd_and_hms(2026, 12, 30, 2, 0, 0).unwrap();
+    let episodes_before = h.state.repository.list_episodes(Some(&pid)).unwrap().len();
+
+    let out = studio_server::server::production_scheduler_tick(&h.state, due, &cfg).await;
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0]["started"], json!(false));
+    assert_eq!(out[0]["gate"]["code"], json!("discover_failed"));
+    let run = &out[0]["run"];
+    let run_id = run["id"].as_str().unwrap().to_string();
+    assert_eq!(run["status"], json!("waiting"));
+    assert_eq!(run["attempts"], json!(1));
+    assert_eq!(run["gate_code"], json!("discover_failed"));
+    assert_eq!(run["gate_retry_at"], json!("2026-12-30T02:10:00Z"));
+    assert_eq!(run["episode_id"], Value::Null);
+    assert!(run["error"].as_str().unwrap().contains("no undiscovered stories"));
+    assert_eq!(
+        h.state.repository.list_episodes(Some(&pid)).unwrap().len(),
+        episodes_before,
+        "discover failure must not create episodes"
+    );
+
+    // 02:05 UTC: inside backoff window -> skipped, attempts unchanged.
+    let in_backoff = chrono::Utc.with_ymd_and_hms(2026, 12, 30, 2, 5, 0).unwrap();
+    let out = studio_server::server::production_scheduler_tick(&h.state, in_backoff, &cfg).await;
+    assert!(out.is_empty(), "{out:?}");
+    let row = h.state.repository.get_schedule_run(&run_id).unwrap().unwrap();
+    assert_eq!(row["attempts"], json!(1));
+
+    // 02:10:01 UTC -> attempt 2, new backoff.
+    let after_backoff = chrono::Utc.with_ymd_and_hms(2026, 12, 30, 2, 10, 1).unwrap();
+    let out = studio_server::server::production_scheduler_tick(&h.state, after_backoff, &cfg).await;
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0]["run"]["id"], json!(run_id));
+    assert_eq!(out[0]["run"]["attempts"], json!(2));
+    assert_eq!(out[0]["run"]["status"], json!("waiting"));
+    assert_eq!(out[0]["run"]["gate_retry_at"], json!("2026-12-30T02:20:01Z"));
+
+    // 02:20:02 UTC -> attempt 3 = max_attempts_per_day, exhausted -> failed, no retry_at.
+    let third = chrono::Utc.with_ymd_and_hms(2026, 12, 30, 2, 20, 2).unwrap();
+    let out = studio_server::server::production_scheduler_tick(&h.state, third, &cfg).await;
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0]["run"]["id"], json!(run_id));
+    assert_eq!(out[0]["run"]["attempts"], json!(3));
+    assert_eq!(out[0]["run"]["status"], json!("failed"));
+    assert_eq!(out[0]["run"]["gate_code"], json!("discover_failed"));
+    assert_eq!(out[0]["run"]["gate_retry_at"], Value::Null);
+    assert!(out[0]["run"]["finished_at"].is_string());
+
+    // Later ticks skip the exhausted run; still one row and no new episode.
+    let later = chrono::Utc.with_ymd_and_hms(2026, 12, 30, 3, 0, 0).unwrap();
+    let out = studio_server::server::production_scheduler_tick(&h.state, later, &cfg).await;
+    assert!(out.is_empty(), "{out:?}");
+    let runs = h
+        .state
+        .repository
+        .list_schedule_runs(Some(&pid), Some("flow"), 10)
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["attempts"], json!(3));
+    assert_eq!(
+        h.state.repository.list_episodes(Some(&pid)).unwrap().len(),
+        episodes_before
+    );
+}
+
+#[tokio::test]
+async fn scheduler_resumes_oldest_stalled_flow_episode_and_skips_parked() {
+    let h = make_harness();
+    let pid = h
+        .state
+        .repository
+        .create_project("Victor Kane Night Shift", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Parked: awaiting review status.
+    let parked = h
+        .state
+        .repository
+        .create_episode(&pid, "Parked", "https://example.com/parked", "text", "flow")
+        .unwrap();
+    let parked_id = parked["id"].as_str().unwrap().to_string();
+    h.state
+        .repository
+        .update_episode_status(&parked_id, "awaiting_script_review")
+        .unwrap();
+    // Parked: manual_hold blocked_reason.
+    let hold = h
+        .state
+        .repository
+        .create_episode(&pid, "On Hold", "https://example.com/hold", "text", "flow")
+        .unwrap();
+    let hold_id = hold["id"].as_str().unwrap().to_string();
+    h.state
+        .repository
+        .update_episode_status(&hold_id, "audio_ready")
+        .unwrap();
+    h.state
+        .repository
+        .update_episode(&hold_id, &json!({"blocked_reason": "manual_hold"}))
+        .unwrap();
+    // Stalled flow episode (regression fixture 2026-12-30: audio_ready, empty blocked_reason).
+    let stuck = h
+        .state
+        .repository
+        .create_episode(&pid, "Stuck Flow", "https://example.com/stuck", "text", "flow")
+        .unwrap();
+    let stuck_id = stuck["id"].as_str().unwrap().to_string();
+    h.state
+        .repository
+        .update_episode_status(&stuck_id, "audio_ready")
+        .unwrap();
+    h.state
+        .repository
+        .update_episode_storyboard(&stuck_id, &json!([]))
+        .unwrap();
+    // Gemini stalled episode must not be touched by flow schedule.
+    let gem = h
+        .state
+        .repository
+        .create_episode(&pid, "Gemini Stalled", "https://example.com/gem", "text", "gemini")
+        .unwrap();
+    let gem_id = gem["id"].as_str().unwrap().to_string();
+    h.state
+        .repository
+        .update_episode_status(&gem_id, "audio_ready")
+        .unwrap();
+
+    set_schedule(&h, (true, "0 9 * * *"), (false, "0 9 * * *"), (false, "0 9 * * *"));
+    let due = chrono::Utc.with_ymd_and_hms(2026, 12, 30, 2, 0, 0).unwrap();
+    let out = studio_server::server::production_scheduler_tick(&h.state, due, &scheduler_cfg()).await;
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0]["started"], json!(true), "{out:?}");
+    let run = &out[0]["run"];
+    assert_eq!(run["action"], json!("resume_episode"));
+    assert_eq!(run["episode_id"], json!(stuck_id));
+    assert_eq!(run["status"], json!("running"));
+    assert_eq!(run["attempts"], json!(1));
+
+    wait_pipeline_idle(&h.state).await;
+    // Parked episodes were never resumed (no jobs created), gemini untouched.
+    assert!(h.state.repository.list_jobs(&parked_id).unwrap().is_empty());
+    assert!(h.state.repository.list_jobs(&hold_id).unwrap().is_empty());
+    assert!(h.state.repository.list_jobs(&gem_id).unwrap().is_empty());
+    assert_eq!(
+        h.state.repository.get_episode(&parked_id).unwrap().unwrap()["status"],
+        json!("awaiting_script_review")
+    );
+    // The stalled flow episode was picked up by the pipeline (jobs or status changed).
+    let stuck_after = h.state.repository.get_episode(&stuck_id).unwrap().unwrap();
+    let jobs = h.state.repository.list_jobs(&stuck_id).unwrap();
+    assert!(
+        !jobs.is_empty() || stuck_after["status"] != json!("audio_ready"),
+        "resume should hand the stalled episode to the pipeline: {stuck_after} jobs={jobs:?}"
+    );
+}
+
+#[tokio::test]
+async fn manual_run_now_success_repeatable_and_gate_blocked() {
+    let h = make_harness();
+    let pid = h
+        .state
+        .repository
+        .create_project("Victor Kane Night Shift", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let app = build_api_router(h.state.clone());
+
+    // Invalid mode rejected before creating any run.
+    let (st, _) = send_json(
+        &app,
+        "POST",
+        "/api/schedule/run",
+        Some(json!({"mode": "nope"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Kill switch gate.
+    h.state.repository.set_kill_switch(true, "test").unwrap();
+    let (st, body) = send_json(
+        &app,
+        "POST",
+        "/api/schedule/run",
+        Some(json!({"mode": "gemini"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(false));
+    assert_eq!(body["started"], json!(false));
+    assert_eq!(body["gate"]["code"], json!("kill_switch"));
+    assert_eq!(body["gate_code"], json!("kill_switch"));
+    assert_eq!(body["run"]["status"], json!("waiting"));
+    assert_eq!(body["run"]["trigger"], json!("manual"));
+    assert_eq!(body["run"]["gate_code"], json!("kill_switch"));
+    assert!(h.state.repository.list_episodes(None).unwrap().is_empty());
+    h.state.repository.set_kill_switch(false, "").unwrap();
+
+    // pipeline_busy gate while another pipeline in the SAME mode holds the guard.
+    let lease = h.state.try_lock_pipeline_for_mode("gemini", "other").expect("free gemini guard");
+    let (st, body) = send_json(
+        &app,
+        "POST",
+        "/api/schedule/run",
+        Some(json!({"mode": "gemini"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(false));
+    assert_eq!(body["gate"]["code"], json!("pipeline_busy"));
+    drop(lease);
+
+    // Holding Mode A ("flow") guard must NOT gate Mode C ("gemini") with pipeline_busy.
+    let flow_lease = h.state.try_lock_pipeline_for_mode("flow", "other-flow").expect("free flow guard");
+    let (st, body) = send_json(
+        &app,
+        "POST",
+        "/api/schedule/run",
+        Some(json!({"mode": "gemini"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_ne!(body["gate"]["code"], json!("pipeline_busy"), "{body}");
+    drop(flow_lease);
+    wait_pipeline_idle(&h.state).await;
+    if let Some(created_id) = body["run"]["episode_id"].as_str() {
+        let _ = h.state.repository.update_episode_status(created_id, "failed");
+    }
+
+    // mode_in_flight gate for an active episode of the requested mode.
+    let ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Active Gemini", "https://example.com/a", "text", "gemini")
+        .unwrap();
+    let ep_id = ep["id"].as_str().unwrap().to_string();
+    h.state
+        .repository
+        .update_episode_status(&ep_id, "audio_ready")
+        .unwrap();
+    let active_job = h
+        .state
+        .repository
+        .create_job(&ep_id, "video", None, None, None)
+        .unwrap();
+    let (st, body) = send_json(
+        &app,
+        "POST",
+        "/api/schedule/run",
+        Some(json!({"mode": "gemini"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(false));
+    assert_eq!(body["gate"]["code"], json!("mode_in_flight"));
+    assert!(body["gate"]["detail"].as_str().unwrap().contains(&ep_id));
+    // Manual runs are repeatable: 3 blocked attempts + 1 succeeded run while Mode A held "flow".
+    let runs = h
+        .state
+        .repository
+        .list_schedule_runs(Some(&pid), Some("gemini"), 10)
+        .unwrap();
+    assert_eq!(runs.len(), 4, "{runs:?}");
+    assert!(runs.iter().all(|r| r["trigger"] == json!("manual")));
+    // Cleanup active episode/job so the success path is unblocked.
+    h.state
+        .repository
+        .update_job(
+            active_job["id"].as_str().unwrap(),
+            Some("failed"),
+            None,
+            Some("test cleanup"),
+            None,
+        )
+        .unwrap();
+    h.state
+        .repository
+        .update_episode_status(&ep_id, "failed")
+        .unwrap();
+
+    // Success path: starts pipeline, returns running run with episode_id.
+    let (st, body) = send_json(
+        &app,
+        "POST",
+        "/api/schedule/run",
+        Some(json!({"mode": "gemini"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(true), "{body}");
+    assert_eq!(body["started"], json!(true));
+    assert_eq!(body["gate"], Value::Null);
+    assert_eq!(body["gate_code"], json!(""));
+    assert_eq!(body["status"], json!("running"));
+    assert_eq!(body["run"]["trigger"], json!("manual"));
+    assert_eq!(body["run"]["status"], json!("running"));
+    assert_eq!(body["run"]["action"], json!("create_episode"));
+    let started_ep = body["run"]["episode_id"].as_str().unwrap().to_string();
+    let ep_row = h.state.repository.get_episode(&started_ep).unwrap().unwrap();
+    assert_eq!(ep_row["production_mode"], json!("gemini"));
+
+    wait_pipeline_idle(&h.state).await;
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+    // Second manual run same day is allowed (manual rows repeatable) and starts again.
+    let (st, body) = send_json(
+        &app,
+        "POST",
+        "/api/schedule/run",
+        Some(json!({"mode": "gemini"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    if body["started"] == json!(true) {
+        let runs = h
+            .state
+            .repository
+            .list_schedule_runs(Some(&pid), Some("gemini"), 20)
+            .unwrap();
+        let manuals = runs.iter().filter(|r| r["trigger"] == json!("manual")).count();
+        assert!(manuals >= 5, "two success manual rows should exist: {runs:?}");
+        assert_eq!(
+            runs.iter().filter(|r| r["trigger"] == json!("cron")).count(),
+            0
+        );
+    }
+    wait_pipeline_idle(&h.state).await;
+}
+
+#[tokio::test]
+async fn recovery_worker_resumes_stalled_episode_and_updates_visibility() {
+    let h = make_harness();
+    let app = build_api_router(h.state.clone());
+    let pid = h
+        .state
+        .repository
+        .create_project("Victor Kane Night Shift", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let stuck = h
+        .state
+        .repository
+        .create_episode(&pid, "Stuck Flow", "https://example.com/stuck", "text", "flow")
+        .unwrap();
+    let stuck_id = stuck["id"].as_str().unwrap().to_string();
+    h.state
+        .repository
+        .update_episode_status(&stuck_id, "audio_ready")
+        .unwrap();
+    h.state
+        .repository
+        .update_episode_storyboard(&stuck_id, &json!([]))
+        .unwrap();
+    // Parked and quota-wait episodes must never be picked by recovery.
+    let parked = h
+        .state
+        .repository
+        .create_episode(&pid, "Parked", "https://example.com/p", "text", "flow")
+        .unwrap();
+    let parked_id = parked["id"].as_str().unwrap().to_string();
+    h.state
+        .repository
+        .update_episode_status(&parked_id, "awaiting_final_review")
+        .unwrap();
+    let quota = h
+        .state
+        .repository
+        .create_episode(&pid, "Quota Wait", "https://example.com/q", "text", "flow")
+        .unwrap();
+    let quota_id = quota["id"].as_str().unwrap().to_string();
+    h.state
+        .repository
+        .update_episode_status(&quota_id, "video_ready")
+        .unwrap();
+    h.state
+        .repository
+        .update_episode(&quota_id, &json!({"blocked_reason": "flow_quota_wait:100"}))
+        .unwrap();
+
+    let mut cooldowns = std::collections::HashMap::new();
+    let did = studio_server::server::recovery_worker_tick(
+        &h.state,
+        &mut cooldowns,
+        std::time::Instant::now(),
+    )
+    .await;
+    assert!(did, "recovery should attempt the stalled episode");
+    wait_pipeline_idle(&h.state).await;
+
+    assert!(h.state.repository.list_jobs(&parked_id).unwrap().is_empty());
+    assert!(h.state.repository.list_jobs(&quota_id).unwrap().is_empty());
+    let events = h.state.repository.list_activity(&stuck_id).unwrap();
+    assert!(
+        events.iter().any(|e| e["level"] == json!("recovery_worker")),
+        "recovery activity should be recorded: {events:?}"
+    );
+
+    let (st, sched) = send_json(&app, "GET", "/api/schedule", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let recovery = &sched["automation"]["recovery"];
+    assert!(recovery["last_scan_at"].is_string());
+    assert_eq!(recovery["last_action"]["ok"], json!(true));
+    assert_eq!(recovery["last_action"]["episode_id"], json!(stuck_id));
+    assert_eq!(recovery["last_action"]["action"], json!("resume_episode"));
+    assert_eq!(recovery["last_error"], Value::Null);
+
+    // Kill switch stops recovery ticks.
+    h.state.repository.set_kill_switch(true, "test").unwrap();
+    let did = studio_server::server::recovery_worker_tick(
+        &h.state,
+        &mut cooldowns,
+        std::time::Instant::now(),
+    )
+    .await;
+    assert!(!did);
+}
+
+#[tokio::test]
+async fn regression_stuck_flow_audio_ready_does_not_block_scheduler_and_can_be_recovered() {
+    // Reproduces the 2026-12-30 failure: a flow episode stuck at audio_ready with no job
+    // (empty blocked_reason) must not block the flow scheduler or other modes.
+    let h = make_harness();
+    let pid = h
+        .state
+        .repository
+        .create_project("Victor Kane Night Shift", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let stuck = h
+        .state
+        .repository
+        .create_episode(&pid, "Legacy Stuck", "https://example.com/legacy", "text", "")
+        .unwrap();
+    let stuck_id = stuck["id"].as_str().unwrap().to_string();
+    assert_eq!(stuck["production_mode"], json!("flow"));
+    h.state
+        .repository
+        .update_episode_status(&stuck_id, "audio_ready")
+        .unwrap();
+    h.state
+        .repository
+        .update_episode_storyboard(&stuck_id, &json!([]))
+        .unwrap();
+
+    set_schedule(&h, (true, "0 9 * * *"), (false, "0 9 * * *"), (true, "0 9 * * *"));
+    let due = chrono::Utc.with_ymd_and_hms(2026, 12, 30, 2, 0, 0).unwrap();
+    let out = studio_server::server::production_scheduler_tick(&h.state, due, &scheduler_cfg()).await;
+    let flow = out
+        .iter()
+        .find(|o| o["mode"] == json!("flow"))
+        .expect("flow outcome");
+    assert_eq!(flow["started"], json!(true), "{out:?}");
+    assert_eq!(flow["run"]["action"], json!("resume_episode"));
+    assert_eq!(flow["run"]["episode_id"], json!(stuck_id));
+    let first_flow_run_id = flow["run"]["id"].clone();
+    // No flow episode is active in-flight, so flow must not be blocked by mode_in_flight.
+    assert_ne!(
+        flow["gate"]["code"],
+        json!("mode_in_flight"),
+        "stalled episode must not be treated as in-flight: {out:?}"
+    );
+    wait_pipeline_idle(&h.state).await;
+
+    // A later scheduled day creates a new run once the stalled episode is no longer active.
+    let next_day = chrono::Utc.with_ymd_and_hms(2026, 12, 31, 2, 0, 0).unwrap();
+    let out = studio_server::server::production_scheduler_tick(&h.state, next_day, &scheduler_cfg()).await;
+    let flow = out
+        .iter()
+        .find(|o| o["mode"] == json!("flow"))
+        .expect("next day flow outcome");
+    assert_ne!(flow["run"]["id"], first_flow_run_id, "next day must be a new run row");
+    assert_ne!(flow["gate"]["code"], json!("mode_in_flight"), "{out:?}");
+    assert!(
+        flow["started"] == json!(true) || flow["run"]["status"] != json!("waiting"),
+        "next day run should start or fail loudly, not stay gated: {out:?}"
+    );
+}
+
+#[tokio::test]
+async fn scheduler_tick_creates_default_project_when_missing() {
+    let h = make_harness();
+    assert!(h.state.repository.list_projects().unwrap().is_empty());
+    set_schedule(&h, (false, "0 9 * * *"), (false, "0 9 * * *"), (true, "0 9 * * *"));
+    let due = chrono::Utc.with_ymd_and_hms(2026, 12, 30, 2, 0, 0).unwrap();
+    let out = studio_server::server::production_scheduler_tick(&h.state, due, &scheduler_cfg()).await;
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0]["started"], json!(true), "{out:?}");
+    let projects = h.state.repository.list_projects().unwrap();
+    assert_eq!(projects.len(), 1);
+    let pid = projects[0]["id"].as_str().unwrap();
+    assert_eq!(out[0]["run"]["project_id"], json!(pid));
+    let runs = h
+        .state
+        .repository
+        .list_schedule_runs(Some(pid), Some("gemini"), 5)
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["project_id"], json!(pid));
+    wait_pipeline_idle(&h.state).await;
+}
+
+#[tokio::test]
+async fn scheduler_discover_failure_then_success_creates_episode() {
+    let h = make_harness();
+    let pid = h
+        .state
+        .repository
+        .create_project("Victor Kane Night Shift", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut seen_ids = Vec::new();
+    for (i, url) in [
+        "https://reddit.com/r/nosleep/comments/ridge9",
+        "https://reddit.com/r/nosleep/comments/station11",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let ep = h
+            .state
+            .repository
+            .create_episode(&pid, &format!("Seen {i}"), url, "text", "flow")
+            .unwrap();
+        let id = ep["id"].as_str().unwrap().to_string();
+        h.state
+            .repository
+            .update_episode_status(&id, "published")
+            .unwrap();
+        seen_ids.push(id);
+    }
+    set_schedule(&h, (true, "0 9 * * *"), (false, "0 9 * * *"), (false, "0 9 * * *"));
+    let cfg = scheduler_cfg();
+    let due = chrono::Utc.with_ymd_and_hms(2026, 12, 30, 2, 0, 0).unwrap();
+    let episodes_before = h.state.repository.list_episodes(Some(&pid)).unwrap().len();
+    let out = studio_server::server::production_scheduler_tick(&h.state, due, &cfg).await;
+    assert_eq!(out[0]["gate"]["code"], json!("discover_failed"), "{out:?}");
+    let failed_run_id = out[0]["run"]["id"].as_str().unwrap().to_string();
+
+    // Free one source URL so the retry after backoff succeeds.
+    h.state
+        .repository
+        .update_episode(&seen_ids[0], &json!({"source_url": ""}))
+        .unwrap();
+
+    let retry = chrono::Utc.with_ymd_and_hms(2026, 12, 30, 2, 10, 1).unwrap();
+    let out = studio_server::server::production_scheduler_tick(&h.state, retry, &cfg).await;
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0]["started"], json!(true), "{out:?}");
+    let run = &out[0]["run"];
+    assert_eq!(run["id"], json!(failed_run_id), "retry updates the same cron row");
+    assert_eq!(run["action"], json!("create_episode"));
+    assert_eq!(run["attempts"], json!(2));
+    assert_eq!(run["status"], json!("running"));
+    assert_eq!(run["error"], json!(""));
+    assert_eq!(run["gate_retry_at"], Value::Null);
+    let ep_id = run["episode_id"].as_str().unwrap().to_string();
+    let ep = h.state.repository.get_episode(&ep_id).unwrap().unwrap();
+    assert_eq!(ep["source_url"], json!("https://reddit.com/r/nosleep/comments/ridge9"));
+    assert_eq!(ep["production_mode"], json!("flow"));
+    assert_eq!(
+        h.state.repository.list_episodes(Some(&pid)).unwrap().len(),
+        episodes_before + 1
+    );
+    wait_pipeline_idle(&h.state).await;
+}
+
+#[tokio::test]
+async fn scheduler_mode_a_and_mode_c_same_hour_run_independently_in_parallel() {
+    let h = make_harness();
+    let _pid = h
+        .state
+        .repository
+        .create_project("Victor Kane Night Shift", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    set_schedule(&h, (true, "0 9 * * *"), (false, "0 9 * * *"), (true, "0 9 * * *"));
+    let cfg = scheduler_cfg();
+    let due = chrono::Utc.with_ymd_and_hms(2026, 12, 30, 2, 0, 0).unwrap();
+    let out = studio_server::server::production_scheduler_tick(&h.state, due, &cfg).await;
+    assert_eq!(out.len(), 2, "{out:?}");
+    let flow = out.iter().find(|o| o["mode"] == json!("flow")).unwrap();
+    let gem = out.iter().find(|o| o["mode"] == json!("gemini")).unwrap();
+    assert_eq!(flow["started"], json!(true), "flow must start: {out:?}");
+    assert_eq!(gem["started"], json!(true), "gemini must start independently in the same tick: {out:?}");
+    assert_ne!(flow["run"]["id"], gem["run"]["id"]);
+    wait_pipeline_idle(&h.state).await;
+}
+
+#[tokio::test]
+async fn mode_a_resume_succeeds_while_mode_c_holds_pipeline_guard() {
+    let h = make_harness();
+    let app = build_api_router(h.state.clone());
+    let pid = h
+        .state
+        .repository
+        .create_project("Independent Resume Proj", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let flow_ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Flow Ep", "https://example.com/ind-flow", "text", "flow")
+        .unwrap();
+    let flow_id = flow_ep["id"].as_str().unwrap().to_string();
+    h.state.repository.update_episode_status(&flow_id, "audio_ready").unwrap();
+    h.state.repository.update_episode_storyboard(&flow_id, &json!([])).unwrap();
+
+    let gem_ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Gem Ep 2", "https://example.com/ind-gem", "text", "gemini")
+        .unwrap();
+    let gem_id = gem_ep["id"].as_str().unwrap().to_string();
+    h.state.repository.update_episode_status(&gem_id, "audio_ready").unwrap();
+
+    let _gem_lease = h.state.try_lock_pipeline_for_mode("gemini", "mc1").expect("gemini lane free");
+
+    // Second Mode C resume must conflict on the gemini lane.
+    let (st, body) = send_json(
+        &app,
+        "POST",
+        &format!("/api/episodes/{gem_id}/resume"),
+        Some(json!({ "approve_all": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+
+    // Mode A resume must succeed on the independent flow lane!
+    let (st, body) = send_json(
+        &app,
+        "POST",
+        &format!("/api/episodes/{flow_id}/resume"),
+        Some(json!({ "approve_all": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    drop(_gem_lease);
+    wait_pipeline_idle(&h.state).await;
+}
+
+#[tokio::test]
+async fn quota_worker_resumes_mode_a_while_mode_c_is_running() {
+    let h = make_harness();
+    let pid = h
+        .state
+        .repository
+        .create_project("Quota Independent Proj", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let gem_ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Running Mode C", "https://example.com/q-gem", "text", "gemini")
+        .unwrap();
+    let gem_id = gem_ep["id"].as_str().unwrap().to_string();
+    let gem_job = h.state.repository.create_job(&gem_id, "assets", None, None, None).unwrap();
+    h.state
+        .repository
+        .update_job(gem_job["id"].as_str().unwrap(), Some("running"), None, None, None)
+        .unwrap();
+    let _gem_lease = h.state.try_lock_pipeline_for_mode("gemini", &gem_id).expect("gemini lane free");
+
+    let flow_ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Due Flow Quota", "https://example.com/q-flow", "text", "flow")
+        .unwrap();
+    let flow_id = flow_ep["id"].as_str().unwrap().to_string();
+    h.state.repository.update_episode_status(&flow_id, "audio_ready").unwrap();
+    h.state.repository.update_episode_storyboard(&flow_id, &json!([])).unwrap();
+    h.state
+        .repository
+        .set_episode_blocked_reason(&flow_id, "flow_quota_wait:video:100")
+        .unwrap();
+
+    let mut cooldowns = std::collections::HashMap::new();
+    let did = studio_server::quota_worker::quota_worker_tick(
+        &h.state,
+        &mut cooldowns,
+        std::time::Duration::from_secs(60),
+    )
+    .await;
+    assert!(did, "quota worker must resume Mode A even while Mode C is running");
+    let acts = h.state.repository.list_activity(&flow_id).unwrap();
+    assert!(
+        acts.iter().any(|e| e["level"] == json!("quota_worker")),
+        "expected quota_worker activity for {flow_id}: {acts:?}"
+    );
+}
+
+#[tokio::test]
+async fn recovery_worker_resumes_mode_a_while_mode_c_is_running() {
+    let h = make_harness();
+    let pid = h
+        .state
+        .repository
+        .create_project("Recovery Independent Proj", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let gem_ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Running Mode C", "https://example.com/r-gem", "text", "gemini")
+        .unwrap();
+    let gem_id = gem_ep["id"].as_str().unwrap().to_string();
+    let gem_job = h.state.repository.create_job(&gem_id, "assets", None, None, None).unwrap();
+    h.state
+        .repository
+        .update_job(gem_job["id"].as_str().unwrap(), Some("running"), None, None, None)
+        .unwrap();
+    let _gem_lease = h.state.try_lock_pipeline_for_mode("gemini", &gem_id).expect("gemini lane free");
+
+    let flow_ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Stalled Flow", "https://example.com/r-flow", "text", "flow")
+        .unwrap();
+    let flow_id = flow_ep["id"].as_str().unwrap().to_string();
+    h.state.repository.update_episode_status(&flow_id, "audio_ready").unwrap();
+    h.state.repository.update_episode_storyboard(&flow_id, &json!([])).unwrap();
+
+    let mut cooldowns = std::collections::HashMap::new();
+    let did = studio_server::server::recovery_worker_tick(
+        &h.state,
+        &mut cooldowns,
+        std::time::Instant::now(),
+    )
+    .await;
+    assert!(did, "recovery worker must resume Mode A even while Mode C is running");
+    let acts = h.state.repository.list_activity(&flow_id).unwrap();
+    assert!(
+        acts.iter().any(|e| e["level"] == json!("recovery_worker")),
+        "expected recovery_worker activity for {flow_id}: {acts:?}"
+    );
+}
+
+#[tokio::test]
+async fn recovery_worker_skips_published_episode_with_stale_status() {
+    let h = make_harness();
+    let pid = h
+        .state
+        .repository
+        .create_project("Published Guard Proj", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Already Published", "https://example.com/stale-pub", "text", "gemini")
+        .unwrap();
+    let ep_id = ep["id"].as_str().unwrap().to_string();
+    h.state.repository.update_episode_status(&ep_id, "assets_ready").unwrap();
+    let out_dir = h.state.outputs_root.join(&ep_id);
+    fs::create_dir_all(&out_dir).unwrap();
+    fs::write(
+        out_dir.join("youtube_publication.json"),
+        serde_json::to_string(&json!({ "youtube_video_id": "abc123XYZ" })).unwrap(),
+    )
+    .unwrap();
+
+    let mut cooldowns = std::collections::HashMap::new();
+    let did = studio_server::server::recovery_worker_tick(
+        &h.state,
+        &mut cooldowns,
+        std::time::Instant::now(),
+    )
+    .await;
+    assert!(!did, "recovery worker must skip stale episode already published on YouTube");
+    assert!(h.state.repository.list_jobs(&ep_id).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn recovery_worker_resume_error_cools_down_exponentially_and_escalates() {
+    let h = make_harness();
+    let app = build_api_router(h.state.clone());
+    let pid = h
+        .state
+        .repository
+        .create_project("Victor Kane Night Shift", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Mode B episode stuck at video_ready with one clip file that cannot be probed:
+    // resume reaches assemble, run_mode_b_assemble fails with a non-blocked error, and
+    // production.resume returns Err (the recovery error branch).
+    let broken = h
+        .state
+        .repository
+        .create_episode(&pid, "Broken Assemble", "https://example.com/broken", "text", "code")
+        .unwrap();
+    let ep_id = broken["id"].as_str().unwrap().to_string();
+    h.state
+        .repository
+        .update_episode_status(&ep_id, "video_ready")
+        .unwrap();
+    let clip = h._tmp.path().join("broken-clip.mp4");
+    fs::write(&clip, b"this is not a playable mp4").unwrap();
+    h.state
+        .repository
+        .update_episode_storyboard(
+            &ep_id,
+            &json!([{ "number": 1, "title": "Broken", "video_path": clip.to_string_lossy() }]),
+        )
+        .unwrap();
+
+    let mut cooldowns = std::collections::HashMap::new();
+    let now = std::time::Instant::now();
+    let did = studio_server::server::recovery_worker_tick(&h.state, &mut cooldowns, now).await;
+    assert!(did, "recovery should attempt the stalled episode");
+    let cd = cooldowns.get(&ep_id).expect("cooldown recorded after resume error");
+    assert_eq!(cd.failures, 1);
+    assert_eq!(
+        cd.until,
+        now + studio_server::server::RECOVERY_BASE_COOLDOWN,
+        "first failure cools down 15 minutes"
+    );
+
+    let events = h.state.repository.list_activity(&ep_id).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e["level"] == json!("recovery_worker")
+                && e["message"].as_str().unwrap_or("").contains("Lỗi tự phục hồi")),
+        "recovery error must be recorded as episode activity: {events:?}"
+    );
+    let (st, sched) = send_json(&app, "GET", "/api/schedule", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let recovery = &sched["automation"]["recovery"];
+    assert_eq!(recovery["last_action"]["ok"], json!(false));
+    assert_eq!(recovery["last_action"]["episode_id"], json!(ep_id));
+    assert!(!recovery["last_error"].as_str().unwrap_or("").is_empty());
+    assert!(
+        recovery["last_error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("assemble job failed"),
+        "last_error should carry the pipeline error: {recovery:?}"
+    );
+
+    // Same instant (inside cooldown): episode is skipped and failures do not grow.
+    let did = studio_server::server::recovery_worker_tick(&h.state, &mut cooldowns, now).await;
+    assert!(!did, "cooled-down episode must be skipped");
+    assert_eq!(cooldowns.get(&ep_id).unwrap().failures, 1);
+
+    // After the cooldown expires the next failure doubles the cooldown (15m -> 30m).
+    let later = now + studio_server::server::RECOVERY_BASE_COOLDOWN;
+    let did = studio_server::server::recovery_worker_tick(&h.state, &mut cooldowns, later).await;
+    assert!(did, "episode is retried once cooldown expires");
+    let cd = cooldowns.get(&ep_id).expect("cooldown still tracked");
+    assert_eq!(cd.failures, 2);
+    assert_eq!(
+        cd.until,
+        later + studio_server::server::recovery_cooldown_for_failures(2)
+    );
+}
+
+#[tokio::test]
+async fn scheduled_run_at_final_approved_surfaces_auto_publish_disabled_reason() {
+    let h = make_harness();
+    let app = build_api_router(h.state.clone());
+    let pid = h
+        .state
+        .repository
+        .create_project("Victor Kane Night Shift", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Ready For Final", "https://example.com/final", "text", "flow")
+        .unwrap();
+    let ep_id = ep["id"].as_str().unwrap().to_string();
+    h.state
+        .repository
+        .update_episode_status(&ep_id, "video_ready")
+        .unwrap();
+    h.state
+        .repository
+        .update_episode_storyboard(&ep_id, &json!([]))
+        .unwrap();
+
+    // Force auto-publish off regardless of the ambient .env, then restore.
+    let previous = std::env::var("NIGHTMARE_YOUTUBE_AUTO_PUBLISH").ok();
+    unsafe { std::env::set_var("NIGHTMARE_YOUTUBE_AUTO_PUBLISH", "false") };
+    let (st, started) = send_json(
+        &app,
+        "POST",
+        "/api/schedule/run",
+        Some(json!({ "mode": "flow" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{started:?}");
+    assert_eq!(started["ok"], json!(true), "{started:?}");
+    wait_pipeline_idle(&h.state).await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // Keep auto-publish off until the run row has been finalized, then restore.
+    let runs_ready = h.state.repository.list_schedule_runs(Some(&pid), Some("flow"), 1).unwrap();
+    let finalized = !runs_ready.is_empty() && runs_ready[0]["status"] != json!("running");
+    unsafe {
+        match previous {
+            Some(v) => std::env::set_var("NIGHTMARE_YOUTUBE_AUTO_PUBLISH", v),
+            None => std::env::remove_var("NIGHTMARE_YOUTUBE_AUTO_PUBLISH"),
+        }
+    }
+    assert!(finalized, "run row should be finalized: {runs_ready:?}");
+
+    let episode = h.state.repository.get_episode(&ep_id).unwrap().unwrap();
+    assert_eq!(episode["status"], json!("final_approved"));
+
+    let runs = h
+        .state
+        .repository
+        .list_schedule_runs(Some(&pid), Some("flow"), 10)
+        .unwrap();
+    assert_eq!(runs[0]["status"], json!("succeeded"), "{runs:?}");
+    assert_eq!(runs[0]["error"], json!("auto-publish disabled"), "{runs:?}");
+
+    let (st, sched) = send_json(&app, "GET", "/api/schedule", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let flow = sched["automation"]["modes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["mode"] == json!("flow"))
+        .unwrap()
+        .clone();
+    assert_eq!(flow["state"], json!("succeeded"));
+    assert_eq!(flow["gate"], Value::Null);
+    assert_eq!(flow["last_run"]["error"], json!("auto-publish disabled"));
+}
+
+#[tokio::test]
+async fn delete_episode_removes_rows_outputs_and_guards_active_jobs() {
+    let h = make_harness();
+    let app = build_api_router(h.state.clone());
+
+    let (st, proj) = send_json(
+        &app,
+        "POST",
+        "/api/projects",
+        Some(json!({ "name": "Delete Project" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let project_id = proj["id"].as_str().unwrap().to_string();
+
+    let (st, ep) = send_json(
+        &app,
+        "POST",
+        "/api/episodes",
+        Some(json!({ "project_id": project_id, "title": "To Delete", "production_mode": "gemini" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let ep_id = ep["id"].as_str().unwrap().to_string();
+
+    // Unknown id -> 404.
+    let (st, _) = send_json(&app, "DELETE", "/api/episodes/does-not-exist", None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Queued job -> 409 and nothing removed.
+    let job = h.state.repository.create_job(&ep_id, "video", None, None, None).unwrap();
+    let (st, _) = send_json(&app, "DELETE", &format!("/api/episodes/{ep_id}"), None).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert!(h.state.repository.get_episode(&ep_id).unwrap().is_some());
+    h.state
+        .repository
+        .update_job(job["id"].as_str().unwrap(), Some("failed"), None, None, None)
+        .unwrap();
+
+    // No active jobs -> 200, DB row gone, outputs dir gone.
+    let outputs_dir = h.state.outputs_root.join(&ep_id);
+    fs::create_dir_all(outputs_dir.join("clips")).unwrap();
+    fs::write(outputs_dir.join("clips").join("scene-001.mp4"), b"clip").unwrap();
+    let (st, body) = send_json(&app, "DELETE", &format!("/api/episodes/{ep_id}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["deleted"], json!(true));
+    assert_eq!(body["episode_id"], json!(ep_id));
+    assert_eq!(body["outputs_removed"], json!(true));
+    assert!(!outputs_dir.exists());
+    let (st, _) = send_json(&app, "GET", &format!("/api/episodes/{ep_id}"), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = send_json(&app, "DELETE", &format!("/api/episodes/{ep_id}"), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
 }

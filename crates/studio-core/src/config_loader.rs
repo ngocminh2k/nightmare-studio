@@ -1673,7 +1673,7 @@ fn parse_providers(ctx: &mut LoadContext) -> Result<ProvidersParseOutput, Config
                     &path,
                     &format!("{key_path}.base_url"),
                     "phải là chuỗi",
-                    "ví dụ `base_url: \"${NIGHTMARE_FLOWKIT_URL:-http://127.0.0.1:8100}\"`.",
+                    "ví dụ `base_url: \"${NIGHTMARE_MUSE2API_URL:-http://127.0.0.1:18610}\"`.",
                 ));
             }
         }
@@ -1703,7 +1703,7 @@ fn parse_providers(ctx: &mut LoadContext) -> Result<ProvidersParseOutput, Config
                 &path,
                 &format!("{key_path}.base_url"),
                 "bị thiếu",
-                "thêm `base_url`, có thể dùng biến môi trường: \"${NIGHTMARE_FLOWKIT_URL:-http://127.0.0.1:8100}\".",
+                "thêm `base_url`, có thể dùng biến môi trường: \"${NIGHTMARE_MUSE2API_URL:-http://127.0.0.1:18610}\".",
             ));
         }
 
@@ -1742,7 +1742,7 @@ fn parse_providers(ctx: &mut LoadContext) -> Result<ProvidersParseOutput, Config
             &path,
             "capabilities",
             "phải là mapping khác rỗng",
-            "khai báo `capabilities.video: {primary: flowkit, fallback: []}` cho từng capability.",
+            "khai báo `capabilities.video: {primary: muse2api, fallback: []}` cho từng capability.",
         ));
     }
 
@@ -1840,7 +1840,7 @@ fn parse_media_modes(
             path,
             &format!("{key_path}.class"),
             block.get("class"),
-            "tên class trong app/media.py, ví dụ `class: GoogleFlowKitMediaProvider`.",
+            "tên class trong app/media.py, ví dụ `class: CanvasCDPMediaProvider`.",
             false,
         )?;
         let capabilities = str_vec(

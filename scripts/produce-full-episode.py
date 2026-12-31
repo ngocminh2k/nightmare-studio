@@ -32,7 +32,7 @@ load_dotenv(project_root / ".env")
 os.environ.setdefault("NIGHTMARE_LLM_MODE", "router")
 os.environ.setdefault("NIGHTMARE_LLM_BASE_URL", "http://localhost:20128/v1")
 os.environ.setdefault("NIGHTMARE_LLM_MODEL", "minh")
-os.environ.setdefault("NIGHTMARE_MEDIA_MODE", "flowkit")
+os.environ.setdefault("NIGHTMARE_MEDIA_MODE", "muse2api")
 os.environ.setdefault("NIGHTMARE_CANVAS_CDP_URL", "http://127.0.0.1:9222")
 os.environ.setdefault("NIGHTMARE_CANVAS_IMAGE_URL", "https://flow.google.com/project/0e935f47-3f1e-4546-9972-431b328de86f")
 os.environ.setdefault("NIGHTMARE_CANVAS_VIDEO_URL", "https://flow.google.com/project/0e935f47-3f1e-4546-9972-431b328de86f")
@@ -314,12 +314,12 @@ def main() -> int:
 
     needed_scenes = [s for s in scenes if s.get("motion_prompt_plan_version") != 3]
     if needed_scenes:
-        print(f"-> Generating FlowKit multi-shot prompts for {len(needed_scenes)} scene(s) via LLM ({getattr(llm, 'settings', None) and llm.settings.llm_model or 'router'})...")
+        print(f"-> Generating multi-shot motion prompts for {len(needed_scenes)} scene(s) via LLM ({getattr(llm, 'settings', None) and llm.settings.llm_model or 'router'})...")
         generate_veo_prompt_plan(needed_scenes, llm, batch_size=10, on_batch_complete=on_batch_saved)
         episode = repository.get_episode(episode_id)
         scenes = episode.get("storyboard") or []
     else:
-        print("-> All scene motion prompts already have version 3 (FlowKit multi-shot)!")
+        print("-> All scene motion prompts already have version 3 (multi-shot)!")
 
     # Validate all prompts
     for scene in scenes:

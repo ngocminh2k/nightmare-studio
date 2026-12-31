@@ -5,7 +5,7 @@ account-block duration) is declared in `config/providers.yaml` instead:
 
 ```yaml
 providers:
-  flowkit:
+  <provider>:
     cooldown:
       on: [unusual_activity, quota]
       seconds: 1800

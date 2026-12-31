@@ -45,8 +45,7 @@ from .health import CircuitBreaker
 #:
 #: These providers drive a browser over CDP or a vendor-specific API, so they
 #: cannot be expressed as one of the three generic adapter kinds — but they
-#: stay first-class registry entries: flowkit is ONE option, never the only
-#: one.  Adding a *generic* provider needs no entry here at all: it is a YAML
+#: stay first-class registry entries.  Adding a *generic* provider needs no entry here at all: it is a YAML
 #: block in `config/providers.yaml` (P-4).
 #:
 #: The mode → class mapping itself is **declared in `config/providers.yaml`**
@@ -56,7 +55,6 @@ MEDIA_MODE_CLASSES: Mapping[str, str] = MappingProxyType(
     {
         "canvas_cdp": "CanvasCDPMediaProvider",
         "google_flow_cdp": "GoogleFlowCDPMediaProvider",
-        "flowkit": "GoogleFlowKitMediaProvider",
         "kira_api": "KiraAIMediaProvider",
         "google_veo": "GoogleVeoMediaProvider",
         "google_veo_api": "GoogleVeoMediaProvider",
@@ -206,8 +204,8 @@ class ProviderRegistry:
     def media_provider(self, mode: str, settings: Any = None) -> Any:
         """Build the media provider named by ``mode``.
 
-        The mode names either a bespoke implementation (``flowkit``,
-        ``canvas_cdp``, …) or a provider declared in `config/providers.yaml`
+        The mode names either a bespoke implementation (``canvas_cdp``, …)
+        or a provider declared in `config/providers.yaml`
         that is served by one of the generic adapter kinds.
 
         Raises:
@@ -217,7 +215,7 @@ class ProviderRegistry:
         if not key:
             raise ConfigError(
                 "Chưa cấu hình nhà cung cấp media (NIGHTMARE_MEDIA_MODE rỗng). "
-                "Cách sửa: đặt NIGHTMARE_MEDIA_MODE=flowkit (hoặc một mode hợp lệ khác)."
+                "Cách sửa: đặt NIGHTMARE_MEDIA_MODE=muse2api (hoặc một mode hợp lệ khác)."
             )
         declared = self.config.media_modes.get(key)
         class_name = str(declared["class"]) if declared else MEDIA_MODE_CLASSES.get(key)

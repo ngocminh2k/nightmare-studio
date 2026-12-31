@@ -301,6 +301,14 @@ impl EpisodeProductionService {
             let _ =
                 export_episode_package(&self.repository, episode_id, self.outputs_root.as_deref())?;
 
+            let auto_publish = approve_all
+                && stop.is_none()
+                && Self::should_auto_publish(
+                    self.config_dir.as_deref(),
+                    self.outputs_root.as_deref(),
+                    episode_id,
+                );
+
             // Canonical pipeline: find -> write -> video (Mode A/B/C) -> SEO -> Thumbnail A/B -> publish.
             if stop.as_deref() != Some("assemble") {
                 let out_dir = self
@@ -355,12 +363,12 @@ impl EpisodeProductionService {
                             );
                         }
                         Err(err) => {
-                            tracing::warn!(episode_id = %episode_id, error = %err, "Auto SEO/Thumbnail A/B skipped");
-                            let _ = self.repository.add_activity(
-                                episode_id,
-                                "packaging",
-                                &format!("Cảnh báo: tạo gói SEO/Thumbnail A/B lỗi: {err}"),
-                            );
+                            let message = format!("Tạo gói SEO/Thumbnail A/B lỗi: {err}");
+                            tracing::warn!(episode_id = %episode_id, error = %err, "Auto SEO/Thumbnail A/B failed");
+                            let _ = self.repository.add_activity(episode_id, "packaging", &message);
+                            if auto_publish {
+                                return Err(PipelineError::External(message));
+                            }
                         }
                     }
                 }
@@ -370,22 +378,36 @@ impl EpisodeProductionService {
                 return self.episode(episode_id);
             }
 
-            if approve_all
-                && stop.is_none()
-                && Self::should_auto_publish(
-                    self.config_dir.as_deref(),
-                    self.outputs_root.as_deref(),
-                    episode_id,
-                )
-            {
+            if approve_all && stop.is_none() {
                 let _ = self.repository.create_review(
                     episode_id,
                     "final",
                     "approved",
                     "Automatic daily publish workflow",
                 )?;
-                let _ = self.run_job(episode_id, "publish").await?;
+                if auto_publish && !self.run_job(episode_id, "publish").await? {
+                    return Err(PipelineError::External(
+                        "Publish job could not start because the publish resource is busy; retry the run".to_string(),
+                    ));
+                }
             }
+        }
+
+        // Retry a previously failed/interrupted publish of an already approved episode.
+        episode = self.episode(episode_id)?;
+        if str_of(&episode, "status") == EpisodeStatus::FinalApproved.as_str()
+            && approve_all
+            && stop.is_none()
+            && Self::should_auto_publish(
+                self.config_dir.as_deref(),
+                self.outputs_root.as_deref(),
+                episode_id,
+            )
+            && !self.run_job(episode_id, "publish").await?
+        {
+            return Err(PipelineError::External(
+                "Publish job could not start because the publish resource is busy; retry the run".to_string(),
+            ));
         }
 
         self.episode(episode_id)
@@ -441,6 +463,15 @@ impl EpisodeProductionService {
             .and_then(|raw| serde_yaml::from_str::<serde_yaml::Value>(&raw).ok())
             .and_then(|v| v.get("daily_publish_schedule")?.get("enabled")?.as_bool())
             .unwrap_or(false)
+    }
+
+    /// Whether a `final_approved` episode would be auto-published by `resume(approve_all=true)`.
+    pub fn auto_publish_enabled(&self, episode_id: &str) -> bool {
+        Self::should_auto_publish(
+            self.config_dir.as_deref(),
+            self.outputs_root.as_deref(),
+            episode_id,
+        )
     }
 
     fn should_run_assemble(episode: &Value) -> bool {

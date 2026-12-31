@@ -10,14 +10,22 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use chrono::{SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path as StdPath, PathBuf};
 use studio_core::acting_direction::load_acting_policy;
-use studio_core::channel_manager::load_channel_manager_policy;
+use studio_core::channel_manager::{
+    load_channel_manager_policy, local_date, next_run_at, parse_daily_cron,
+    production_schedules_from_policy, schedule_timezone_from_policy,
+};
 use studio_core::config_loader::yaml_to_json;
 use studio_core::domain::utc_now_py_iso;
+use crate::server::{
+    active_in_flight_for_mode, attempt_schedule_run, episode_blocked_reason, episode_snapshots,
+    stalled_episodes_for_mode, SchedulerConfig,
+};
 use studio_db::ROLE_ORDER;
 use studio_media::bgm::list_music_tracks;
 use studio_media::mode_b::{
@@ -85,6 +93,7 @@ pub fn views_router() -> Router<AppState> {
         )
         .route("/api/library", get(library))
         .route("/api/schedule", get(schedule))
+        .route("/api/schedule/run", post(run_schedule_now))
         .route(
             "/api/youtube/seo-evidence/refresh",
             post(refresh_seo_evidence),
@@ -110,7 +119,9 @@ pub fn views_router() -> Router<AppState> {
         .route("/api/analytics/learnings", post(create_channel_learning))
         .route(
             "/api/settings",
-            get(settings_view).patch(update_settings_config),
+            get(settings_view)
+                .patch(update_settings_config)
+                .put(update_settings_config),
         )
         .route(
             "/api/settings/config",
@@ -860,6 +871,428 @@ async fn library(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     })))
 }
 
+
+// ── Production schedule settings & automation ───────────────────────────────
+
+fn production_schedules_json(policy: &Value) -> Value {
+    let mut obj = Map::new();
+    for entry in production_schedules_from_policy(policy) {
+        obj.insert(
+            entry.mode,
+            json!({ "enabled": entry.enabled, "cron_local": entry.cron_local }),
+        );
+    }
+    Value::Object(obj)
+}
+
+/// Validate `production_schedules` / legacy `production_cron_local` from a settings payload and
+/// return the full three-mode map to persist (omitted modes keep their current resolved value).
+fn build_production_schedules_from_payload(
+    policy: &Value,
+    payload: &Map<String, Value>,
+) -> ApiResult<Value> {
+    let mut entries: BTreeMap<String, (bool, String)> = production_schedules_from_policy(policy)
+        .into_iter()
+        .map(|e| (e.mode, (e.enabled, e.cron_local)))
+        .collect();
+    let legacy_cron = payload
+        .get("production_cron_local")
+        .and_then(Value::as_str)
+        .map(str::trim);
+    if let Some(cron) = legacy_cron.filter(|c| !c.is_empty()) {
+        parse_daily_cron(cron)
+            .map_err(|e| ApiError::unprocessable(format!("production_cron_local: {e}")))?;
+    }
+    let mut explicit_flow_cron = false;
+    if let Some(val) = payload.get("production_schedules") {
+        let obj = val.as_object().ok_or_else(|| {
+            ApiError::unprocessable("production_schedules must be an object keyed by mode")
+        })?;
+        for (mode, entry_val) in obj {
+            if !PRODUCTION_MODE_LABELS.iter().any(|(k, _)| *k == mode) {
+                return Err(ApiError::unprocessable(format!(
+                    "Unknown production_schedules mode '{mode}'"
+                )));
+            }
+            let entry_obj = entry_val.as_object().ok_or_else(|| {
+                ApiError::unprocessable(format!("production_schedules.{mode} must be an object"))
+            })?;
+            let current = entries
+                .get(mode)
+                .cloned()
+                .unwrap_or((false, "0 9 * * *".to_string()));
+            let enabled = match entry_obj.get("enabled") {
+                Some(Value::Bool(b)) => *b,
+                Some(Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
+                Some(_) => {
+                    return Err(ApiError::unprocessable(format!(
+                        "production_schedules.{mode}.enabled must be boolean"
+                    )))
+                }
+                None => current.0,
+            };
+            let cron = match entry_obj.get("cron_local") {
+                Some(Value::String(s)) => s.trim().to_string(),
+                Some(_) => {
+                    return Err(ApiError::unprocessable(format!(
+                        "production_schedules.{mode}.cron_local must be a string"
+                    )))
+                }
+                None => current.1.clone(),
+            };
+            let cron = if cron.is_empty() {
+                if enabled {
+                    return Err(ApiError::unprocessable(format!(
+                        "production_schedules.{mode}.cron_local is required when enabled"
+                    )));
+                }
+                "0 9 * * *".to_string()
+            } else {
+                parse_daily_cron(&cron).map_err(|e| {
+                    ApiError::unprocessable(format!("production_schedules.{mode}.cron_local: {e}"))
+                })?;
+                cron
+            };
+            if mode == "flow" && entry_obj.contains_key("cron_local") {
+                explicit_flow_cron = true;
+            }
+            entries.insert(mode.clone(), (enabled, cron));
+        }
+    }
+    if let Some(cron) = legacy_cron.filter(|c| !c.is_empty()) {
+        if !explicit_flow_cron {
+            if let Some(slot) = entries.get_mut("flow") {
+                slot.1 = cron.to_string();
+            }
+        }
+    }
+    let mut out = Map::new();
+    for (mode, (enabled, cron)) in entries {
+        out.insert(mode, json!({ "enabled": enabled, "cron_local": cron }));
+    }
+    Ok(Value::Object(out))
+}
+
+const SCHEDULE_STEPS: [(&str, &str, &[&str]); 7] = [
+    ("rewrite", "Viết lời", &["rewrite"]),
+    ("storyboard", "Storyboard", &["storyboard"]),
+    ("assets", "Ảnh", &["assets", "starting_frames", "image", "images"]),
+    ("audio", "Audio", &["audio"]),
+    ("video", "Video", &["video"]),
+    ("assemble", "Dựng final", &["assemble"]),
+    ("package", "Đóng gói", &["publish", "package"]),
+];
+
+fn episode_stage_progress(state: &AppState, episode_id: &str, status: &str) -> (Value, Vec<Value>) {
+    let jobs = state
+        .repository
+        .list_jobs(episode_id)
+        .unwrap_or_default();
+    let terminal_done = matches!(
+        status,
+        "published" | "final_approved" | "ready_to_publish" | "completed" | "scheduled"
+    );
+    let mut stages: Vec<(&str, &str, &str)> = Vec::with_capacity(SCHEDULE_STEPS.len());
+    for (step, label, kinds) in SCHEDULE_STEPS {
+        let job = jobs.iter().find(|j| {
+            kinds.contains(&j.get("kind").and_then(Value::as_str).unwrap_or(""))
+        });
+        let job_state = match job {
+            Some(j) => match j.get("status").and_then(Value::as_str).unwrap_or("") {
+                "succeeded" | "completed" | "done" | "ok" => "done",
+                "running" | "queued" | "pending" | "in_progress" => "current",
+                "failed" | "error" => "failed",
+                _ => "pending",
+            },
+            None => {
+                if terminal_done {
+                    "done"
+                } else {
+                    "pending"
+                }
+            }
+        };
+        stages.push((step, label, job_state));
+    }
+    let has_current = stages.iter().any(|(_, _, st)| *st == "current");
+    if !terminal_done && !has_current {
+        if let Some((_, _, st)) = stages.iter_mut().find(|(_, _, st)| *st == "pending") {
+            *st = "current";
+        }
+    }
+    let completed = stages.iter().filter(|(_, _, st)| *st == "done").count() as u64;
+    let total = stages.len() as u64;
+    let current_step = stages
+        .iter()
+        .find(|(_, _, st)| *st != "done")
+        .map(|(_, label, _)| (*label).to_string())
+        .unwrap_or_else(|| "Đóng gói".to_string());
+    let percent = round1((completed as f64 / total.max(1) as f64) * 100.0);
+    let timeline: Vec<Value> = stages
+        .into_iter()
+        .map(|(step, label, st)| json!({ "step": step, "label": label, "state": st }))
+        .collect();
+    (
+        json!({
+            "completed_jobs": completed,
+            "total_steps": total,
+            "current_step": current_step,
+            "percent": percent,
+        }),
+        timeline,
+    )
+}
+
+fn schedule_run_gate(row: &Value) -> Value {
+    let code = row
+        .get("gate_code")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if code.is_empty() {
+        return Value::Null;
+    }
+    let status = row.get("status").and_then(Value::as_str).unwrap_or("");
+    if matches!(status, "succeeded" | "running") {
+        return Value::Null;
+    }
+    json!({
+        "code": code,
+        "detail": row.get("gate_detail").and_then(Value::as_str).unwrap_or(""),
+        "retry_at": row.get("gate_retry_at").cloned().unwrap_or(Value::Null),
+    })
+}
+
+fn build_automation_block(state: &AppState, policy: &Value) -> Value {
+    let timezone = schedule_timezone_from_policy(policy);
+    let schedules = production_schedules_from_policy(policy);
+    let now = Utc::now();
+    let projects = state.repository.list_projects().unwrap_or_default();
+    let project_id = state.preferred_project_id(&projects, None);
+    let snapshots = episode_snapshots(state);
+    let mut modes = Vec::new();
+
+    for (mode_key, label) in PRODUCTION_MODE_LABELS {
+        let mode_owner = state.pipeline_owner_for_mode(mode_key);
+        let entry = schedules.iter().find(|e| e.mode == mode_key);
+        let enabled = entry.map(|e| e.enabled).unwrap_or(false);
+        let cron = entry.map(|e| e.cron_local.clone()).unwrap_or_default();
+        let runs = if project_id.is_empty() {
+            Vec::new()
+        } else {
+            state
+                .repository
+                .list_schedule_runs(Some(&project_id), Some(mode_key), 30)
+                .unwrap_or_default()
+        };
+        let active = runs
+            .iter()
+            .find(|r| r.get("status").and_then(Value::as_str) == Some("running"))
+            .cloned();
+        let last = runs.first().cloned();
+
+        let (state_name, gate) = if !enabled {
+            ("disabled", Value::Null)
+        } else if let Some(active_row) = active.as_ref() {
+            ("running", schedule_run_gate(active_row))
+        } else if let Some(last_row) = last.as_ref() {
+            let status = last_row.get("status").and_then(Value::as_str).unwrap_or("");
+            let retry_future = last_row
+                .get("gate_retry_at")
+                .and_then(Value::as_str)
+                .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+                .is_some_and(|dt| dt.with_timezone(&Utc) > now);
+            let state_name = match status {
+                "succeeded" => "succeeded",
+                "failed" => {
+                    if retry_future {
+                        "cooling_down"
+                    } else {
+                        "failed"
+                    }
+                }
+                "running" => "running",
+                "waiting" => {
+                    if retry_future {
+                        "cooling_down"
+                    } else {
+                        "waiting"
+                    }
+                }
+                _ => "waiting",
+            };
+            (state_name, schedule_run_gate(last_row))
+        } else {
+            ("waiting", Value::Null)
+        };
+
+        let next_run = if enabled && parse_daily_cron(&cron).is_ok() {
+            next_run_at(&cron, &timezone, now)
+                .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true))
+        } else {
+            None
+        };
+
+        let last_run = last.as_ref().map(|r| {
+            let ep_id = r
+                .get("episode_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            let ep_title = ep_id.and_then(|id| {
+                state
+                    .repository
+                    .get_episode(id)
+                    .ok()
+                    .flatten()
+                    .and_then(|ep| ep.get("title").and_then(Value::as_str).map(str::to_string))
+            });
+            json!({
+                "status": r.get("status").cloned().unwrap_or(Value::Null),
+                "trigger": r.get("trigger").cloned().unwrap_or(Value::Null),
+                "started_at": r.get("started_at").cloned().unwrap_or(Value::Null),
+                "finished_at": r.get("finished_at").cloned().unwrap_or(Value::Null),
+                "episode_id": ep_id,
+                "episode_title": ep_title,
+                "error": r.get("error").and_then(Value::as_str).filter(|s| !s.is_empty()),
+            })
+        });
+
+        let current_episode_obj = active
+            .as_ref()
+            .and_then(|r| r.get("episode_id").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+            .and_then(|id| state.repository.get_episode(id).ok().flatten())
+            .or_else(|| active_in_flight_for_mode(&snapshots, mode_key, mode_owner.as_deref()));
+        let current_episode = current_episode_obj.as_ref().map(|ep| {
+            let id = ep.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            let title = ep.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+            let status = ep.get("status").and_then(Value::as_str).unwrap_or("").to_string();
+            let status_label = studio_core::domain::status_label(&status).unwrap_or_else(|_| status.clone());
+            let blocked = episode_blocked_reason(ep);
+            let (progress, timeline) = episode_stage_progress(state, &id, &status);
+            json!({
+                "id": id,
+                "title": title,
+                "status": status,
+                "status_label": status_label,
+                "blocked_reason": if blocked.is_empty() { Value::Null } else { json!(blocked) },
+                "progress": progress,
+                "stage_timeline": timeline,
+            })
+        });
+
+        let stalled_episodes: Vec<Value> = stalled_episodes_for_mode(&snapshots, mode_key, mode_owner.as_deref())
+            .into_iter()
+            .map(|ep| {
+                json!({
+                    "id": ep.get("id").and_then(Value::as_str).unwrap_or(""),
+                    "title": ep.get("title").and_then(Value::as_str).unwrap_or(""),
+                    "status": ep.get("status").and_then(Value::as_str).unwrap_or(""),
+                    "updated_at": ep.get("updated_at").cloned().unwrap_or(Value::Null),
+                })
+            })
+            .collect();
+
+        modes.push(json!({
+            "mode": mode_key,
+            "label": label,
+            "enabled": enabled,
+            "cron_local": cron,
+            "timezone": timezone,
+            "next_run_at": next_run,
+            "state": state_name,
+            "gate": gate,
+            "last_run": last_run,
+            "active_run": active.clone().unwrap_or(Value::Null),
+            "current_episode": current_episode,
+            "stalled_episodes": stalled_episodes,
+        }));
+    }
+
+    let recovery = state
+        .recovery_state
+        .try_read()
+        .ok()
+        .map(|rs| {
+            json!({
+                "enabled": rs.enabled,
+                "interval_seconds": rs.interval_seconds,
+                "last_scan_at": rs.last_scan_at,
+                "last_action": rs.last_action,
+                "last_error": if rs.last_error.is_empty() { Value::Null } else { json!(rs.last_error) },
+            })
+        })
+        .unwrap_or(Value::Null);
+
+    json!({ "modes": modes, "recovery": recovery })
+}
+
+async fn run_schedule_now(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let payload = parse_optional_json_object(&body)?;
+    let mode = payload
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if mode.is_empty() {
+        return Err(ApiError::unprocessable(
+            "mode is required (flow|code|gemini)",
+        ));
+    }
+    let Some((_, label)) = PRODUCTION_MODE_LABELS.iter().find(|(k, _)| *k == mode) else {
+        return Err(ApiError::unprocessable(format!(
+            "mode must be one of flow, code, gemini (got '{mode}')"
+        )));
+    };
+    let policy = load_policy_or_default(&state.config_dir);
+    let timezone = schedule_timezone_from_policy(&policy);
+    let cron_local = production_schedules_from_policy(&policy)
+        .into_iter()
+        .find(|e| e.mode == mode)
+        .map(|e| e.cron_local)
+        .unwrap_or_default();
+    let project_id = state.default_project_id()?;
+    let now = Utc::now();
+    let today = local_date(now, &timezone);
+    let run = state
+        .repository
+        .create_manual_schedule_run(&project_id, &mode, &today)?;
+    let config = SchedulerConfig::from_env();
+    let outcome = attempt_schedule_run(&state, &project_id, &mode, &run, &cron_local, now, &config).await;
+    let status = outcome
+        .run
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("waiting")
+        .to_string();
+    let gate_json = outcome.gate.as_ref().map(|g| g.to_json());
+    let gate_code = outcome
+        .gate
+        .as_ref()
+        .map(|g| g.code.clone())
+        .unwrap_or_default();
+    let detail = outcome
+        .gate
+        .as_ref()
+        .map(|g| g.detail.clone())
+        .unwrap_or_default();
+    Ok(Json(json!({
+        "ok": outcome.started,
+        "started": outcome.started,
+        "mode": mode,
+        "label": label,
+        "status": status,
+        "gate": gate_json,
+        "gate_code": gate_code,
+        "detail": detail,
+        "run": outcome.run,
+    })))
+}
+
 // ── Schedule & YouTube ──────────────────────────────────────────────────────
 
 async fn schedule(State(state): State<AppState>) -> ApiResult<Json<Value>> {
@@ -879,7 +1312,14 @@ async fn schedule(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let cron = cadence
         .get("production_cron_local")
         .and_then(Value::as_str)
-        .unwrap_or("0 9 * * *");
+        .unwrap_or("0 9 * * *")
+        .to_string();
+    let timezone = schedule_timezone_from_policy(&policy);
+    let production_schedules = production_schedules_json(&policy);
+    let mut cadence = cadence;
+    if let Some(obj) = cadence.as_object_mut() {
+        obj.entry("timezone".to_string()).or_insert_with(|| json!(timezone));
+    }
 
     let tasks_snapshot = state.youtube_tasks.read().await.clone();
     let mut published = Vec::new();
@@ -973,10 +1413,12 @@ async fn schedule(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         "planned": {
             "state": if cadence_enabled { "ok" } else { "empty" },
             "cadence": cadence,
+            "production_schedules": production_schedules,
             "detail": format!(
-                "Lịch sản xuất tự động: 1 tập/ngày, hẹn Public lúc {publish_hour_vn:02}:00 GMT+7 (cron {cron})."
+                "Lịch sản xuất theo Mode (cron Mode A cũ: {cron}); hẹn Public lúc {publish_hour_vn:02}:00 GMT+7."
             ),
         },
+        "automation": build_automation_block(&state, &policy),
     })))
 }
 
@@ -2181,6 +2623,8 @@ fn build_settings_payload(
     let cm_policy = load_policy_or_default(&state.config_dir);
     let cadence = cm_policy.get("daily_publish_schedule");
     let thresh = cm_policy.get("diagnostic_thresholds");
+    let production_schedules = production_schedules_json(&cm_policy);
+    let schedule_timezone = schedule_timezone_from_policy(&cm_policy);
     let strat = strategy_settings(strategy.as_ref());
     let effective_media = effective_mode_a_media(state, &strat);
     let effective_llm = effective_mode_a_llm(state, &strat);
@@ -2236,6 +2680,7 @@ fn build_settings_payload(
         "daily_publish_enabled": cadence.and_then(|c| c.get("enabled")).and_then(Value::as_bool).unwrap_or(true),
         "publish_hour_vn": cadence.and_then(|c| c.get("publish_hour_vn")).and_then(Value::as_i64).unwrap_or(17),
         "production_cron_local": cadence.and_then(|c| c.get("production_cron_local")).and_then(Value::as_str).unwrap_or("0 9 * * *"),
+        "production_schedules": production_schedules,
         "min_ctr_pct": thresh.and_then(|t| t.get("min_ctr_pct")).and_then(Value::as_f64).unwrap_or(4.0),
         "min_avg_view_pct": thresh.and_then(|t| t.get("min_avg_view_pct")).and_then(Value::as_f64).unwrap_or(35.0),
     });
@@ -2257,6 +2702,8 @@ fn build_settings_payload(
         "generated_at": utc_now_py_iso(),
         "providers": providers,
         "editable_config": editable_config,
+        "production_schedules": production_schedules,
+        "timezone": schedule_timezone,
         "fallback_events": fallback_events,
         "flow_accounts": read_flow_accounts_safe(&state.data_root()),
         "media_config": {
@@ -2502,6 +2949,8 @@ async fn update_settings_config(
 
     // 2. Validate & update channel_manager.yaml under state.config_dir.
     let mut policy = load_policy_or_default(&state.config_dir);
+    let production_schedules_value =
+        build_production_schedules_from_payload(&policy, &payload)?;
     let policy_obj = policy
         .as_object_mut()
         .ok_or_else(|| ApiError::internal("channel_manager policy must be an object"))?;
@@ -2534,16 +2983,23 @@ async fn update_settings_config(
         }
         if let Some(cron) = payload.get("production_cron_local").and_then(Value::as_str) {
             let trimmed = cron.trim();
+            let resolved = if trimmed.is_empty() {
+                "0 9 * * *"
+            } else {
+                parse_daily_cron(trimmed)
+                    .map_err(|e| ApiError::unprocessable(format!("production_cron_local: {e}")))?;
+                trimmed
+            };
             c_obj.insert(
                 "production_cron_local".to_string(),
-                json!(if trimmed.is_empty() {
-                    "0 9 * * *"
-                } else {
-                    trimmed
-                }),
+                json!(resolved),
             );
         }
     }
+    policy_obj.insert(
+        "production_schedules".to_string(),
+        production_schedules_value,
+    );
     let thresh = policy_obj
         .entry("diagnostic_thresholds".to_string())
         .or_insert_with(|| json!({}));

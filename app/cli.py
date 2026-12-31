@@ -408,8 +408,8 @@ def cmd_providers_verify(args: argparse.Namespace, repository: StudioRepository)
     Two modes:
       * ``--health`` probes the provider's declared ``health.path`` — no media is
         generated, so it costs nothing and it works for a provider that serves
-        several operations (flowkit declares one path per operation, so there is
-        no single "the" endpoint to call).
+        several operations (a provider may declare one path per operation, so
+        there is no single "the" endpoint to call).
       * the default fetches actual media through the adapter, which is the
         stronger proof but costs a generation.
     """

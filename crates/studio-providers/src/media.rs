@@ -2169,93 +2169,15 @@ impl Muse2ApiMediaProvider {
                 .await;
         }
         let needed = flow_video_needed_credits(dur, resolution);
-        let admin_profiles = fetch_admin_flow_profiles(client, base, key).await;
         let pinned_raw = self.settings.muse2api_profile.trim();
         let pinned_specific = !pinned_raw.is_empty() && !pinned_raw.eq_ignore_ascii_case("auto");
-        let mut attempted: HashSet<String> = HashSet::new();
-        let mut legacy_none_tried = false;
 
-        loop {
-            let now = unix_now_secs();
-            let chosen: Option<String>;
-            if pinned_specific {
-                if attempted.is_empty() {
-                    chosen = Some(pinned_raw.to_string());
-                } else {
-                    let retry_at =
-                        flow_profile_reset_until(admin_profiles.as_deref(), pinned_raw, now)
-                            .unwrap_or(now + flow_quota_fallback_wait_seconds());
-                    return Err(ProviderError::quota_exceeded_until(
-                        "muse2api",
-                        format!(
-                            "Google Flow video quota exhausted for pinned profile '{pinned_raw}' — next retry at {retry_at}"
-                        ),
-                        retry_at,
-                    ));
-                }
-            } else if let Some(profiles) = admin_profiles.as_deref() {
-                let valid: Vec<&FlowProfile> = profiles
-                    .iter()
-                    .filter(|p| p.selected && !p.is_default && !p.missing)
-                    .collect();
-                if !valid.is_empty()
-                    && valid
-                        .iter()
-                        .all(|p| p.credits_limit.is_some_and(|l| l < needed as i64))
-                {
-                    return Err(ProviderError::invalid_input(
-                        "muse2api",
-                        format!(
-                            "No Google Flow profile has credits_limit >= {needed} credits (needed for {dur}s at {resolution}); use 360p or a shorter duration"
-                        ),
-                    ));
-                }
-                let mut eligible: Vec<&FlowProfile> = valid
-                    .iter()
-                    .copied()
-                    .filter(|p| !attempted.contains(&p.name.to_ascii_lowercase()))
-                    .filter(|p| !is_flow_profile_exhausted(base, "video", &p.name))
-                    .filter(|p| p.credits.map(|c| c >= needed as i64).unwrap_or(true))
-                    .collect();
-                // Profiles with known-sufficient credits first, unknown credits after (stable).
-                eligible.sort_by_key(|p| if p.credits.is_some() { 0u8 } else { 1u8 });
-                if let Some(first) = eligible.first() {
-                    chosen = Some(first.name.clone());
-                } else {
-                    let retry_at = compute_flow_quota_retry_at(Some(profiles), needed, now);
-                    return Err(ProviderError::quota_exceeded_until(
-                        "muse2api",
-                        format!(
-                            "Google Flow video quota exhausted — no eligible profile with >= {needed} credits for {dur}s at {resolution}; next retry at {retry_at}"
-                        ),
-                        retry_at,
-                    ));
-                }
-            } else if !legacy_none_tried {
-                legacy_none_tried = true;
-                chosen = if !pinned_raw.is_empty() {
-                    Some(pinned_raw.to_string())
-                } else {
-                    None
-                };
-            } else {
-                let retry_at = compute_flow_quota_retry_at(None, needed, now);
-                return Err(ProviderError::quota_exceeded_until(
-                    "muse2api",
-                    format!("Google Flow video quota exhausted — next retry at {retry_at}"),
-                    retry_at,
-                ));
-            }
-
+        if pinned_specific {
             let mut payload = base_payload.clone();
-            if let Some(ref profile) = chosen {
-                if let Some(obj) = payload.as_object_mut() {
-                    obj.insert("profile".to_string(), json!(profile));
-                }
-                attempted.insert(profile.to_ascii_lowercase());
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("profile".to_string(), json!(pinned_raw));
             }
-
-            match self
+            return match self
                 .execute_video_task(
                     client,
                     base,
@@ -2268,7 +2190,7 @@ impl Muse2ApiMediaProvider {
                 )
                 .await
             {
-                Ok(path) => return Ok(path),
+                Ok(path) => Ok(path),
                 Err(err) if err.is_quota_or_throttle() => {
                     let now = unix_now_secs();
                     let err_msg = err.to_string();
@@ -2279,43 +2201,136 @@ impl Muse2ApiMediaProvider {
                             now + flow_throttle_wait_seconds(),
                         ));
                     }
-                    if let Some(extracted) = extract_flow_profile_from_error(&err_msg) {
-                        let until = profile_quota_until(admin_profiles.as_deref(), &extracted, now);
-                        mark_flow_profile_exhausted_until(base, "video", &extracted, until);
-                        attempted.insert(extracted.to_ascii_lowercase());
-                    }
-                    if let Some(sent) = chosen
-                        .as_deref()
-                        .filter(|p| !p.eq_ignore_ascii_case("auto"))
-                    {
-                        let until = profile_quota_until(admin_profiles.as_deref(), sent, now);
-                        mark_flow_profile_exhausted_until(base, "video", sent, until);
-                        attempted.insert(sent.to_ascii_lowercase());
-                    }
-                    if pinned_specific {
-                        let retry_at =
-                            flow_profile_reset_until(admin_profiles.as_deref(), pinned_raw, now)
-                                .unwrap_or(now + flow_quota_fallback_wait_seconds());
-                        return Err(ProviderError::quota_exceeded_until(
-                            "muse2api",
-                            err_msg,
-                            retry_at,
-                        ));
-                    }
-                    if admin_profiles.is_some() {
-                        // Rotate to the next eligible profile on the next loop iteration.
-                        continue;
-                    }
-                    let retry_at = compute_flow_quota_retry_at(None, needed, now);
-                    return Err(ProviderError::quota_exceeded_until(
+                    let admin_profiles = fetch_admin_flow_profiles(client, base, key).await;
+                    let until = profile_quota_until(admin_profiles.as_deref(), pinned_raw, now);
+                    mark_flow_profile_exhausted_until(base, "video", pinned_raw, until);
+                    let retry_at =
+                        flow_profile_reset_until(admin_profiles.as_deref(), pinned_raw, now)
+                            .unwrap_or(now + flow_quota_fallback_wait_seconds());
+                    Err(ProviderError::quota_exceeded_until(
                         "muse2api",
                         err_msg,
                         retry_at,
-                    ));
+                    ))
                 }
-                Err(err) => return Err(err),
+                Err(err) => Err(err),
+            };
+        }
+
+        // Default / auto mode: always delegate initial selection & rotation to muse2api
+        // with `profile: "auto"` instead of pinning the first profile from /admin/flow/profiles.
+        let mut auto_payload = base_payload.clone();
+        if let Some(obj) = auto_payload.as_object_mut() {
+            obj.insert("profile".to_string(), json!("auto"));
+        }
+        let first_err = match self
+            .execute_video_task(
+                client,
+                base,
+                key,
+                create_url,
+                &auto_payload,
+                output_path,
+                poll_interval,
+                true,
+            )
+            .await
+        {
+            Ok(path) => return Ok(path),
+            Err(err) if err.is_quota_or_throttle() => err,
+            Err(err) => return Err(err),
+        };
+
+        let now = unix_now_secs();
+        let mut last_err_msg = first_err.to_string();
+        if matches!(first_err, ProviderError::Throttled { .. }) {
+            return Err(ProviderError::throttled_until(
+                "muse2api",
+                last_err_msg,
+                now + flow_throttle_wait_seconds(),
+            ));
+        }
+
+        let admin_profiles = fetch_admin_flow_profiles(client, base, key).await;
+        let Some(failed_name) = extract_flow_profile_from_error(&last_err_msg) else {
+            let retry_at = compute_flow_quota_retry_at(admin_profiles.as_deref(), needed, now);
+            return Err(ProviderError::quota_exceeded_until(
+                "muse2api",
+                last_err_msg,
+                retry_at,
+            ));
+        };
+
+        let mut attempted: HashSet<String> = HashSet::new();
+        let until = profile_quota_until(admin_profiles.as_deref(), &failed_name, now);
+        mark_flow_profile_exhausted_until(base, "video", &failed_name, until);
+        attempted.insert(failed_name.to_ascii_lowercase());
+
+        if let Some(profiles) = admin_profiles.as_deref() {
+            loop {
+                let mut eligible: Vec<&FlowProfile> = profiles
+                    .iter()
+                    .filter(|p| p.selected && !p.is_default && !p.missing)
+                    .filter(|p| !attempted.contains(&p.name.to_ascii_lowercase()))
+                    .filter(|p| !is_flow_profile_exhausted(base, "video", &p.name))
+                    .filter(|p| p.credits.map(|c| c >= needed as i64).unwrap_or(true))
+                    .collect();
+                eligible.sort_by_key(|p| if p.credits.is_some() { 0u8 } else { 1u8 });
+                let Some(next) = eligible.first() else {
+                    break;
+                };
+                let profile = next.name.clone();
+                attempted.insert(profile.to_ascii_lowercase());
+
+                let mut payload = base_payload.clone();
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert("profile".to_string(), json!(profile));
+                }
+                match self
+                    .execute_video_task(
+                        client,
+                        base,
+                        key,
+                        create_url,
+                        &payload,
+                        output_path,
+                        poll_interval,
+                        true,
+                    )
+                    .await
+                {
+                    Ok(path) => return Ok(path),
+                    Err(err) if err.is_quota_or_throttle() => {
+                        let now = unix_now_secs();
+                        last_err_msg = err.to_string();
+                        if matches!(err, ProviderError::Throttled { .. }) {
+                            return Err(ProviderError::throttled_until(
+                                "muse2api",
+                                last_err_msg,
+                                now + flow_throttle_wait_seconds(),
+                            ));
+                        }
+                        if let Some(extracted) = extract_flow_profile_from_error(&last_err_msg) {
+                            let until =
+                                profile_quota_until(admin_profiles.as_deref(), &extracted, now);
+                            mark_flow_profile_exhausted_until(base, "video", &extracted, until);
+                            attempted.insert(extracted.to_ascii_lowercase());
+                        }
+                        let until = profile_quota_until(admin_profiles.as_deref(), &profile, now);
+                        mark_flow_profile_exhausted_until(base, "video", &profile, until);
+                    }
+                    Err(err) => return Err(err),
+                }
             }
         }
+
+        let retry_at =
+            compute_flow_quota_retry_at(admin_profiles.as_deref(), needed, unix_now_secs());
+        Err(ProviderError::quota_exceeded_until(
+            "muse2api",
+            last_err_msg,
+            retry_at,
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2957,11 +2972,13 @@ fn compute_flow_quota_retry_at(
     now: i64,
 ) -> i64 {
     if let Some(profiles) = profiles {
+        let valid = || {
+            profiles
+                .iter()
+                .filter(|p| p.selected && !p.is_default && !p.missing)
+        };
         let mut best: Option<i64> = None;
-        for p in profiles
-            .iter()
-            .filter(|p| p.selected && !p.is_default && !p.missing)
-        {
+        for p in valid() {
             let limit_ok = p
                 .credits_limit
                 .map(|l| l >= needed as i64)
@@ -2971,6 +2988,15 @@ fn compute_flow_quota_retry_at(
             }
             if let Some(reset) = p.credits_reset_at.filter(|r| *r > now) {
                 best = Some(best.map_or(reset, |b| b.min(reset)));
+            }
+        }
+        if best.is_none() {
+            // No profile's plan limit can ever cover this request; still wake at the
+            // earliest reset instead of a fixed blind wait.
+            for p in valid() {
+                if let Some(reset) = p.credits_reset_at.filter(|r| *r > now) {
+                    best = Some(best.map_or(reset, |b| b.min(reset)));
+                }
             }
         }
         if let Some(reset) = best {
@@ -3075,7 +3101,9 @@ fn is_flow_quota_error(status: u16, body: &str) -> bool {
         return true;
     }
     let low = body.to_ascii_lowercase();
-    low.contains("flow model limit reached")
+    low.contains("no_credits")
+        || low.contains("no credits")
+        || low.contains("flow model limit reached")
         || low.contains("hết lượt tạo")
         || low.contains("not enough flow credits")
         || low.contains("no flow credits")
@@ -3084,7 +3112,9 @@ fn is_flow_quota_error(status: u16, body: &str) -> bool {
 
 fn looks_like_flow_quota_message(body: &str) -> bool {
     let low = body.to_ascii_lowercase();
-    low.contains("quota")
+    low.contains("no_credits")
+        || low.contains("no credits")
+        || low.contains("quota")
         || low.contains("credit")
         || low.contains("limit reached")
         || low.contains("hết lượt")
@@ -3362,5 +3392,36 @@ impl MediaProvider for Muse2ApiMediaProvider {
 
     fn multishot_uses_at_image_tags(&self) -> bool {
         !is_flow_bridge_model(&self.settings.muse2api_video_model)
+    }
+}
+
+#[cfg(test)]
+mod flow_credit_retry_tests {
+    use super::*;
+
+    #[test]
+    fn quota_retry_uses_earliest_reset_even_when_no_plan_covers_needed() {
+        let now = 1_000_000;
+        let profiles = vec![
+            FlowProfile { id: None, name: "A".into(), is_default: false, selected: true, missing: false, credits: Some(8), credits_limit: Some(20), credits_reset_at: Some(now + 300) },
+            FlowProfile { id: None, name: "B".into(), is_default: false, selected: true, missing: false, credits: Some(23), credits_limit: Some(50), credits_reset_at: Some(now + 100) },
+            FlowProfile { id: None, name: "Unselected".into(), is_default: false, selected: false, missing: false, credits: Some(50), credits_limit: Some(50), credits_reset_at: Some(now + 10) },
+        ];
+        // needed=30: only B's limit covers it -> B's reset wins.
+        assert_eq!(compute_flow_quota_retry_at(Some(&profiles), 30, now), now + 100 + flow_quota_margin_seconds());
+        // needed=99: no limit covers it -> still wake at earliest valid reset (B), not fallback wait.
+        assert_eq!(compute_flow_quota_retry_at(Some(&profiles), 99, now), now + 100 + flow_quota_margin_seconds());
+    }
+
+    #[test]
+    fn quota_retry_falls_back_when_no_reset_known() {
+        let now = 1_000_000;
+        let profiles = vec![
+            FlowProfile { id: None, name: "A".into(), is_default: false, selected: true, missing: false, credits: Some(0), credits_limit: Some(20), credits_reset_at: None },
+        ];
+        assert_eq!(
+            compute_flow_quota_retry_at(Some(&profiles), 30, now),
+            now + flow_quota_fallback_wait_seconds()
+        );
     }
 }

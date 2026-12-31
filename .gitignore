@@ -18,6 +18,7 @@ test-results/
 # Environments & Secrets
 .env
 .env.local
+.env.bak-*
 *.env
 !.env.example
 
@@ -50,3 +51,6 @@ data/canvas-cdp-profile/
 /.nofix.txt
 
 .next-prod/
+
+# Rust build output
+target/

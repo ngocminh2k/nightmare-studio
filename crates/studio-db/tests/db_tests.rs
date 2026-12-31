@@ -57,8 +57,8 @@ fn schema_creates_all_tables_and_indexes_idempotently() {
     for idx in APP_INDEXES {
         assert!(indexes.contains(*idx), "missing index {idx}");
     }
-    assert_eq!(APP_TABLES.len(), 30);
-    assert_eq!(APP_INDEXES.len(), 11);
+    assert_eq!(APP_TABLES.len(), 31);
+    assert_eq!(APP_INDEXES.len(), 12);
 }
 
 #[test]
@@ -1104,4 +1104,202 @@ fn read_only_smoke_test_against_live_studio_db() {
     assert!(!episodes.is_empty() || episodes.is_empty());
     assert!(jobs.len() <= 10);
     let _ = (characters, decisions, batches, sessions, traces);
+}
+
+#[test]
+fn production_schedule_runs_persist_are_unique_for_cron_and_repeatable_for_manual() {
+    let (_dir, repo) = temp_repo();
+    let project = repo
+        .create_project("Scheduler Project", "", "")
+        .expect("create project");
+    let pid = project["id"].as_str().expect("project id").to_string();
+
+    // First cron run is created waiting.
+    let first = repo
+        .ensure_cron_schedule_run(&pid, "flow", "2026-12-30")
+        .expect("create cron run");
+    assert_eq!(first["status"], "waiting");
+    assert_eq!(first["trigger"], "cron");
+    assert_eq!(first["attempts"], 0);
+    let first_id = first["id"].as_str().unwrap().to_string();
+
+    // Duplicate cron tick returns the same row (DB unique index guards it).
+    let second = repo
+        .ensure_cron_schedule_run(&pid, "flow", "2026-12-30")
+        .expect("duplicate cron run");
+    assert_eq!(second["id"], first_id.as_str());
+
+    // Same date, different mode gets its own row.
+    let gemini = repo
+        .ensure_cron_schedule_run(&pid, "gemini", "2026-12-30")
+        .expect("gemini cron run");
+    assert_ne!(gemini["id"], first_id.as_str());
+
+    // Direct duplicate INSERT is ignored by the partial unique index.
+    {
+        let conn = rusqlite::Connection::open(repo.database_path().unwrap()).unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO production_schedule_runs(id, project_id, mode, local_date, trigger, status, created_at, updated_at) \
+             VALUES ('dup', ?1, 'flow', '2026-12-30', 'cron', 'waiting', 'now', 'now')",
+            rusqlite::params![pid],
+        )
+        .unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM production_schedule_runs WHERE project_id=?1 AND mode='flow' AND local_date='2026-12-30' AND trigger='cron'",
+                rusqlite::params![pid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    // Manual runs are repeatable for the same day/mode.
+    let m1 = repo
+        .create_manual_schedule_run(&pid, "flow", "2026-12-30")
+        .expect("manual run 1");
+    let m2 = repo
+        .create_manual_schedule_run(&pid, "flow", "2026-12-30")
+        .expect("manual run 2");
+    assert_ne!(m1["id"], m2["id"]);
+    assert_eq!(m1["trigger"], "manual");
+
+    // Update mutable fields + null clearing.
+    let updated = repo
+        .update_schedule_run(
+            &first_id,
+            &json!({
+                "status": "failed",
+                "gate_code": "discover_failed",
+                "gate_detail": "source down",
+                "error": "source down",
+                "attempts": 2,
+                "gate_retry_at": "2026-12-30T02:10:00Z",
+                "episode_id": null,
+                "action": "discover"
+            }),
+        )
+        .expect("update run")
+        .expect("row exists");
+    assert_eq!(updated["status"], "failed");
+    assert_eq!(updated["attempts"], 2);
+    assert_eq!(updated["gate_retry_at"], "2026-12-30T02:10:00Z");
+    assert_eq!(updated["action"], "discover");
+    assert!(updated["episode_id"].is_null());
+
+    // Survives reopen (restart persistence).
+    drop(repo);
+    let reopened = StudioRepository::open(dir_path(_dir.path())).expect("reopen");
+    let after = reopened
+        .get_schedule_run(&first_id)
+        .expect("get after reopen")
+        .expect("row persisted");
+    assert_eq!(after["status"], "failed");
+    assert_eq!(after["gate_code"], "discover_failed");
+
+    let latest = reopened
+        .latest_schedule_run(&pid, "flow")
+        .expect("latest")
+        .expect("latest exists");
+    assert_eq!(latest["trigger"], "manual"); // newest row wins
+    let listed = reopened
+        .list_schedule_runs(Some(&pid), Some("flow"), 10)
+        .expect("list runs");
+    assert_eq!(listed.len(), 3); // 1 cron + 2 manual
+    let keys = reopened
+        .get_schedule_run_by_key(&pid, "flow", "2026-12-30", "cron")
+        .expect("by key")
+        .expect("cron row");
+    assert_eq!(keys["id"], first_id.as_str());
+
+    // Orphaned `running` rows are failed on startup; non-running rows untouched.
+    reopened
+        .update_schedule_run(&m1["id"].as_str().unwrap().to_string(), &json!({"status": "running"}))
+        .expect("mark running");
+    let fixed = reopened
+        .fail_orphaned_schedule_runs("server restarted while run was in progress")
+        .expect("fail orphans");
+    assert_eq!(fixed, 1);
+    assert_eq!(reopened.get_schedule_run(&m1["id"].as_str().unwrap().to_string()).unwrap().unwrap()["status"], "failed");
+    assert_eq!(reopened.get_schedule_run(&m2["id"].as_str().unwrap().to_string()).unwrap().unwrap()["trigger"], "manual");
+}
+
+fn dir_path(p: &Path) -> std::path::PathBuf {
+    p.join("studio.db")
+}
+
+#[test]
+fn delete_episode_cascades_and_cleans_non_fk_references() {
+    let (_dir, repo) = temp_repo();
+    let project = repo.create_project("P", "", "").expect("project");
+    let pid = project["id"].as_str().unwrap().to_string();
+    let ep = repo
+        .create_episode(&pid, "Target", "", "text", "flow")
+        .expect("episode");
+    let eid = ep["id"].as_str().unwrap().to_string();
+    let other = repo
+        .create_episode(&pid, "Keep", "", "text", "flow")
+        .expect("other episode");
+    let oid = other["id"].as_str().unwrap().to_string();
+
+    repo.create_job(&eid, "video", None, None, None).expect("job");
+    repo.save_rule_finding("R1", "error", "msg", "video", "scene", &eid, "", None)
+        .expect("finding");
+    let run = repo
+        .create_manual_schedule_run(&pid, "flow", "2026-12-31")
+        .expect("run");
+    repo.update_schedule_run(run["id"].as_str().unwrap(), &json!({ "episode_id": eid }))
+        .expect("assign run");
+    repo.create_episode_batch(&pid, &[eid.clone(), oid.clone()], "B", "flow", "serialized")
+        .expect("batch");
+
+    assert!(repo.episode_has_active_jobs(&eid).unwrap(), "queued job counts as active");
+    assert!(repo.delete_episode(&eid).unwrap());
+    assert!(!repo.delete_episode(&eid).unwrap());
+
+    assert!(repo.get_episode(&eid).unwrap().is_none());
+    assert!(repo.list_jobs(&eid).unwrap().is_empty());
+    assert!(repo.list_rule_findings(Some(&eid), 10).unwrap().is_empty());
+    let runs = repo.list_schedule_runs(Some(&pid), Some("flow"), 10).unwrap();
+    assert_eq!(runs[0]["episode_id"], json!(null));
+    let batches = repo.list_episode_batches(Some(&pid), 10).unwrap();
+    assert_eq!(batches[0]["episode_ids"], json!([oid.clone()]));
+    assert!(repo.get_episode(&oid).unwrap().is_some());
+}
+
+#[test]
+fn auto_resolve_manual_tasks_closes_open_rows_only() {
+    let (_dir, repo) = temp_repo();
+    let project = repo.create_project("P", "", "").expect("project");
+    let pid = project["id"].as_str().unwrap().to_string();
+    let ep = repo
+        .create_episode(&pid, "AutoResolve", "", "text", "flow")
+        .expect("episode");
+    let eid = ep["id"].as_str().unwrap().to_string();
+
+    let t1 = repo
+        .create_manual_task(&eid, 1, "main", "transient error", "img", "vid", &json!([]))
+        .expect("task 1");
+    let t2 = repo
+        .create_manual_task(&eid, 2, "main", "uploaded", "img", "vid", &json!([]))
+        .expect("task 2");
+    let t2_id = t2["id"].as_str().unwrap();
+    repo.add_manual_artifact(t2_id, "output_image", "a.png", "image/png", 10, "sum1", "a.png", &json!({}))
+        .expect("img");
+    repo.add_manual_artifact(t2_id, "output_video", "a.mp4", "video/mp4", 10, "sum2", "a.mp4", &json!({}))
+        .expect("vid");
+    repo.confirm_manual_task(t2_id).expect("accept task 2");
+
+    assert_eq!(repo.open_manual_scene_numbers(&eid).unwrap(), vec![1]);
+    assert_eq!(repo.auto_resolve_manual_tasks(&eid, 1).unwrap(), 1);
+    assert!(repo.open_manual_scene_numbers(&eid).unwrap().is_empty());
+    assert_eq!(repo.auto_resolve_manual_tasks(&eid, 1).unwrap(), 0);
+    assert_eq!(repo.auto_resolve_manual_tasks(&eid, 2).unwrap(), 0);
+
+    let ws = repo.get_manual_workspace(&eid).unwrap().unwrap();
+    let tasks = ws["tasks"].as_array().unwrap();
+    let got_t1 = tasks.iter().find(|t| t["id"] == t1["id"]).unwrap();
+    let got_t2 = tasks.iter().find(|t| t["id"] == t2["id"]).unwrap();
+    assert_eq!(got_t1["status"], json!("auto_resolved"));
+    assert_eq!(got_t2["status"], json!("accepted"));
 }

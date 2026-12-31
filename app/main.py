@@ -1566,7 +1566,7 @@ def create_app(database_path: str | Path | None = None, source_provider: Any | N
             "art_direction": {
                 "state": "ok",
                 "mode_a_flow": {
-                    "summary": "Mode A (Google Flow / FlowKit): video AI điện ảnh (Omni 1.1/1.2, tối đa 10s/clip) + ảnh Nano Banana Pro.",
+                    "summary": "Mode A (Google Flow / muse2api): video AI điện ảnh (Omni 1.1/1.2, tối đa 10s/clip) + ảnh Nano Banana Pro.",
                     "video_model": media_settings.flow_model_video,
                     "image_model": media_settings.flow_model_image,
                     "resolution": media_settings.flow_video_resolution,

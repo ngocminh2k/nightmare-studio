@@ -13,8 +13,8 @@ cho kênh YouTube. Mỗi "tập" = 1 episode trong `data/studio.db`. Số scene 
 lịch sử, không phải chuẩn.
 
 Stack: Python **3.14.7** (FastAPI/CLI) · Next.js dashboard · SQLite (`data/studio.db`) ·
-**OmniVoice / VoiceStudio** (TTS, CUDA local) · **flowkit** (điều khiển Google Flow qua Chrome CDP
-để render ảnh/video) · **HyperFrames CLI** (Node 24, render Mode B) · **9Router** (LLM — chỉ còn ở
+**OmniVoice / VoiceStudio** (TTS, CUDA local) · **muse2api** (gateway LLM + ảnh + video, cổng 18610 —
+provider media đang dùng) · **HyperFrames CLI** (Node 24, render Mode B) · **9Router** (LLM — chỉ còn ở
 đường `produce` cũ, xem ghi chú §3).
 
 ---
@@ -23,13 +23,13 @@ Stack: Python **3.14.7** (FastAPI/CLI) · Next.js dashboard · SQLite (`data/stu
 
 | Service | Port | Khởi động |
 |---|---|---|
-| flowkit (instance duy nhất) | 8100 API, 9222 WS | xem bên dưới — **bắt buộc set `FLOW_PROJECT_ID`** |
+| muse2api (gateway ảnh + video + LLM) | 18610 | chạy ngoài repo (`NIGHTMARE_MUSE2API_URL`, mặc định `http://127.0.0.1:18610`) |
 | MCP server (studio) | 8200 | `.\scripts\start_studio.ps1` |
 | VoiceStudio / OmniVoice (GPU) | 3900 | mở app VoiceStudio trên máy |
 | LLM router 9Router | 20128 | chạy ngoài repo |
 
 ```powershell
-Invoke-RestMethod http://127.0.0.1:8100/health
+Invoke-RestMethod http://127.0.0.1:18610/healthz
 Invoke-RestMethod http://127.0.0.1:3900/health
 ```
 
@@ -54,44 +54,10 @@ python -m app.cli tts verify mrkane
 > `transcribe` · `start_dub_prep` · `get_job_status`. Cần `initialize` trước để lấy `mcp-session-id`,
 > rồi gửi `notifications/initialized` — thiếu bước này thì mọi tool call trả *"Missing session ID"*.
 
-### Khởi động flowkit — 3 điều bắt buộc (đã xác minh 2026-12-14)
-
-```bash
-cd F:/truyen_ma/flowkit
-FLOW_PROJECT_ID="<uuid của account đang active>" FLOW_GENERATION_MAX_CONCURRENT=1 \
-  "C:/Users/minhd/AppData/Local/Python/pythoncore-3.14-64/python.exe" -m agent.main
-```
-
-1. **flowkit KHÔNG tự nạp `.env`.** `agent/config.py:36` đọc `os.environ.get("FLOW_PROJECT_ID")`
-   — không có `load_dotenv` ở bất kỳ đâu. `.env` của flowkit **có BOM** nên `source ./.env` cũng
-   **fail** (dòng đầu thành `command not found`) ⇒ phải set biến **trực tiếp** trong lệnh start.
-   Thiếu biến ⇒ `/api/flow/status` trả `flow_project_id: null` ⇒ mọi request fail `NO_FLOW_PROJECT`.
-2. **Phải khớp account.** `flow_project_id` phải là project của **account đang active**
-   (`data/flow-accounts.json` → `active_account`). Mỗi account có project riêng (Flow project
-   thuộc account tạo ra nó).
-3. **Extension phải kết nối.** `extension_connected: false` ⇒ không render được. Cách đúng là
-   dùng script của studio (nó launch Chromium đúng profile + mở đúng project + xoá hold):
-   ```powershell
-   .\scripts\switch-account.ps1 -List
-   .\scripts\switch-account.ps1 -Account 7
-   ```
-   Script này **restart Chromium** — làm nó **trước** khi start flowkit, rồi start flowkit với
-   `FLOW_PROJECT_ID` của account đó.
-
-> **Sau khi start, kiểm tra bằng:**
-> ```bash
-> curl -s http://127.0.0.1:8100/health          # extension_connected phải true
-> curl -s http://127.0.0.1:8100/api/flow/status # flow_project_id phải khớp account đang active
-> python -m app.cli providers verify flowkit --health   # bằng chứng, không tốn credit
-> ```
-
-**Chrome extension**: mỗi Google account có 1 profile riêng `F:\truyen_ma\chrome-profiles\account-NN`.
-Đổi account (khi hết credit / bị throttle):
-```powershell
-.\scripts\switch-account.ps1 -List
-.\scripts\switch-account.ps1 -Account 2
-```
-> Chỉ dùng **một** flowkit + đổi account **tuần tự**. `app/pool_manager.py` đã bị xoá (code chết, không dùng pool nhiều account).
+Media provider đang dùng là **muse2api** (`config/providers.yaml` → `capabilities.video/image: primary: muse2api`).
+Không còn flowkit: `GoogleFlowKitMediaProvider`, `scripts/switch-account.ps1` và thư mục `F:\truyen_ma\flowkit` đã bị xoá.
+Nếu muse2api chưa sẵn sàng, kiểm tra `NIGHTMARE_MUSE2API_URL` / `MUSE2API_KEY` trong `.env` rồi
+`python -m app.cli providers verify muse2api --health`.
 
 ---
 
@@ -145,7 +111,7 @@ Mọi script nhận `--episode-id <uuid>` (hoặc env `NIGHTMARE_EPISODE_ID`). *
 3. **Không commit trực tiếp lên `main`** — tạo branch, mở PR (xem `GIT_WORKFLOW.md`).
 4. **Giữ nguyên preset giọng** khi sửa: `mrkane` / `omnivoice` / `num_step=32` / `guidance_scale=2.0` /
    `language=en` / `speed=0.88` + warm DSP chain trong `scripts/regenerate-mrkane-warm-voiceover.py`.
-5. **Không chạy song song 2 account** — 1 flowkit, đổi account tuần tự qua `switch-account.ps1`.
+5. **Không chạy song song 2 account** — 1 tài khoản Google Flow tại một thời điểm (`NIGHTMARE_VIDEO_CONCURRENCY=1`).
 6. Quality gate heuristic (blind, không LLM) trong `app/quality_gate.py`, ngưỡng pass **8.0/10**.
 7. **Mỗi clip video tối đa 10s.** Omni Flash 1.2 render được tới 15s nhưng dự án cố ý chỉ xin
    tối đa 10s (`clamp_video_duration` trong `app/media.py`, `VIDEO_DURATIONS` trong
@@ -156,11 +122,6 @@ Mọi script nhận `--episode-id <uuid>` (hoặc env `NIGHTMARE_EPISODE_ID`). *
   (mặc định `Omni 1.1 Flash`), ví dụ `NIGHTMARE_FLOW_MODEL_VIDEO="Omni Flash 1.2"`.
   Chỉ chạy được khi account đã có model trong UI (UI có thể hiện "Omni Flash 1.2" hoặc
   "Omni 1.2 Flash" — runner thử cả hai).
-- **FlowKit** (`NIGHTMARE_FLOWKIT_MODEL_VIDEO=omni_flash`):
-  Chọn phiên bản Omni qua `NIGHTMARE_FLOWKIT_OMNI_VERSION`:
-  - `1.1` (mặc định): dùng keys `abra_i2v_<N>s` (4, 6, 8, 10s)
-  - `1.2`: dùng keys `macaron_cookie_i2v_<N>s_360p` (flowkit PR #85 đã merge vào local).
-    Dù Omni 1.2 cho phép tới 15s, pipeline studio luôn clamp tối đa 10s.
 
 ---
 
@@ -171,7 +132,7 @@ Mọi script nhận `--episode-id <uuid>` (hoặc env `NIGHTMARE_EPISODE_ID`). *
 | `app/cli.py` | CLI: `produce`, `queue`, `status`, `rate`, `find` |
 | `app/production.py` | `EpisodeProductionService` — điều phối stage của 1 episode |
 | `app/jobs.py` | Job runner: `rewrite`, `storyboard`, `assets`, `audio`, `video` + EDL + `final_no_voiceover.mp4` |
-| `app/media.py` | `GoogleFlowKitMediaProvider` — gọi flowkit REST (8100) |
+| `app/media.py` | Media providers (muse2api qua `config/providers.yaml` + adapter) |
 | `app/audio.py` | VoiceStudio TTS provider + `AudioSettings` (num_step, speed, language…) |
 | `app/quality_gate.py` | Chấm điểm blind 5 dimension |
 | `app/systemone.py` | Dynamic pacing / framing cho scene |
@@ -179,11 +140,9 @@ Mọi script nhận `--episode-id <uuid>` (hoặc env `NIGHTMARE_EPISODE_ID`). *
 | `app/repository.py` | Truy cập SQLite (`data/studio.db`) |
 | `app/mcp_server.py` | MCP server (8200) cho agent gọi tool |
 | `app/firecrawl_discovery.py` | Tìm truyện r/nosleep qua Firecrawl |
-| `scripts/switch-account.ps1` | Đổi Google Flow account (profile + project UUID + hold) |
 | `scripts/regenerate-mrkane-warm-voiceover.py` | TTS 155 scene + warm broadcast DSP |
 | `scripts/build-master-voiceover-sync.py` | atempo + apad theo EDL → master + clip |
 | `scripts/resegment-narration.py` | Chia lại lời theo slot thời gian, cắt ở ranh giới câu/mệnh đề |
-| `data/flow-accounts.json` | Registry account + account đang active |
 
 ---
 
@@ -198,13 +157,8 @@ Mọi script nhận `--episode-id <uuid>` (hoặc env `NIGHTMARE_EPISODE_ID`). *
 - **Throttle Google Flow** — `PUBLIC_ERROR_UNUSUAL_ACTIVITY_TOO_MUCH_TRAFFIC` (RPC code 8) là
   **giới hạn tốc độ/anti-abuse của Google**, KHÔNG phải hết quota ngày (chưa bao giờ thấy
   `PUBLIC_ERROR_PER_MODEL_DAILY_QUOTA_REACHED` / `PUBLIC_ERROR_USER_QUOTA_REACHED` trong log).
-  Block này **theo từng Google account**: đo 2026-11-15, account 7 bị chặn hàng giờ trong khi
-  account khác vẫn render bình thường → **đổi account là cách thoát** (`switch-account.ps1` restart
-  Chromium + `clear-hijack` xoá hold của FlowKit rồi session mới submit được).
-  Lỗi của lần trước là **xoay liên tục không khoảng nghỉ**: mỗi lần xoay lại thử account vừa bị
-  chặn → đo được 92 lần đổi account/giờ mà 0 clip render. Nay `rotate_to_next_account()` ghi nhớ
-  account bị chặn và **bỏ qua nó** trong `NIGHTMARE_FLOWKIT_ACCOUNT_BLOCK_SECONDS` (mặc định 1800s).
-  Nguyên nhân gốc: `NIGHTMARE_VIDEO_CONCURRENCY=3` — giữ **1**.
+  Block theo từng Google account; đừng xoay liên tục không khoảng nghỉ (đo được 92 lần đổi
+  account/giờ mà 0 clip render). Giữ `NIGHTMARE_VIDEO_CONCURRENCY=1`.
 - **Reddit discovery hết story**: `data/studio.db` đã biết hết top tháng → dùng `queue <url>` với URL cụ thể.
 
 ---

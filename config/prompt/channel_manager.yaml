@@ -34,6 +34,20 @@ packaging_rules:
   require_backup_thumbnail_for_ab: true
   require_benchmark_audit: true
   require_chapters_start_zero: true
+production_schedules:
+  code:
+    cron_local: 0 9 * * *
+    enabled: false
+  flow:
+    cron_local: 0 9 * * *
+    enabled: true
+  gemini:
+    cron_local: 0 9 * * *
+    enabled: false
+retention_rules:
+  avoid_consecutive_daily_burnout: true
+  cold_open_max_seconds: 5
+  first_hook_window_seconds: 45
 thumbnail_rules:
   allowed_aesthetics:
   - photorealistic_dread
@@ -62,27 +76,23 @@ title_rules:
   max_pipe_separators: 1
   min_chars: 22
   winning_patterns:
-  - "If [eerie specific condition]... DON'T [action] / LET HIM [action] (warning-condition imperative, 2.3x-8.8x niche outlier)"
-  - "Concrete identity-replacement or imposter dread hook (e.g. 'My Family Forgot Me… And Something Took My Place', 8.4x-9.2x outlier)"
-  - "Describe the specific uncanny situation directly in <=78 chars — never use generic 'Reddit Horror Story' or keyword-list titles"
-winning_content_pillars:
-- id: identity_replacement_body_swap
-  label: "Kẻ lạ mặt thay thế / hoán đổi cơ thể"
-  benchmark_video_id: dwNzyOPGdyY
-  benchmark_metric: "208 views (#1 channel)"
-- id: rural_isolation_stalking
-  label: "Cô lập vùng quê / bị rình rập kéo dài"
-  benchmark_video_id: zawGiynVxq4
-  benchmark_metric: "6:35 avg view duration (#1 channel)"
-- id: night_shift_survival_rules
-  label: "Quy tắc sinh tồn ca đêm / địa điểm cô độc"
-  benchmark_video_id: vrnw6ilfDBM
-  benchmark_metric: "2:34 avg view duration (Evergreen Hotel / Lighthouse)"
-- id: themed_binge_compilations
-  label: "Tuyển tập theo chủ đề (nghe trước khi ngủ / ở nhà một mình)"
-  benchmark_metric: "2.1x-8.7x 30-day niche outlier"
-retention_rules:
-  cold_open_max_seconds: 5
-  first_hook_window_seconds: 45
-  avoid_consecutive_daily_burnout: true
+  - If [eerie specific condition]... DON'T [action] / LET HIM [action] (warning-condition imperative, 2.3x-8.8x niche outlier)
+  - Concrete identity-replacement or imposter dread hook (e.g. 'My Family Forgot Me… And Something Took My Place', 8.4x-9.2x outlier)
+  - Describe the specific uncanny situation directly in <=78 chars — never use generic 'Reddit Horror Story' or keyword-list titles
 version: 1
+winning_content_pillars:
+- benchmark_metric: 208 views (#1 channel)
+  benchmark_video_id: dwNzyOPGdyY
+  id: identity_replacement_body_swap
+  label: Kẻ lạ mặt thay thế / hoán đổi cơ thể
+- benchmark_metric: 6:35 avg view duration (#1 channel)
+  benchmark_video_id: zawGiynVxq4
+  id: rural_isolation_stalking
+  label: Cô lập vùng quê / bị rình rập kéo dài
+- benchmark_metric: 2:34 avg view duration (Evergreen Hotel / Lighthouse)
+  benchmark_video_id: vrnw6ilfDBM
+  id: night_shift_survival_rules
+  label: Quy tắc sinh tồn ca đêm / địa điểm cô độc
+- benchmark_metric: 2.1x-8.7x 30-day niche outlier
+  id: themed_binge_compilations
+  label: Tuyển tập theo chủ đề (nghe trước khi ngủ / ở nhà một mình)

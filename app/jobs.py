@@ -630,7 +630,7 @@ class JobRunner:
             self.repository.add_activity(
                 episode["id"],
                 "assets",
-                f"Generated FlowKit multi-shot motion prompt plan for {len(scenes)} scene(s) via LLM",
+                f"Generated multi-shot motion prompt plan for {len(scenes)} scene(s) via LLM",
             )
         uploaded = [scene for scene in scenes if Path(str(scene.get("asset_path") or "")).is_file()]
         if len(uploaded) != len(scenes):

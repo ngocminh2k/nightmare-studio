@@ -131,8 +131,8 @@ Sau D-62 và chuẩn hoá Mode C → Mode B v2, bước sinh ảnh tách rõ the
 ### 3.5 `scene_specs` & `video` — dựng spec & render clip
 
 **Mode A (`flow`):**
-- `GoogleFlowKitMediaProvider.generate_video(starting_frame_path, motion_prompt, out)`.
-- Motion prompt: FlowKit multi-shot temporal breakdown (`0-3s: ... 3-6s: ...`) theo beat — đã có logic trong `app/media.py`.
+- `muse2api` (`config/providers.yaml` → `DeclaredMediaProvider`) thực hiện `generate_video(starting_frame_path, motion_prompt, out)`.
+- Motion prompt: multi-shot temporal breakdown (`0-3s: ... 3-6s: ...`) theo beat — đã có logic trong `app/media.py`.
 - Duration clamp 10s (R-OPS-03), chọn từ {4,6,8,10} theo target duration.
 - Concurrency = 1 (R-OPS-02). Account rotation khi bị traffic block (R-MODA-02).
 - Lỗi quota/hết credit → **dừng tập** (D-32), không retry vô hạn.
@@ -214,9 +214,9 @@ Sau D-62 và chuẩn hoá Mode C → Mode B v2, bước sinh ảnh tách rõ the
 
 | Tình huống | Hành vi |
 |---|---|
-| Flow traffic block | Đánh dấu account bị chặn, xoay account (pacing ≥1800s), giữ `NIGHTMARE_FLOWKIT_ACCOUNT_BLOCK_SECONDS` |
+| Flow traffic block | Đánh dấu account bị chặn, cooldown theo `config/providers.yaml` (1800s) |
 | **Hết Flow credit** | **Dừng cả tập.** `episodes.blocked_reason='no_flow_credits'`, `status='blocked'`, báo user (UI + runbook). Không tự đổi mode, không tự restart (D-32, R-MODA-04) |
-| FlowKit 503 | Retry có backoff (đã có commit `a8c60df`) |
+| Provider 503 | Retry có backoff |
 | **Vượt re-render 30%** | **Ghi log + tiếp tục** — KHÔNG dừng tập (D-66). Log tổng giây + danh sách scene trượt + lý do. Chỉ `blocked` khi **hết credit Flow** |
 | **Hết quota ảnh — TÁCH THEO MODE** (D-62) | **Mode B**: dừng tập, `blocked_reason='image_quota_exceeded'`, báo user, **chờ quota hồi rồi làm tiếp** — `blocked` là trạng thái tạm thời, resume được; scene chưa có ảnh = `pending`, không `failed` (D-39, D-60, I-06). **Mode A**: hết credit ⇒ `no_flow_credits`; hết quota ảnh Flow ⇒ **rotate sang account khác** trước, không chờ nếu còn account |
 | TTS timeout (GPU 1050 Ti, >26 từ/scene) | Timeout 600s, cooldown 5s, fail loud, **không** retry liên tục |

@@ -1099,7 +1099,7 @@ def _parse_providers(
                 path,
                 f"{key_path}.base_url",
                 "phải là chuỗi",
-                'ví dụ `base_url: "${NIGHTMARE_FLOWKIT_URL:-http://127.0.0.1:8100}"`.',
+                'ví dụ `base_url: "${NIGHTMARE_MUSE2API_URL:-http://127.0.0.1:18610}"`.',
             )
         argv: tuple[str, ...] = ()
         if "argv" in block:
@@ -1122,7 +1122,7 @@ def _parse_providers(
                 path,
                 f"{key_path}.base_url",
                 "bị thiếu",
-                'thêm `base_url`, có thể dùng biến môi trường: "${NIGHTMARE_FLOWKIT_URL:-http://127.0.0.1:8100}".',
+                'thêm `base_url`, có thể dùng biến môi trường: "${NIGHTMARE_MUSE2API_URL:-http://127.0.0.1:18610}".',
             )
 
         settings = dict(block)
@@ -1153,7 +1153,7 @@ def _parse_providers(
             path,
             "capabilities",
             "phải là mapping khác rỗng",
-            "khai báo `capabilities.video: {primary: flowkit, fallback: []}` cho từng capability.",
+            "khai báo `capabilities.video: {primary: muse2api, fallback: []}` cho từng capability.",
         )
     allow_synthetic = os.environ.get(ALLOW_SYNTHETIC_ENV, "").strip() == "1"
     routes: dict[str, CapabilityRoute] = {}
@@ -1211,8 +1211,7 @@ def _parse_media_modes(ctx: _Context, path: Path, raw: Mapping[str, Any]) -> Map
     These are the seven legacy media implementations that used to live in a
     Python map (`app/platform/registry.py:MEDIA_MODE_CLASSES`). Moving them here
     keeps the rule "a provider is declared, not coded" true for media as well
-    (P-4, D-101). No mode is removed — flowkit stays one option among many
-    (D-70) and the legacy Kira provider is kept even though it is retired
+    (P-4, D-101). The legacy Kira provider is kept even though it is retired
     (D-22).
     """
     if not isinstance(raw, dict):
@@ -1220,7 +1219,7 @@ def _parse_media_modes(ctx: _Context, path: Path, raw: Mapping[str, Any]) -> Map
             path,
             "media_modes",
             "phải là mapping",
-            "khai báo từng mode, ví dụ `media_modes.flowkit: {kind: media_class, class: GoogleFlowKitMediaProvider}`.",
+            "khai báo từng mode, ví dụ `media_modes.canvas_cdp: {kind: media_class, class: CanvasCDPMediaProvider}`.",
         )
     modes: dict[str, Mapping[str, Any]] = {}
     for mode, block in raw.items():
@@ -1239,7 +1238,7 @@ def _parse_media_modes(ctx: _Context, path: Path, raw: Mapping[str, Any]) -> Map
             path,
             f"{key_path}.class",
             block.get("class"),
-            fix="tên class trong app/media.py, ví dụ `class: GoogleFlowKitMediaProvider`.",
+            fix="tên class trong app/media.py, ví dụ `class: CanvasCDPMediaProvider`.",
         )
         capabilities = _str_tuple(
             ctx,

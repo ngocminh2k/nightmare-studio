@@ -61,6 +61,32 @@ pub struct ModeAArtifact {
     pub preview_url: String,
 }
 
+/// Task created by `POST .../mode-a-manual/scenes/{n}`; server returns `id`, some shapes use `task_id`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ManualTaskAck {
+    #[serde(alias = "task_id")]
+    pub id: String,
+}
+
+/// Role + accept filter for the media a human helper uploads for a scene.
+pub fn manual_role(video_missing: bool) -> (&'static str, &'static str) {
+    if video_missing {
+        ("output_video", "video/*")
+    } else {
+        ("output_image", "image/*")
+    }
+}
+
+/// Copyable brief shown to the human helper for one scene.
+pub fn scene_brief(image_prompt: &str, video_prompt: &str) -> String {
+    format!(
+        "IMAGE PROMPT:\n{}\n\nVIDEO PROMPT:\n{}",
+        image_prompt.trim(),
+        video_prompt.trim()
+    )
+}
+
 pub fn validate_create(title: &str, source_text: &str) -> &'static str {
     if title.trim().is_empty() {
         return "Cần nhập tiêu đề tập.";
@@ -96,6 +122,19 @@ mod tests {
     }
 
     #[test]
+    fn manual_task_ack_accepts_id_or_task_id_and_role_matches_missing_media() {
+        let a: ManualTaskAck = serde_json::from_str(r#"{"id":"t1"}"#).unwrap();
+        let b: ManualTaskAck = serde_json::from_str(r#"{"task_id":"t2"}"#).unwrap();
+        assert_eq!(a.id, "t1");
+        assert_eq!(b.id, "t2");
+        assert_eq!(manual_role(true), ("output_video", "video/*"));
+        assert_eq!(manual_role(false), ("output_image", "image/*"));
+        let brief = scene_brief(" A dark station ", " Slow push in ");
+        assert!(brief.contains("IMAGE PROMPT:\nA dark station"));
+        assert!(brief.contains("VIDEO PROMPT:\nSlow push in"));
+    }
+
+    #[test]
     fn builds_copyable_brief_with_reference_mapping() {
         let task = ModeAManualTask {
             scene_number: 7,
@@ -116,7 +155,16 @@ mod tests {
     }
 }
 
-// ── Storyboard view (docs/product/STORYBOARD_VIEW_SPEC.md) ─────────────────
+// ── Storyboard view (docs/product/STORYBOARD_VIEW_SPEC.md + MODE_BC_PARITY_AND_CONCURRENCY_SPEC.md) ─────────────────
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StoryboardArtAsset {
+    pub kind: String,
+    pub label: String,
+    pub filename: String,
+    pub image_url: String,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -136,10 +184,16 @@ pub struct StoryboardScene {
     pub duration_seconds: Option<f64>,
     pub image_url: Option<String>,
     pub image_missing: bool,
+    pub character_image_url: Option<String>,
     pub image_prompt: String,
     pub video_url: Option<String>,
     pub video_missing: bool,
     pub video_prompt: String,
+    pub audio_url: Option<String>,
+    pub audio_missing: bool,
+    pub template: String,
+    pub environment: String,
+    pub subject: String,
     pub manual_task: Option<StoryboardManualTask>,
     pub needs_manual: bool,
 }
@@ -149,9 +203,14 @@ pub struct StoryboardScene {
 pub struct StoryboardView {
     pub episode_id: String,
     pub title: String,
+    pub production_mode: String,
     pub total_scenes: u64,
     pub complete_scenes: u64,
     pub missing_image_count: u64,
     pub missing_video_count: u64,
+    pub missing_audio_count: u64,
+    pub master_audio_url: Option<String>,
+    pub master_video_url: Option<String>,
+    pub art_assets: Vec<StoryboardArtAsset>,
     pub scenes: Vec<StoryboardScene>,
 }

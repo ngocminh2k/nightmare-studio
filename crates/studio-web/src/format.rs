@@ -28,25 +28,14 @@ impl Tone {
     }
 }
 
+/// Labels for non-episode values (jobs, reviews, verdicts, decisions, agent tasks).
+/// Episode statuses go through `components::ui::noir::status_base` / `status_label` (FIX-02)
+/// — those keys were removed here so a second dictionary cannot drift again.
 pub fn label_for(value: Option<&str>) -> String {
     let Some(raw) = value.filter(|s| !s.is_empty()) else {
         return "chưa có".to_string();
     };
     match raw {
-        "discovered" => "Mới phát hiện".to_string(),
-        "selected" => "Đã chọn nguồn".to_string(),
-        "rewritten" => "Đã viết lại".to_string(),
-        "awaiting_script_review" => "Chờ duyệt kịch bản".to_string(),
-        "script_approved" => "Kịch bản đã duyệt".to_string(),
-        "storyboarded" => "Đã dựng storyboard".to_string(),
-        "awaiting_asset_review" => "Chờ duyệt storyboard".to_string(),
-        "assets_approved" => "Storyboard đã duyệt".to_string(),
-        "assets_ready" => "Đủ ảnh scene".to_string(),
-        "audio_ready" => "Đủ giọng đọc".to_string(),
-        "video_ready" => "Đủ clip video".to_string(),
-        "awaiting_final_review" => "Chờ duyệt bản cuối".to_string(),
-        "final_approved" => "Bản cuối đã duyệt".to_string(),
-        "published" => "Đã đăng".to_string(),
         "completed" => "Hoàn tất".to_string(),
         "failed" => "Lỗi".to_string(),
         "queued" => "Trong hàng đợi".to_string(),
@@ -361,10 +350,11 @@ mod tests {
     #[test]
     fn maps_status_and_job_labels() {
         assert_eq!(label_for(None), "chưa có");
-        assert_eq!(
-            label_for(Some("awaiting_final_review")),
-            "Chờ duyệt bản cuối"
-        );
+        assert_eq!(label_for(Some("pass")), "Đạt");
+        assert_eq!(label_for(Some("changes_requested")), "Yêu cầu sửa");
+        assert_eq!(label_for(Some("completed")), "Hoàn tất");
+        // Episode statuses are no longer duplicated here (single dictionary in ui::noir).
+        assert_eq!(label_for(Some("audio_ready")), "audio ready");
         assert_eq!(label_for(Some("custom_stage")), "custom stage");
         assert_eq!(label_for_job(Some("audio")), "Giọng đọc");
         assert_eq!(label_for_job(None), "không rõ job");
