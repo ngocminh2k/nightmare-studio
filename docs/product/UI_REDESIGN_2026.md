@@ -138,28 +138,37 @@ và test integration sẵn có.
 
 ## 8. Trạng thái triển khai (2026-12-31)
 
-P0–P5 đã xong trên nhánh `feat/auto-production-scheduler`. Giao diện noir thay thế toàn bộ thanh
-điều hướng cũ; giao diện legacy vẫn biên dịch và mở được.
+P0–P5 đã xong trên nhánh `feat/auto-production-scheduler`. Giao diện noir là giao diện **duy nhất**:
+UI legacy đã bị xoá (commit `009d72e`).
 
 | Màn | Route | File | Ghi chú |
 |---|---|---|---|
 | Tổng quan | `/` | `views/overview.rs` | Hero tiến trình, việc cần xử lý, nhịp hôm nay, KPI, tập gần đây |
-| Tập | `/episodes` | `views/episodes.rs` | Tìm kiếm, lọc trạng thái/mode, phân trang; nút "＋ Tập mới" mở `/mode-a` |
-| Tập chi tiết | `/episodes/:id` | `views/episode_detail.rs` | 6 tab: Tổng quan · Storyboard · Ảnh · Video · Giọng đọc · QC |
+| Tập | `/episodes` | `views/episodes.rs` | Tìm kiếm, lọc trạng thái/mode, phân trang; nút "＋ Tập mới" mở hộp thoại Tạo tập (Mode A/B/C) |
+| Tập chi tiết | `/episodes/:id` | `views/episode_detail.rs` | 6 tab: Tổng quan · Storyboard · Ảnh · Video · Giọng đọc · QC; "Nhờ người làm giúp" (FIX-20) |
 | Lịch | `/schedule` | `views/schedule_noir.rs` | Mode A/B/C, nhịp đăng, sửa cron, chờ đăng/sẵn sàng/đã đăng |
 | Kênh | `/channel` | `views/channel.rs` | Tab `?tab=bible` / `library` / `analytics` (mặc định `bible`) |
-| Cài đặt | `/settings` | `views/settings_noir.rs` | Tab `?tab=nguon` / `youtube` / `ngansach` / `nangcao` |
+| Cài đặt | `/settings` | `views/settings_noir.rs`, `views/advanced_panels.rs` | Tab `?tab=provider` / `youtube` / `ngansach` / `nangcao`; Nâng cao = Trợ lý AI (ACP) + Nhật ký hệ thống (FIX-23) |
 | Khung chung | — | `components/app_shell.rs`, `styles/noir.css` | TopBar + Ctrl+K, palette, skip link, focus ring |
 | Nguyên thuỷ UI | — | `components/ui/noir.rs` | `status_display` (từ điển trạng thái §4), `StatusChip`, `PageHead`, `EmptyNote`, `LoadingNote`, `ErrorNote` |
 
-### Chuyển hướng route cũ (client-side, `routes::redirect_for`)
+### Chuyển hướng route cũ (client-side, `routes::redirect_for`, FIX-25)
 
 - `/review` → `/episodes`
 - `/bible` → `/channel?tab=bible`
 - `/library` → `/channel?tab=library`
 - `/analytics` → `/channel?tab=analytics`
-- `/studio`, `/monitor`, `/mode-a` **không chuyển hướng** — giữ nguyên màn legacy để còn đủ chức năng
-  (liên kết từ Cài đặt › Nâng cao và nút "＋ Tập mới" ở Tập).
+- `/studio`, `/monitor` → `/settings?tab=nangcao`
+- `/mode-a` → `/episodes?taomoi=1` (mở sẵn hộp thoại Tạo tập)
+- Đường dẫn lạ → màn "Không tìm thấy màn hình" (`NotFound`)
+
+### Chính sách "người làm giúp" & tạo tập
+
+- **Manual không phải một chế độ.** Con người chỉ *giúp đỡ* phần mềm khi scene thiếu media cứng
+  (nút "Nhờ người làm giúp" trong chi tiết tập → tạo task → upload → xác nhận); pipeline vẫn tự
+  chạy tiếp, không dừng chờ người. Nhãn lọc là "Cần người giúp".
+- **Hộp thoại Tạo tập** (FIX-21) có 3 lựa chọn: Mode A · Google Flow (có tuỳ chọn tự chạy ngay),
+  Mode B · dựng bằng mã, Mode C · Gemini (code + LLM).
 
 ### Giới hạn cố ý (ceiling)
 
@@ -169,8 +178,30 @@ P0–P5 đã xong trên nhánh `feat/auto-production-scheduler`. Giao diện noi
   (dừng pipeline, chạy mode) và fuzzy match có bỏ dấu.
 - **Sức khoẻ service trong Cài đặt là "đã cấu hình" (đọc env), không probe live** — muốn probe thật
   thì thêm endpoint health tổng hợp ở `studio-server`.
-- **Màn legacy** (`/studio`, `/monitor`, `/mode-a`) vẫn dùng CSS/cấu trúc cũ, không áp dụng đầy đủ
-  tiêu chuẩn a11y/noir của P5.
+- **Hero film strip chỉ có 1 thumbnail thật** của tập đang chạy (không có nhiều frame lịch sử).
 - **Nhãn trạng thái** đi qua `noir::status_display`; giá trị API lạ hiển thị "Chưa rõ" thay vì lộ
   mã snake_case/tiếng Anh. Một số chuỗi kỹ thuật tự do từ server (log, `detail` của bucket, thông
   báo lỗi) vẫn hiển thị nguyên văn.
+
+## 9. Trạng thái triển khai Phần 2 (2026-12-31)
+
+FIX-20…FIX-27 (`UI_POLISH_SPEC_2026.md`) đã xong trên nhánh `feat/auto-production-scheduler`.
+
+| FIX | Nội dung | Nơi |
+|---|---|---|
+| FIX-20 | Người làm giúp: task + upload + xác nhận cho scene thiếu media | `views/episode_detail.rs` |
+| FIX-21 | Tạo tập Mode A/B/C; Mode A tuỳ chọn tự chạy (`resume {approve_all:true}`) | `views/episodes.rs` |
+| FIX-22 | Chọn biến thể thumbnail/title (A/B) khi chuẩn bị/đăng YouTube | `views/schedule_noir.rs`, `views/episode_detail.rs` |
+| FIX-23 | Trợ lý AI (ACP) + Nhật ký hệ thống trong Cài đặt › Nâng cao | `views/advanced_panels.rs`, `views/settings_noir.rs` |
+| FIX-24 | Hero chỉ frame thật, bỏ trùng thời gian, trạng thái dịch vụ trung thực, chữ Anh sót | `views/overview.rs`, `views/episode_detail.rs`, `views/settings_noir.rs` |
+| FIX-25 | URL cũ → redirect noir; `/mode-a` mở sẵn hộp thoại Tạo tập | `routes.rs`, `main.rs` |
+| FIX-26 | Mobile 360: gợi ý cuộn ngang cho spine/tabs, không mất ngày/tiến độ | `styles/noir.css`, các view |
+| FIX-27 | Smoke trình duyệt 5 route + redirect + dialog + palette + skip link | `tests/e2e/test_studio_web_noir.py` |
+
+Giới hạn cố ý (ceiling) của Phần 2:
+
+- **Hero film strip** chỉ hiển thị 1 thumbnail thật (của tập đang chạy), không phải nhiều frame.
+- **Sức khoẻ service** trong Cài đặt là dựa trên cấu hình (env), không probe live.
+- **Trợ lý AI (ACP)** chưa được kiểm thử live end-to-end; smoke test chỉ mock API (không có backend).
+- **Mode B** lấy `project_id` từ tập đã nạp trong `/api/control` (project đầu tiên không rỗng);
+  danh sách rỗng → gửi `project_id` rỗng và server từ chối.

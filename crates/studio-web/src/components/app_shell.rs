@@ -1,4 +1,4 @@
-use gloo_events::EventListener;
+use gloo_events::{EventListener, EventListenerOptions};
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, HtmlInputElement, KeyboardEvent, MouseEvent};
 use yew::prelude::*;
@@ -236,7 +236,12 @@ pub fn app_shell(props: &AppShellProps) -> Html {
             let Some(window) = web_sys::window() else {
                 return Box::new(|| ()) as Box<dyn FnOnce()>;
             };
-            let listener = EventListener::new(&window, "keydown", move |e| {
+            // Non-passive so Ctrl+K can preventDefault (browser search bar).
+            let listener = EventListener::new_with_options(
+                &window,
+                "keydown",
+                EventListenerOptions::enable_prevent_default(),
+                move |e| {
                 let Some(e) = e.dyn_ref::<KeyboardEvent>() else {
                     return;
                 };
@@ -249,7 +254,8 @@ pub fn app_shell(props: &AppShellProps) -> Html {
                 } else if e.key() == "Escape" && is_open {
                     palette_open.set(false);
                 }
-            });
+            },
+            );
             Box::new(move || drop(listener)) as Box<dyn FnOnce()>
         });
     }

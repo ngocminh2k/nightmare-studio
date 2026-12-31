@@ -615,7 +615,15 @@ fn create_dialog(props: &CreateDialogProps) -> Html {
                 aria-label="Tạo tập mới"
                 onsubmit={on_submit}
                 onclick={stop.clone()}
-                onkeydown={Callback::from(|e: KeyboardEvent| e.stop_propagation())}
+                onkeydown={{
+                    let on_close = props.on_close.clone();
+                    Callback::from(move |e: KeyboardEvent| {
+                        if e.key() == "Escape" {
+                            on_close.emit(());
+                        }
+                        e.stop_propagation();
+                    })
+                }}
             >
                 <div class="ns-section-head">
                     <h2 class="ns-h2">{ "Tập mới" }</h2>
