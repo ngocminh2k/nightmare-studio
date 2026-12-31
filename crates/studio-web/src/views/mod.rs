@@ -1,3 +1,4 @@
+pub mod advanced_panels;
 pub mod channel;
 pub mod episode_detail;
 pub mod episodes;

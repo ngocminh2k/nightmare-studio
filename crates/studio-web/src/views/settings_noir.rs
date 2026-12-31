@@ -19,6 +19,7 @@ use crate::components::app_shell::AppLink;
 use crate::components::ui::noir::{Chip, ErrorNote, LoadingNote, PageHead};
 use crate::format::stamp;
 use crate::routes::Route;
+use crate::views::advanced_panels::{AcpPanel, SystemLogsPanel};
 use crate::types::{
     EditableSettingsConfig, FlowAccountsState, KillSwitchState, ModelsPayload, ModelStatusInfo,
     ProductionScheduleEntry, ProductionSchedules, Providers, SettingsPayload, Unavailable,
@@ -1891,7 +1892,27 @@ pub fn settings_noir_view() -> Html {
                     <div class="ns-set-fold-body">
                         <p class="ns-set-note">{ acp_sum.detail.clone() }</p>
                         { acp_body }
-                        <p class="ns-set-note">{ "Phiên agent chạy qua MCP ở URL trên; theo dõi job/LLM bằng log của studio-server (xem mục .env & thư mục hệ thống)." }</p>
+                        <p class="ns-set-note">{ "Phiên agent chạy qua MCP ở URL trên; theo dõi job và lời gọi LLM ở mục “Nhật ký hệ thống” bên dưới." }</p>
+                    </div>
+                </details>
+
+                <details class="ns-set-fold" open=true>
+                    <summary>
+                        <span>{ "Trợ lý AI (ACP)" }</span>
+                        <span class="ns-chev" aria-hidden="true">{ "›" }</span>
+                    </summary>
+                    <div class="ns-set-fold-body">
+                        <AcpPanel health={acp.data.clone()} health_error={AttrValue::from(acp.error.clone())} />
+                    </div>
+                </details>
+
+                <details class="ns-set-fold" open=true>
+                    <summary>
+                        <span>{ "Nhật ký hệ thống" }</span>
+                        <span class="ns-chev" aria-hidden="true">{ "›" }</span>
+                    </summary>
+                    <div class="ns-set-fold-body">
+                        <SystemLogsPanel />
                     </div>
                 </details>
 

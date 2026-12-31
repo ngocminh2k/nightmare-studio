@@ -962,3 +962,80 @@ table.ns-table thead th { font-family: var(--mono); font-size: 10.5px; letter-sp
 
 /* ---------- FIX-22: chọn biến thể ảnh bìa / tiêu đề khi phát hành ---------- */
 .ns-variant-select { width: auto; min-width: 96px; font-family: var(--sans); font-size: 11.5px; }
+
+/* ---------- FIX-23: Cài đặt › Nâng cao — Trợ lý AI (ACP) + Nhật ký hệ thống ---------- */
+.ns-adv { display: flex; flex-direction: column; gap: 12px; }
+.ns-adv-health { margin: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.ns-adv-health .ns-chip { white-space: normal; text-align: left; }
+
+.ns-acp-grid { display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.ns-acp-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ns-acp-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow-y: auto; }
+.ns-acp-sess {
+  width: 100%; text-align: left; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 9px; background: rgba(11, 10, 13, 0.5);
+  color: var(--paper); cursor: pointer; font-family: var(--sans); font-size: 12px;
+}
+.ns-acp-sess:hover { border-color: var(--line2); background: var(--ink3); }
+.ns-acp-sess.ns-on { border-color: rgba(229, 86, 59, 0.45); background: var(--ember-soft); }
+.ns-acp-sess b { font-weight: 600; overflow-wrap: anywhere; }
+.ns-acp-sess-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.ns-acp-sess-meta time { font-family: var(--mono); font-size: 10px; color: var(--dim); }
+.ns-acp-create { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
+.ns-acp-create .ns-p-select { width: 100%; max-width: none; }
+
+.ns-acp-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.ns-acp-head b { font-size: 13px; overflow-wrap: anywhere; }
+.ns-acp-head-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ns-acp-stream {
+  display: flex; flex-direction: column; gap: 8px; min-height: 120px; max-height: 360px; overflow-y: auto;
+  padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: rgba(11, 10, 13, 0.55);
+}
+.ns-acp-empty { margin: 0; font-size: 11.5px; color: var(--muted); }
+.ns-acp-msg { padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--ink2); max-width: 100%; }
+.ns-acp-msg.user { border-color: rgba(127, 169, 201, 0.35); background: var(--steel-soft); }
+.ns-acp-msg.assistant { border-color: rgba(229, 86, 59, 0.28); background: rgba(229, 86, 59, 0.06); }
+.ns-acp-msg.tool { border-color: var(--line2); background: rgba(242, 233, 220, 0.03); }
+.ns-acp-msg.system { border-color: rgba(229, 86, 59, 0.45); background: var(--ember-soft); }
+.ns-acp-role { font-family: var(--mono); font-size: 9px; letter-spacing: .14em; text-transform: uppercase; color: var(--dim); margin-bottom: 3px; }
+.ns-acp-msg.user .ns-acp-role { color: var(--steel); }
+.ns-acp-msg.assistant .ns-acp-role { color: var(--ember2); }
+.ns-acp-msg.tool .ns-acp-role { color: var(--muted); }
+.ns-acp-msg.system .ns-acp-role { color: #FFB4A4; }
+.ns-acp-text { font-size: 12.5px; line-height: 1.5; color: var(--paper); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ns-acp-msg.tool .ns-acp-text { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.ns-acp-thought { font-size: 11px; color: var(--dim); border-left: 2px solid var(--line2); padding-left: 8px; }
+.ns-acp-thought summary { cursor: pointer; font-family: var(--mono); font-size: 10px; color: var(--dim); }
+.ns-acp-thought p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); }
+
+.ns-acp-perm { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(226, 166, 76, 0.45); background: var(--gold-soft); }
+.ns-acp-perm strong { font-size: 12px; color: #F3CC8B; }
+.ns-acp-perm-body { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--paper); overflow-wrap: anywhere; }
+.ns-acp-perm-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.ns-acp-composer { display: flex; flex-direction: column; gap: 6px; }
+.ns-acp-textarea { resize: vertical; min-height: 54px; font-family: var(--sans); font-size: 12.5px; line-height: 1.45; }
+.ns-acp-composer-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+.ns-adv-block { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
+.ns-adv-block:first-of-type { border-top: 0; padding-top: 0; }
+.ns-adv-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.ns-adv-row { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: rgba(11, 10, 13, 0.5); }
+.ns-adv-row-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.ns-adv-main { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; font-size: 12.5px; color: var(--paper); }
+.ns-adv-main b { font-weight: 600; }
+.ns-adv-sub { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.ns-adv-side { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ns-adv-time { font-family: var(--mono); font-size: 10px; color: var(--dim); white-space: nowrap; }
+.ns-adv-prog { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+.ns-adv-err { margin: 0; font-size: 11px; color: #FFB4A4; overflow-wrap: anywhere; line-height: 1.4; }
+.ns-adv-row .ns-bar { height: 3px; }
+.ns-adv-pick { border-top: 0; padding: 0; max-width: 520px; }
+.ns-adv-tablewrap { overflow-x: auto; }
+.ns-nowrap { white-space: nowrap; }
+.ns-num { font-family: var(--mono); font-size: 11.5px; white-space: nowrap; }
+
+@media (max-width: 860px) {
+  .ns-acp-grid { grid-template-columns: minmax(0, 1fr); }
+  .ns-acp-stream { max-height: 300px; }
+}
