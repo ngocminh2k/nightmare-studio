@@ -372,8 +372,8 @@ fn service_rows(providers: &Providers, flow: Option<&FlowAccountsState>) -> Vec<
             port: "8100",
             name: "flowkit",
             detail: match &flow_account {
-                Some(acc) => format!("Chrome CDP 9222 · 1 instance · tài khoản #{acc}"),
-                None => "Chrome CDP 9222 · 1 instance".to_string(),
+                Some(acc) => format!("Chrome CDP 9222 · 1 instance · tài khoản #{acc} · cấu hình trong .env"),
+                None => "Chrome CDP 9222 · 1 instance · cấu hình trong .env".to_string(),
             },
             configured: Some(flow_configured),
             state: service_state(Some(flow_configured)),
@@ -381,21 +381,21 @@ fn service_rows(providers: &Providers, flow: Option<&FlowAccountsState>) -> Vec<
         ServiceRow {
             port: "3900",
             name: "VoiceStudio / OmniVoice",
-            detail: "CUDA local · GPU 4 GB VRAM".to_string(),
+            detail: "CUDA local · GPU 4 GB VRAM · cấu hình trong .env".to_string(),
             configured: audio_configured,
             state: service_state(audio_configured),
         },
         ServiceRow {
             port: "18610",
             name: "muse2api",
-            detail: "LLM + Ảnh + Video gateway".to_string(),
+            detail: "LLM + Ảnh + Video gateway · cấu hình trong .env".to_string(),
             configured: muse_configured,
             state: service_state(muse_configured),
         },
         ServiceRow {
             port: "20128",
             name: "9Router",
-            detail: "Đường produce cũ · không bắt buộc".to_string(),
+            detail: "Đường produce cũ · không bắt buộc · cấu hình trong .env".to_string(),
             configured: router_configured,
             state: service_state(router_configured),
         },
@@ -454,7 +454,7 @@ fn oauth_summary(status: Option<&YouTubeOAuthStatus>) -> OauthSummary {
         (
             "muted",
             "Chưa kết nối",
-            "Chưa có Refresh Token — bấm Kết nối để đăng nhập.".to_string(),
+            "Chưa có mã làm mới (refresh token) — bấm Kết nối để đăng nhập.".to_string(),
         )
     };
     OauthSummary {
@@ -1563,11 +1563,11 @@ pub fn settings_noir_view() -> Html {
                                     <b class="ns-kv-wrap">{ s.channel_title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "—".to_string()) }</b>
                                 </li>
                                 <li>
-                                    <span>{ "Channel ID" }</span>
+                                    <span>{ "Mã kênh (Channel ID)" }</span>
                                     <b class="ns-kv-wrap">{ s.channel_id.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "—".to_string()) }</b>
                                 </li>
                                 <li>
-                                    <span>{ "Callback URI" }</span>
+                                    <span>{ "Địa chỉ gọi lại (Callback URI)" }</span>
                                     <b class="ns-kv-wrap">{ or_dash(&s.redirect_uri) }</b>
                                 </li>
                                 <li><span>{ "Kiểm tra lúc" }</span><b>{ stamp(s.last_verified_at.as_deref()) }</b></li>
@@ -1649,7 +1649,7 @@ pub fn settings_noir_view() -> Html {
                         <li><span>{ "Giờ đăng (giờ VN)" }</span><b>{ format!("{:02}:00", ro_cfg.publish_hour_vn) }</b></li>
                     </ul>
                     <p class="ns-set-svc-note">
-                        { "Chỉ đọc. Bật/tắt đăng tự động sửa ở tab Ngân sách; chế độ provider đọc từ cấu hình máy chủ." }
+                        { "Chỉ đọc. Bật/tắt đăng tự động sửa ở tab Ngân sách; chế độ nhà cung cấp đọc từ cấu hình máy chủ." }
                     </p>
                 </section>
             </div>
@@ -1831,7 +1831,7 @@ pub fn settings_noir_view() -> Html {
                         </li>
                         <li><span>{ "Phiên đang chạy" }</span><b>{ h.active_sessions.to_string() }</b></li>
                         <li>
-                            <span>{ "MCP URL" }</span>
+                            <span>{ "Địa chỉ MCP" }</span>
                             <b class="ns-kv-wrap">{ or_dash(&h.mcp_url) }</b>
                         </li>
                     </ul>
@@ -1844,7 +1844,7 @@ pub fn settings_noir_view() -> Html {
                             </div>
                         }
                     } else { html! {} }}
-                    <div class="ns-grp-label">{ format!("Agent phát hiện ({})", h.agents_discovered.len()) }</div>
+                    <div class="ns-grp-label">{ format!("Trợ lý phát hiện ({})", h.agents_discovered.len()) }</div>
                     { if h.agents_discovered.is_empty() {
                         html! { <p class="ns-set-note">{ "Chưa phát hiện agent nào." }</p> }
                     } else {
@@ -1861,7 +1861,7 @@ pub fn settings_noir_view() -> Html {
             None if acp.loading => html! { <LoadingNote /> },
             None => html! {
                 <p class="ns-set-warn">
-                    { if acp.error.is_empty() { "Chưa đọc được trạng thái Agent Runtime.".to_string() } else { acp.error.clone() } }
+                    { if acp.error.is_empty() { "Chưa đọc được trạng thái Trợ lý AI.".to_string() } else { acp.error.clone() } }
                 </p>
             },
         };
@@ -1871,7 +1871,7 @@ pub fn settings_noir_view() -> Html {
                 <ul class="ns-kv">
                     <li><span>{ "Cơ sở dữ liệu" }</span><b class="ns-kv-wrap">{ or_dash(&sys.database_path) }</b></li>
                     <li><span>{ "Thư mục xuất" }</span><b class="ns-kv-wrap">{ or_dash(&sys.output_root) }</b></li>
-                    <li><span>{ "Log" }</span><b class="ns-kv-wrap">{ or_dash(&sys.log_files) }</b></li>
+                    <li><span>{ "Tệp nhật ký" }</span><b class="ns-kv-wrap">{ or_dash(&sys.log_files) }</b></li>
                 </ul>
             },
             None => html! { <p class="ns-set-note">{ "Chưa đọc được thông tin hệ thống." }</p> },
@@ -1886,7 +1886,7 @@ pub fn settings_noir_view() -> Html {
 
                 <details class="ns-set-fold">
                     <summary>
-                        <span>{ "Agent Runtime (ACP)" }</span>
+                        <span>{ "Trợ lý AI (ACP)" }</span>
                         <span class="ns-chev" aria-hidden="true">{ "›" }</span>
                     </summary>
                     <div class="ns-set-fold-body">

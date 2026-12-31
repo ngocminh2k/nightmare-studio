@@ -628,26 +628,29 @@ pub fn overview_view() -> Html {
 
                 { if !timeline.is_empty() {
                     html! {
-                        <div class="ns-spine-wrap">
-                            <ol class="ns-spine">
-                                { for timeline.iter().map(|st| {
-                                    let cls = classes!("ns-step", stage_class(&st.state));
-                                    let label = stage_label(&st.step, st.label.as_deref());
-                                    let sub = if stage_class(&st.state) == "ns-blocked" && quota_block {
-                                        "chờ quota"
-                                    } else {
-                                        stage_sub(&st.state)
-                                    };
-                                    html! {
-                                        <li key={st.step.clone()} class={cls}>
-                                            <span class="ns-node"></span>
-                                            <span class="ns-st-name">{ label }</span>
-                                            <span class="ns-st-sub">{ sub }</span>
-                                        </li>
-                                    }
-                                })}
-                            </ol>
-                        </div>
+                        <>
+                            <div class="ns-spine-wrap">
+                                <ol class="ns-spine">
+                                    { for timeline.iter().map(|st| {
+                                        let cls = classes!("ns-step", stage_class(&st.state));
+                                        let label = stage_label(&st.step, st.label.as_deref());
+                                        let sub = if stage_class(&st.state) == "ns-blocked" && quota_block {
+                                            "chờ quota"
+                                        } else {
+                                            stage_sub(&st.state)
+                                        };
+                                        html! {
+                                            <li key={st.step.clone()} class={cls}>
+                                                <span class="ns-node"></span>
+                                                <span class="ns-st-name">{ label }</span>
+                                                <span class="ns-st-sub">{ sub }</span>
+                                            </li>
+                                        }
+                                    })}
+                                </ol>
+                            </div>
+                            <span class="ns-swipe-hint" aria-hidden="true">{ "vuốt ngang →" }</span>
+                        </>
                     }
                 } else {
                     html! {}
@@ -686,29 +689,18 @@ pub fn overview_view() -> Html {
                     }}
                 </div>
 
-                <div class="ns-strip" aria-hidden="true">
-                    { for (0..5).map(|i| {
-                        let cls = match i {
-                            0 => "ns-frame",
-                            1 => "ns-frame ns-f2",
-                            2 => "ns-frame ns-f3",
-                            3 => "ns-frame ns-f4",
-                            _ => "ns-frame ns-f5",
-                        };
-                        match thumb.as_ref().filter(|_| i == 0) {
-                            Some(url) => html! {
-                                <div class={cls}>
-                                    <img
-                                        src={url.clone()}
-                                        alt=""
-                                        style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover"
-                                    />
-                                </div>
-                            },
-                            None => html! { <div class={cls}></div> },
-                        }
-                    })}
-                </div>
+                { if let Some(url) = thumb {
+                    // FIX-24: chỉ khung hình thật từ payload; không dựng placeholder giả.
+                    html! {
+                        <div class="ns-strip ns-strip-real">
+                            <div class="ns-frame ns-has-img">
+                                <img src={url} alt="" />
+                            </div>
+                        </div>
+                    }
+                } else {
+                    html! {}
+                }}
 
                 <div class="ns-actions">
                     <AppLink route={Route::EpisodeDetail { id: cur.id.clone() }} class="ns-btn ns-primary">

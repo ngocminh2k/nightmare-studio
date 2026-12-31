@@ -1039,3 +1039,26 @@ table.ns-table thead th { font-family: var(--mono); font-size: 10.5px; letter-sp
   .ns-acp-grid { grid-template-columns: minmax(0, 1fr); }
   .ns-acp-stream { max-height: 300px; }
 }
+
+/* ---------- FIX-24: hero film strip chỉ khung hình thật ---------- */
+.ns-strip-real .ns-frame { aspect-ratio: 16 / 6; max-height: 190px; }
+.ns-strip-real .ns-frame > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+
+/* ---------- FIX-26: mobile 360 — gợi ý cuộn ngang + giữ ngày/tiến độ ---------- */
+.ns-swipe-hint { display: none; }
+@media (max-width: 480px) {
+  .ns-spine-wrap, .ns-tabs2, .ns-wide-tabs {
+    -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 26px), transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 26px), transparent 100%);
+  }
+  .ns-swipe-hint {
+    display: block; margin: 5px 2px 0; font-family: var(--mono); font-size: 9.5px;
+    letter-spacing: .08em; color: var(--dim); text-align: right;
+  }
+}
+@media (max-width: 560px) {
+  .ns-t-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 6px; }
+  .ns-t-row .ns-c-mode { display: none; }
+  .ns-t-row .ns-c-prog { display: flex; }
+  .ns-t-row .ns-c-date { display: block; }
+}

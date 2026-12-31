@@ -419,6 +419,19 @@ fn time_label(iso: &str, offset_min: i64) -> String {
     format!("{} {}", hhmm_local(epoch, offset_min), ddmm_local(epoch, offset_min))
 }
 
+/// FIX-24: nhãn "cập nhật" duy nhất trong đầu màn chi tiết tập (`hh:mm dd/mm`, giờ địa phương).
+fn updated_label(updated: &str, offset_min: i64) -> String {
+    if updated.trim().is_empty() {
+        return "—".to_string();
+    }
+    let label = time_label(updated, offset_min);
+    if label == "—" {
+        "—".to_string()
+    } else {
+        format!("cập nhật {label}")
+    }
+}
+
 fn format_duration(secs: f64) -> String {
     if !secs.is_finite() || secs < 0.0 {
         return "—".to_string();
@@ -1647,14 +1660,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
     };
 
     // ── header + tabs ───────────────────────────────────────────────────────
-    let updated_eyebrow = parse_iso_epoch_secs(&updated)
-        .map(|e| format!("cập nhật {} {}", hhmm_local(e, off), ddmm_local(e, off)))
-        .unwrap_or_default();
-    let updated_chip = if updated.is_empty() {
-        "—".to_string()
-    } else {
-        format!("cập nhật {}", date_dmy(&updated, off))
-    };
+    let updated_chip = updated_label(&updated, off);
 
     let mut cta: Vec<Html> = Vec::new();
     if resumable_status(&status) {
@@ -1747,14 +1753,17 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
         .filter(|s| s.total_scenes > 0)
         .map(|s| (s.total_scenes.saturating_sub(s.missing_video_count), s.total_scenes));
     let tabs_html = html! {
-        <nav class="ns-tabs2" role="tablist" aria-label="Mục của tập">
-            { tab_anchor(Tab::Overview, active_tab, None, &on_pick) }
-            { tab_anchor(Tab::Storyboard, active_tab, sb_total.map(|n| format_vn_int(n as usize)), &on_pick) }
-            { tab_anchor(Tab::Images, active_tab, sb_total.map(|n| format_vn_int(n as usize)), &on_pick) }
-            { tab_anchor(Tab::Video, active_tab, sb_video.map(|(d, t)| format!("{d}/{t}")), &on_pick) }
-            { tab_anchor(Tab::Voice, active_tab, None, &on_pick) }
-            { tab_anchor(Tab::Qc, active_tab, qc_overall.map(|s| format!("{s:.1}")), &on_pick) }
-        </nav>
+        <>
+            <nav class="ns-tabs2" role="tablist" aria-label="Mục của tập">
+                { tab_anchor(Tab::Overview, active_tab, None, &on_pick) }
+                { tab_anchor(Tab::Storyboard, active_tab, sb_total.map(|n| format_vn_int(n as usize)), &on_pick) }
+                { tab_anchor(Tab::Images, active_tab, sb_total.map(|n| format_vn_int(n as usize)), &on_pick) }
+                { tab_anchor(Tab::Video, active_tab, sb_video.map(|(d, t)| format!("{d}/{t}")), &on_pick) }
+                { tab_anchor(Tab::Voice, active_tab, None, &on_pick) }
+                { tab_anchor(Tab::Qc, active_tab, qc_overall.map(|s| format!("{s:.1}")), &on_pick) }
+            </nav>
+            <span class="ns-swipe-hint" aria-hidden="true">{ "vuốt ngang →" }</span>
+        </>
     };
 
     // ── tab: Tổng quan ──────────────────────────────────────────────────────
@@ -1763,17 +1772,20 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
         steps[0].1 = format!("{} từ", format_vn_int(script_words));
     }
     let spine = html! {
-        <div class="ns-spine-wrap">
-            <ol class="ns-spine">
-                { for steps.iter().map(|(name, sub, state)| html! {
-                    <li key={*name} class={classes!("ns-step", state.class())}>
-                        <span class="ns-node" aria-hidden="true"></span>
-                        <span class="ns-st-name">{ *name }</span>
-                        <span class="ns-st-sub">{ sub.clone() }</span>
-                    </li>
-                })}
-            </ol>
-        </div>
+        <>
+            <div class="ns-spine-wrap">
+                <ol class="ns-spine">
+                    { for steps.iter().map(|(name, sub, state)| html! {
+                        <li key={*name} class={classes!("ns-step", state.class())}>
+                            <span class="ns-node" aria-hidden="true"></span>
+                            <span class="ns-st-name">{ *name }</span>
+                            <span class="ns-st-sub">{ sub.clone() }</span>
+                        </li>
+                    })}
+                </ol>
+            </div>
+            <span class="ns-swipe-hint" aria-hidden="true">{ "vuốt ngang →" }</span>
+        </>
     };
     let mut meta: Vec<Html> = Vec::new();
     if let Some(s) = sb_data.filter(|s| s.total_scenes > 0) {
@@ -1803,7 +1815,6 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
         <section class="ns-card ns-card-pad">
             <div class="ns-section-head">
                 <h2 class="ns-h2">{ "Tiến trình" }</h2>
-                { if updated_eyebrow.is_empty() { html! {} } else { html! { <span class="ns-eyebrow">{ updated_eyebrow.clone() }</span> } } }
             </div>
             { spine }
             { if meta.is_empty() { html! {} } else { html! { <div class="ns-hero-meta">{ for meta }</div> } } }
@@ -2268,7 +2279,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                     Some(list) => html! {
                         <section class="ns-card ns-card-pad">
                             <div class="ns-section-head">
-                                <h2 class="ns-h2">{ "Checkpoint sau khi đăng" }</h2>
+                                <h2 class="ns-h2">{ "Mốc kiểm tra sau khi đăng" }</h2>
                                 <span class="ns-eyebrow">{ format!("{} mốc", list.len()) }</span>
                             </div>
                             <ul class="ns-log">
@@ -2478,7 +2489,6 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                     { kv_row("Thời lượng", duration.map(format_duration).unwrap_or_else(|| "—".to_string()), None) }
                     { kv_row("QC điểm", qc_overall.map(|s| format!("{s:.1}/10")).unwrap_or_else(|| "—".to_string()), qc_overall.map(|s| if s >= 8.0 { "ns-good" } else { "ns-warn" })) }
                     { kv_row("Chi phí", format_cost(cost), None) }
-                    { kv_row("Cập nhật", if updated.is_empty() { "—".to_string() } else { date_dmy(&updated, off) }, None) }
                     { if let Some(text) = &human_blocker {
                         html! {
                             <li>
@@ -2668,6 +2678,9 @@ mod tests {
         assert_eq!(date_dmy("2026-12-30T17:32:18Z", 0), "30/12/2026");
         assert_eq!(date_dmy("", 420), "—");
         assert_eq!(time_label("2026-12-30T17:32:18Z", 420), "00:32 31/12");
+        assert_eq!(updated_label("2026-12-30T17:32:18Z", 420), "cập nhật 00:32 31/12");
+        assert_eq!(updated_label("", 420), "—");
+        assert_eq!(updated_label("không-phải-iso", 420), "—");
         assert_eq!(format_cost(Some(0.034)), "$0.03");
         assert_eq!(format_cost(Some(1.5)), "$1.50");
         assert_eq!(format_cost(None), "—");

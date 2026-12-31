@@ -1379,15 +1379,18 @@ pub fn channel_view() -> Html {
         None
     };
     let tabs = html! {
-        <div class="ns-wide-tabs" role="tablist" aria-label="Khu vực kênh">
-            { for Tab::ALL.iter().map(|t| tab_link(
-                *t,
-                tab,
-                &pid,
-                if *t == Tab::Library { lib_count } else { None },
-                navigator.clone(),
-            )) }
-        </div>
+        <>
+            <div class="ns-wide-tabs" role="tablist" aria-label="Khu vực kênh">
+                { for Tab::ALL.iter().map(|t| tab_link(
+                    *t,
+                    tab,
+                    &pid,
+                    if *t == Tab::Library { lib_count } else { None },
+                    navigator.clone(),
+                )) }
+            </div>
+            <span class="ns-swipe-hint" aria-hidden="true">{ "vuốt ngang →" }</span>
+        </>
     };
 
     let mut errs: Vec<String> = Vec::new();
@@ -2154,7 +2157,7 @@ fn render_library(data: &LibraryPayload, off: i64) -> Html {
                     <div class="ns-row ns-tpl-row ns-head" role="row">
                         <span>{ "Mẫu" }</span>
                         <span class="ns-c-kind">{ "Loại" }</span>
-                        <span class="ns-tpl-ph">{ "Placeholder" }</span>
+                        <span class="ns-tpl-ph">{ "Chỗ trống" }</span>
                     </div>
                     { for templates.iter().map(|tpl| html! {
                         <div class="ns-row ns-tpl-row" role="row" key={tpl.template.clone()}>

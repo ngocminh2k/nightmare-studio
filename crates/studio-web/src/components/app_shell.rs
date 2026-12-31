@@ -209,7 +209,14 @@ fn active_nav(route: &Route) -> Option<Route> {
         Route::Schedule => Some(Route::Schedule),
         Route::Channel => Some(Route::Channel),
         Route::Settings => Some(Route::Settings),
-        Route::NotFound => None,
+        Route::LegacyBible
+        | Route::LegacyLibrary
+        | Route::LegacyAnalytics
+        | Route::LegacyReview
+        | Route::LegacyStudio
+        | Route::LegacyMonitor
+        | Route::LegacyModeA
+        | Route::NotFound => None,
     }
 }
 

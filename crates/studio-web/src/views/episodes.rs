@@ -9,7 +9,7 @@ use serde_json::Value;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement, KeyboardEvent, MouseEvent};
 use yew::prelude::*;
-use yew_router::prelude::use_navigator;
+use yew_router::prelude::{use_navigator, Navigator};
 
 use crate::api::{post_json, use_query_param, use_resource};
 use crate::components::app_shell::AppLink;
@@ -361,6 +361,42 @@ struct AutoRunBody {
 }
 
 /// Project hiện tại suy từ danh sách tập (server tạo tập cần project tồn tại).
+/// FIX-25: `?taomoi=1` mở hộp thoại Tập mới.
+pub(crate) fn wants_create_dialog(param: &str) -> bool {
+    param.trim() == "1"
+}
+
+/// Hộp thoại Tập mới (dựng được cả khi `/api/control` chưa trả về — vd. mở `/mode-a` lúc API chậm).
+fn create_dialog_html(
+    create_open: &UseStateHandle<bool>,
+    refresh: Callback<()>,
+    navigator: Option<Navigator>,
+    default_mode: CreateMode,
+    project_id: String,
+) -> Html {
+    if !**create_open {
+        return html! {};
+    }
+    let on_close = {
+        let create_open = create_open.clone();
+        Callback::from(move |_: ()| create_open.set(false))
+    };
+    let on_created = {
+        let create_open = create_open.clone();
+        Callback::from(move |ep: CreatedEpisode| {
+            create_open.set(false);
+            refresh.emit(());
+            if let Some(nav) = navigator.clone() {
+                if !ep.id.is_empty() {
+                    nav.push(&Route::EpisodeDetail { id: ep.id.clone() });
+                }
+            }
+            let _ = ep.title;
+        })
+    };
+    html! { <CreateDialog on_close={on_close} on_created={on_created} {default_mode} {project_id} /> }
+}
+
 pub(crate) fn current_project_id(episodes: &[crate::types::EpisodeBrief]) -> String {
     episodes
         .iter()
@@ -663,6 +699,7 @@ pub fn episodes_view() -> Html {
     let navigator = use_navigator();
     let q_status = use_query_param("trangthai");
     let q_mode = use_query_param("mode");
+    let q_create = use_query_param("taomoi");
 
     let status_filter = use_state(|| StatusFilter::from_param(&q_status));
     let mode_filter = use_state(|| ModeFilter::from_param(&q_mode));
@@ -692,18 +729,43 @@ pub fn episodes_view() -> Html {
             }
         });
     }
+    // FIX-25: `/mode-a` → `/episodes?taomoi=1` tự mở hộp thoại Tập mới (một lần theo giá trị param).
+    {
+        let create_open = create_open.clone();
+        use_effect_with(q_create.clone(), move |q| {
+            if wants_create_dialog(q) && !*create_open {
+                create_open.set(true);
+            }
+        });
+    }
 
     let error_note = if control.error.is_empty() {
         html! {}
     } else {
         html! { <ErrorNote message={AttrValue::from(control.error.clone())} /> }
     };
+    let default_mode = default_create_mode(
+        &schedule
+            .data
+            .as_ref()
+            .and_then(|s| s.automation.as_ref())
+            .map(|a| a.modes.as_slice())
+            .unwrap_or(&[]),
+    );
 
     let Some(cdata) = control.data.as_ref() else {
+        let dialog = create_dialog_html(
+            &create_open,
+            control.refresh.clone(),
+            navigator.clone(),
+            default_mode,
+            String::new(),
+        );
         return html! {
             <>
                 { error_note }
                 { if control.loading { html! { <LoadingNote /> } } else { html! {} }}
+                { dialog }
             </>
         };
     };
@@ -735,39 +797,13 @@ pub fn episodes_view() -> Html {
             </button>
         </PageHead>
     };
-    let dialog = if *create_open {
-        let on_close = {
-            let create_open = create_open.clone();
-            Callback::from(move |_: ()| create_open.set(false))
-        };
-        let on_created = {
-            let create_open = create_open.clone();
-            let refresh = control.refresh.clone();
-            let navigator = navigator.clone();
-            Callback::from(move |ep: CreatedEpisode| {
-                create_open.set(false);
-                refresh.emit(());
-                if let Some(nav) = navigator.clone() {
-                    if !ep.id.is_empty() {
-                        nav.push(&Route::EpisodeDetail { id: ep.id.clone() });
-                    }
-                }
-                let _ = ep.title;
-            })
-        };
-        let default_mode = default_create_mode(
-            &schedule
-                .data
-                .as_ref()
-                .and_then(|s| s.automation.as_ref())
-                .map(|a| a.modes.as_slice())
-                .unwrap_or(&[]),
-        );
-        let project_id = current_project_id(episodes);
-        html! { <CreateDialog on_close={on_close} on_created={on_created} default_mode={default_mode} {project_id} /> }
-    } else {
-        html! {}
-    };
+    let dialog = create_dialog_html(
+        &create_open,
+        control.refresh.clone(),
+        navigator.clone(),
+        default_mode,
+        current_project_id(episodes),
+    );
 
     if episodes.is_empty() {
         return html! {
@@ -913,7 +949,7 @@ pub fn episodes_view() -> Html {
                     <b title={ep.title.clone()}>{ ep.title.clone() }</b>
                     <span>{ format!("{} · {}", short_id(&ep.id), mode_txt) }</span>
                 </span>
-                <span>
+                <span class="ns-c-mode">
                     <Chip tone={AttrValue::from(tone)}>{ chip_label }</Chip>
                 </span>
                 <span>
@@ -957,7 +993,7 @@ pub fn episodes_view() -> Html {
                 <div class="ns-table" role="table" aria-label="Danh sách tập">
                     <div class="ns-t-row ns-head" role="row">
                         <span>{ "Tập" }</span>
-                        <span>{ "Mode" }</span>
+                        <span class="ns-c-mode">{ "Mode" }</span>
                         <span>{ "Trạng thái" }</span>
                         <span class="ns-c-prog">{ "Tiến độ" }</span>
                         <span class="ns-c-date" style="text-align:right">{ "Ngày" }</span>
@@ -1086,6 +1122,15 @@ mod tests {
         assert_eq!(ModeFilter::from_param("GEMINI"), ModeFilter::Gemini);
         assert_eq!(ModeFilter::from_param(""), ModeFilter::All);
         assert_eq!(ModeFilter::from_param("other"), ModeFilter::All);
+    }
+
+    #[test]
+    fn taomoi_query_opens_create_dialog() {
+        assert!(wants_create_dialog("1"));
+        assert!(wants_create_dialog(" 1 "));
+        assert!(!wants_create_dialog(""));
+        assert!(!wants_create_dialog("0"));
+        assert!(!wants_create_dialog("true"));
     }
 
     #[test]
