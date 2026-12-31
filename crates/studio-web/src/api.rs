@@ -80,6 +80,21 @@ pub async fn post_empty_json<T: DeserializeOwned>(path: &str) -> Result<T, Strin
     parse_response(response).await
 }
 
+/// POST multipart `FormData`. Never sets Content-Type — the browser adds the boundary.
+pub async fn post_form<T: DeserializeOwned>(
+    path: &str,
+    form: web_sys::FormData,
+) -> Result<T, String> {
+    let response = Request::post(&api_path(path))
+        .cache(RequestCache::NoStore)
+        .body(form)
+        .map_err(|err| format!("Không tạo được yêu cầu HTTP: {err}"))?
+        .send()
+        .await
+        .map_err(|err| format!("Không gọi được API: {err}"))?;
+    parse_response(response).await
+}
+
 pub async fn post_json<B: Serialize, T: DeserializeOwned>(
     path: &str,
     body: &B,

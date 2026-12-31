@@ -766,6 +766,8 @@ pub fn schedule_noir_view() -> Html {
     let notice = use_state(String::new);
     let action_error = use_state(String::new);
     let privacy = use_state(HashMap::<String, String>::new);
+    let thumb_variant = use_state(HashMap::<String, String>::new);
+    let title_variant = use_state(HashMap::<String, String>::new);
     let show_all = use_state(HashMap::<String, bool>::new);
 
     let Some(env) = schedule.data.clone() else {
@@ -1140,6 +1142,8 @@ pub fn schedule_noir_view() -> Html {
         let action_error = action_error.clone();
         let refresh = refresh.clone();
         let privacy = privacy.clone();
+        let thumb_variant = thumb_variant.clone();
+        let title_variant = title_variant.clone();
         Callback::from(move |episode_id: String| {
             if !item_busy.is_empty() {
                 return;
@@ -1148,6 +1152,14 @@ pub fn schedule_noir_view() -> Html {
                 .get(&episode_id)
                 .cloned()
                 .unwrap_or_else(|| "private".to_string());
+            let thumb_val = thumb_variant
+                .get(&episode_id)
+                .cloned()
+                .unwrap_or_else(|| "a".to_string());
+            let title_val = title_variant
+                .get(&episode_id)
+                .cloned()
+                .unwrap_or_else(|| "a".to_string());
             item_busy.set(format!("pub:{episode_id}"));
             notice.set(String::new());
             action_error.set(String::new());
@@ -1157,8 +1169,8 @@ pub fn schedule_noir_view() -> Html {
             let refresh = refresh.clone();
             spawn_local(async move {
                 let body = PublishBody {
-                    thumbnail_variant: "a".to_string(),
-                    title_variant: "a".to_string(),
+                    thumbnail_variant: thumb_val.clone(),
+                    title_variant: title_val.clone(),
                     privacy: privacy_val.clone(),
                     schedule_vn_hour: publish_hour,
                 };
@@ -1719,6 +1731,31 @@ pub fn schedule_noir_view() -> Html {
                                         let id = item.id.clone();
                                         Callback::from(move |_: MouseEvent| cb.emit(id.clone()))
                                     };
+                                    // FIX-22: biến thể ảnh bìa / tiêu đề (A/B) cho từng tập.
+                                    let thumb_sel = thumb_variant.get(&item.id).cloned().unwrap_or_else(|| "a".to_string());
+                                    let title_sel = title_variant.get(&item.id).cloned().unwrap_or_else(|| "a".to_string());
+                                    let on_thumb_change = {
+                                        let thumb_variant = thumb_variant.clone();
+                                        let id = item.id.clone();
+                                        Callback::from(move |e: Event| {
+                                            if let Some(sel) = e.target_dyn_into::<web_sys::HtmlSelectElement>() {
+                                                let mut next = (*thumb_variant).clone();
+                                                next.insert(id.clone(), sel.value());
+                                                thumb_variant.set(next);
+                                            }
+                                        })
+                                    };
+                                    let on_title_change = {
+                                        let title_variant = title_variant.clone();
+                                        let id = item.id.clone();
+                                        Callback::from(move |e: Event| {
+                                            if let Some(sel) = e.target_dyn_into::<web_sys::HtmlSelectElement>() {
+                                                let mut next = (*title_variant).clone();
+                                                next.insert(id.clone(), sel.value());
+                                                title_variant.set(next);
+                                            }
+                                        })
+                                    };
                                     let prep_label = if prep_busy {
                                         "Đang tạo gói…"
                                     } else if has_pkg {
@@ -1755,6 +1792,24 @@ pub fn schedule_noir_view() -> Html {
                                                 <option value="private" selected={sel_privacy == "private"}>{ format!("Hẹn giờ {publish_hour:02}:00") }</option>
                                                 <option value="public" selected={sel_privacy == "public"}>{ "Công khai ngay" }</option>
                                                 <option value="unlisted" selected={sel_privacy == "unlisted"}>{ "Không công khai" }</option>
+                                            </select>
+                                            <select
+                                                class="ns-b-select"
+                                                aria-label="Biến thể ảnh bìa (A/B)"
+                                                value={thumb_sel.clone()}
+                                                onchange={on_thumb_change}
+                                            >
+                                                <option value="a" selected={thumb_sel == "a"}>{ "Ảnh bìa A" }</option>
+                                                <option value="b" selected={thumb_sel == "b"}>{ "Ảnh bìa B" }</option>
+                                            </select>
+                                            <select
+                                                class="ns-b-select"
+                                                aria-label="Biến thể tiêu đề (A/B)"
+                                                value={title_sel.clone()}
+                                                onchange={on_title_change}
+                                            >
+                                                <option value="a" selected={title_sel == "a"}>{ "Tiêu đề A" }</option>
+                                                <option value="b" selected={title_sel == "b"}>{ "Tiêu đề B" }</option>
                                             </select>
                                             <button
                                                 type="button"

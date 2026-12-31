@@ -155,3 +155,26 @@ Nguyên tắc giữ nguyên: tiếng Việt trên mặt tiền, không lộ tên
   - Số đếm Tổng quan khớp trang Tập và cộng đúng.
   - Không còn nút nguy hiểm đứng ngang hàng nút chính; tiến độ không bị cắt.
 - Không gọi API ghi (PUT/POST/DELETE) trong lúc kiểm tra UI.
+
+---
+
+## Phần 2 — Hoàn thiện sau P1/P2 (2026-12-31)
+
+Nguyên tắc: **manual không phải chế độ chính**. Con người chỉ *giúp đỡ* phần mềm (bơm ảnh/video cho
+scene lỗi cứng); pipeline tự chạy tiếp, không dừng chờ người, không có "mode thủ công" trên mặt tiền.
+
+- **FIX-20 Người làm giúp (episode detail)**: scene thiếu media có nút "Nhờ người làm giúp" → tạo task
+  (`POST episodes/{id}/mode-a-manual/scenes/{n}`) → upload file (`POST .../{task_id}/upload`, multipart
+  `role` + `file`) → xác nhận (`POST .../{task_id}/confirm`) → làm mới storyboard. Nhãn "Cần người giúp"
+  thay "Cần thủ công"; không chặn CTA tự chạy. Nêu rõ "phần mềm vẫn tự chạy tiếp".
+- **FIX-21 Tạo tập**: thêm Mode B (code) bên cạnh Mode A/C; Mode A có tuỳ chọn chạy tự động ngay
+  (`resume {approve_all:true}`).
+- **FIX-22 Lịch & Chi tiết tập**: chọn biến thể thumbnail/title (A/B) khi đăng.
+- **FIX-23 Cài đặt › Nâng cao**: trả lại *Trợ lý AI (ACP)* (tạo phiên, gửi prompt, xem sự kiện,
+  phê duyệt quyền, huỷ, xoá) và *Nhật ký hệ thống* (agent/tasks, LLM calls) bằng tiếng Việt.
+- **FIX-24 Dọn mặt tiền**: hero film strip chỉ hiện frame thật (không placeholder giả); bỏ trùng lặp
+  thời gian ở chi tiết tập; hàng dịch vụ ở Cài đặt nói đúng trạng thái cấu hình; chữ Anh còn sót.
+- **FIX-25 URL cũ → chuyển hướng**: `/bible`, `/library`, `/analytics` → `/channel?tab=…`;
+  `/review` → `/episodes`; `/studio`, `/monitor` → `/settings?tab=nangcao`; `/mode-a` → `/episodes?taomoi=1`.
+- **FIX-26 Mobile 360**: thêm gợi ý cuộn ngang cho spine/tabs; thông tin ngày/tiến độ không bị mất.
+- **FIX-27 Kiểm thử**: smoke trình duyệt các route chính + cập nhật trạng thái `UI_REDESIGN_2026.md`.

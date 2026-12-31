@@ -5,6 +5,7 @@
 //! Lọc/sắp xếp/phân trang hoàn toàn client-side. Query param `trangthai` (bucket trạng thái
 //! hoặc raw API status) và `mode` (flow|code|gemini) khởi tạo bộ lọc khi vào từ màn Tổng quan.
 
+use serde_json::Value;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement, KeyboardEvent, MouseEvent};
 use yew::prelude::*;
@@ -316,6 +317,7 @@ fn local_offset_minutes() -> i64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CreateMode {
     Flow,
+    Code,
     Gemini,
 }
 
@@ -323,18 +325,49 @@ impl CreateMode {
     fn slug(self) -> &'static str {
         match self {
             Self::Flow => "flow",
+            Self::Code => "code",
             Self::Gemini => "gemini",
         }
     }
     fn from_slug(s: &str) -> Self {
-        if s == "gemini" { Self::Gemini } else { Self::Flow }
+        match s {
+            "gemini" => Self::Gemini,
+            "code" => Self::Code,
+            _ => Self::Flow,
+        }
     }
     fn endpoint(self) -> &'static str {
         match self {
             Self::Flow => "episodes/mode-a",
+            Self::Code => "episodes",
             Self::Gemini => "episodes/mode-c",
         }
     }
+}
+
+/// FIX-21: Mode B (code) tạo tập thường rồi dựng bằng mã — cần project hiện có.
+#[derive(serde::Serialize)]
+struct CodeCreateBody {
+    project_id: String,
+    title: String,
+    source_url: String,
+    source_text: String,
+    production_mode: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct AutoRunBody {
+    approve_all: bool,
+}
+
+/// Project hiện tại suy từ danh sách tập (server tạo tập cần project tồn tại).
+pub(crate) fn current_project_id(episodes: &[crate::types::EpisodeBrief]) -> String {
+    episodes
+        .iter()
+        .map(|e| e.project_id.trim())
+        .find(|id| !id.is_empty())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// Mode mặc định cho dialog tạo tập: lấy mode đang bật trong `/api/schedule`
@@ -386,6 +419,7 @@ struct CreateDialogProps {
     on_close: Callback<()>,
     on_created: Callback<CreatedEpisode>,
     default_mode: CreateMode,
+    project_id: String,
 }
 
 #[function_component(CreateDialog)]
@@ -394,6 +428,7 @@ fn create_dialog(props: &CreateDialogProps) -> Html {
     let title = use_state(String::new);
     let source_url = use_state(String::new);
     let source_text = use_state(String::new);
+    let auto_run = use_state(|| true);
     let busy = use_state(|| false);
     let error = use_state(String::new);
     let title_ref = use_node_ref();
@@ -441,11 +476,22 @@ fn create_dialog(props: &CreateDialogProps) -> Html {
         })
     };
 
+    let on_auto_run = {
+        let auto_run = auto_run.clone();
+        Callback::from(move |e: Event| {
+            if let Some(input) = e.target_dyn_into::<HtmlInputElement>() {
+                auto_run.set(input.checked());
+            }
+        })
+    };
+
     let on_submit = {
         let mode = mode.clone();
         let title = title.clone();
         let source_url = source_url.clone();
         let source_text = source_text.clone();
+        let auto_run = auto_run.clone();
+        let project_id = props.project_id.clone();
         let busy = busy.clone();
         let error = error.clone();
         let on_created = props.on_created.clone();
@@ -463,6 +509,8 @@ fn create_dialog(props: &CreateDialogProps) -> Html {
             let t = title.trim().to_string();
             let url = source_url.trim().to_string();
             let text = source_text.trim().to_string();
+            let run_now = *auto_run && chosen == CreateMode::Flow;
+            let project_id = project_id.clone();
             let busy = busy.clone();
             let error = error.clone();
             let on_created = on_created.clone();
@@ -472,6 +520,26 @@ fn create_dialog(props: &CreateDialogProps) -> Html {
                 let result = match chosen {
                     CreateMode::Flow => {
                         let body = FlowCreateBody { project_id: String::new(), title: t, source_url: url, source_text: text };
+                        let created = post_json::<_, CreatedEpisode>(chosen.endpoint(), &body).await;
+                        if let (Ok(ep), true) = (&created, run_now) {
+                            if !ep.id.is_empty() {
+                                let _ = post_json::<_, Value>(
+                                    &format!("episodes/{}/resume", ep.id),
+                                    &AutoRunBody { approve_all: true },
+                                )
+                                .await;
+                            }
+                        }
+                        created
+                    }
+                    CreateMode::Code => {
+                        let body = CodeCreateBody {
+                            project_id,
+                            title: t,
+                            source_url: url,
+                            source_text: text,
+                            production_mode: "code",
+                        };
                         post_json::<_, CreatedEpisode>(chosen.endpoint(), &body).await
                     }
                     CreateMode::Gemini => {
@@ -521,9 +589,20 @@ fn create_dialog(props: &CreateDialogProps) -> Html {
                     <label for="create-mode">{ "Cách sản xuất" }</label>
                     <select id="create-mode" class="ns-edit-input ns-create-input" onchange={on_mode}>
                         <option value="flow" selected={*mode == CreateMode::Flow}>{ "Mode A · Google Flow" }</option>
+                        <option value="code" selected={*mode == CreateMode::Code}>{ "Mode B · dựng bằng mã" }</option>
                         <option value="gemini" selected={*mode == CreateMode::Gemini}>{ "Mode C · Gemini (code + LLM)" }</option>
                     </select>
                 </div>
+                { if *mode == CreateMode::Flow {
+                    html! {
+                        <label class="ns-create-check">
+                            <input type="checkbox" checked={*auto_run} onchange={on_auto_run} />
+                            <span>{ "Tự chạy ngay sau khi tạo (không chờ duyệt)" }</span>
+                        </label>
+                    }
+                } else {
+                    html! {}
+                }}
                 <div class="ns-create-field">
                     <label for="create-title">{ "Tiêu đề tập" }</label>
                     <input
@@ -684,7 +763,8 @@ pub fn episodes_view() -> Html {
                 .map(|a| a.modes.as_slice())
                 .unwrap_or(&[]),
         );
-        html! { <CreateDialog on_close={on_close} on_created={on_created} default_mode={default_mode} /> }
+        let project_id = current_project_id(episodes);
+        html! { <CreateDialog on_close={on_close} on_created={on_created} default_mode={default_mode} {project_id} /> }
     } else {
         html! {}
     };
@@ -940,7 +1020,19 @@ mod tests {
         assert_eq!(validate_create_input("Title", "text"), "");
         assert_eq!(CreateMode::from_slug("gemini").endpoint(), "episodes/mode-c");
         assert_eq!(CreateMode::from_slug("flow").endpoint(), "episodes/mode-a");
+        // FIX-21: Mode B (code) dùng POST /api/episodes với production_mode "code".
+        assert_eq!(CreateMode::from_slug("code"), CreateMode::Code);
+        assert_eq!(CreateMode::Code.slug(), "code");
+        assert_eq!(CreateMode::Code.endpoint(), "episodes");
         assert_eq!(CreateMode::from_slug("wat"), CreateMode::Flow);
+        assert_eq!(current_project_id(&[]), "");
+        assert_eq!(
+            current_project_id(&[ep("a", "A", "queued", Some("flow"), "2026-12-30T10:00:00Z")]),
+            "p1"
+        );
+        let mut blank = ep("b", "B", "queued", Some("code"), "2026-12-30T10:00:00Z");
+        blank.project_id = " ".to_string();
+        assert_eq!(current_project_id(&[blank]), "");
     }
 
     #[test]

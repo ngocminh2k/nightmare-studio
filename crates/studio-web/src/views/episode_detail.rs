@@ -16,17 +16,17 @@ use serde::Serialize;
 use serde_json::Value;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
-use web_sys::{HtmlElement, HtmlTextAreaElement, KeyboardEvent};
+use web_sys::{HtmlElement, HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement, KeyboardEvent};
 use yew::prelude::*;
 use yew_router::prelude::use_navigator;
 
-use crate::api::{delete_json, post_json, use_query_param, use_resource};
+use crate::api::{delete_json, post_empty_json, post_form, post_json, use_query_param, use_resource};
 use crate::components::app_shell::AppLink;
 use crate::components::ui::noir::{
     status_label, Chip, EmptyNote, ErrorNote, LoadingNote, StatusChip,
 };
 use crate::format::{format_vn_int, label_for, label_for_job, quota_wait_parts};
-use crate::mode_a::{StoryboardScene, StoryboardView};
+use crate::mode_a::{manual_role, scene_brief, ManualTaskAck, StoryboardScene, StoryboardView};
 use crate::routes::Route;
 use crate::types::{
     ActivityEntry, ControlPayload, Episode, EpisodeBrief, EpisodeMediaSummary, Job, Review,
@@ -110,7 +110,7 @@ impl SbFilter {
             Self::All => "Tất cả",
             Self::MissingImage => "Thiếu ảnh",
             Self::MissingVideo => "Thiếu video",
-            Self::Manual => "Cần thủ công",
+            Self::Manual => "Cần người giúp",
         }
     }
 
@@ -295,6 +295,14 @@ fn video_chip(scene: &StoryboardScene) -> (&'static str, &'static str) {
     } else {
         ("Video chờ", "muted")
     }
+}
+
+/// FIX-20: scene cần người làm giúp khi thiếu ảnh/video hoặc đã bị đánh dấu cần giúp.
+fn scene_needs_helper(scene: &StoryboardScene) -> bool {
+    scene.needs_manual
+        || scene.manual_task.is_some()
+        || usable_image(scene).is_none()
+        || usable_video(scene).is_none()
 }
 
 /// Cắt lời dẫn còn tối đa `max_chars` ký tự, dừng ở ranh giới từ, thêm "…".
@@ -516,7 +524,7 @@ fn scrub_words(s: &str) -> String {
         ("Resume", "Tiếp tục"),
         ("scenes ", "cảnh "),
         ("scene ", "cảnh "),
-        ("manual task", "xử lý thủ công"),
+        ("manual task", "người giúp xử lý"),
     ] {
         out = out.replace(from, to);
     }
@@ -559,7 +567,7 @@ pub(crate) fn humanize_activity(level: &str, message: &str, off: i64) -> String 
         let code = rest.split(':').next().unwrap_or(rest).trim();
         let what = match code {
             "flow_quota_wait" => "chờ quota Google Flow",
-            "manual_media_required" => "thiếu ảnh nền — cần xử lý thủ công",
+            "manual_media_required" => "thiếu ảnh nền — cần người giúp",
             "missing_scene_spec" => "thiếu mô tả cảnh",
             other => return format!("Tạm dừng: {}.", other.replace('_', " ")),
         };
@@ -632,7 +640,7 @@ pub(crate) fn humanize_activity(level: &str, message: &str, off: i64) -> String 
     } else if lower.contains("cảnh báo: tạo gói seo") {
         Some("Cảnh báo tạo gói SEO/Thumbnail — xem chi tiết kỹ thuật.")
     } else if lower.contains("manual task") || lower.contains("manual_media") {
-        Some("Có scene cần xử lý thủ công — xem chi tiết kỹ thuật.")
+        Some("Có scene cần người giúp — xem chi tiết kỹ thuật.")
     } else {
         None
     };
@@ -688,9 +696,112 @@ fn frame_html(scene: &StoryboardScene) -> Html {
     }
 }
 
-fn scene_card(scene: &StoryboardScene, in_review: bool) -> Html {
+/// FIX-20: shared state/callbacks for the "Nhờ người làm giúp" panel on storyboard cards.
+struct HelpUi {
+    open_scene: Option<i64>,
+    busy_key: String,
+    on_help: Callback<i64>,
+    on_upload: Callback<(i64, String, web_sys::File)>,
+}
+
+fn build_upload_form(role: &str, file: &web_sys::File) -> Result<web_sys::FormData, String> {
+    let form = web_sys::FormData::new().map_err(|_| "Không tạo được biểu mẫu tải lên.".to_string())?;
+    form.append_with_str("role", role)
+        .map_err(|_| "Không đóng gói được trường role.".to_string())?;
+    form.append_with_blob_and_filename("file", file, &file.name())
+        .map_err(|_| "Không đóng gói được tệp.".to_string())?;
+    Ok(form)
+}
+
+fn help_panel(scene: &StoryboardScene, help: &HelpUi) -> Html {
+    let brief = scene_brief(&scene.image_prompt, &scene.video_prompt);
+    let video_missing = usable_video(scene).is_none();
+    let (role, accept) = manual_role(video_missing);
+    let uploading = help.busy_key == format!("help-up:{}", scene.scene_number);
+    let on_copy = {
+        let brief = brief.clone();
+        Callback::from(move |_: MouseEvent| {
+            if let Some(win) = web_sys::window() {
+                let _ = win.navigator().clipboard().write_text(&brief);
+            }
+        })
+    };
+    let on_file_change = {
+        let on_upload = help.on_upload.clone();
+        let role = role.to_string();
+        let scene_number = scene.scene_number;
+        Callback::from(move |e: Event| {
+            let Some(input) = e.target_dyn_into::<HtmlInputElement>() else {
+                return;
+            };
+            let Some(file) = input.files().and_then(|list| list.get(0)) else {
+                return;
+            };
+            on_upload.emit((scene_number, role.clone(), file));
+        })
+    };
+    html! {
+        <div class="ns-help-panel">
+            <span class="ns-eyebrow">{ "Mô tả cần làm" }</span>
+            <pre class="ns-help-brief">{ brief }</pre>
+            <div class="ns-actions">
+                <button type="button" class="ns-btn ns-ghost ns-sm" onclick={on_copy}>
+                    { "Sao chép mô tả" }
+                </button>
+                <label class="ns-help-file">
+                    <span>{ if video_missing { "Chọn tệp video" } else { "Chọn tệp ảnh" } }</span>
+                    <input
+                        type="file"
+                        accept={accept}
+                        disabled={!help.busy_key.is_empty()}
+                        aria-label={format!("Tệp {} cho scene {}", if video_missing { "video" } else { "ảnh" }, scene.scene_number)}
+                        onchange={on_file_change}
+                    />
+                </label>
+            </div>
+            <p class="ns-note">
+                { if uploading {
+                    "Đang tải lên…"
+                } else {
+                    "Phần mềm vẫn tự chạy tiếp — người chỉ bơm media còn thiếu."
+                }}
+            </p>
+        </div>
+    }
+}
+
+fn scene_card(scene: &StoryboardScene, in_review: bool, help: Option<&HelpUi>) -> Html {
     let (img_label, img_tone) = image_chip(scene, in_review);
     let (vid_label, vid_tone) = video_chip(scene);
+    let helper = match help.filter(|_| scene_needs_helper(scene)) {
+        Some(h) => {
+            let scene_number = scene.scene_number;
+            let opening = h.busy_key == format!("help:{scene_number}");
+            let open = h.open_scene == Some(scene_number);
+            let on_help = {
+                let cb = h.on_help.clone();
+                Callback::from(move |_: MouseEvent| cb.emit(scene_number))
+            };
+            html! {
+                <>
+                    <div class="ns-scene-help">
+                        <button
+                            type="button"
+                            class="ns-btn ns-ghost ns-sm"
+                            disabled={!h.busy_key.is_empty()}
+                            aria-expanded={open.to_string()}
+                            onclick={on_help}
+                        >
+                            { if opening { "Đang mở…" } else { "Nhờ người làm giúp" } }
+                        </button>
+                        <span class="ns-help-hint">{ "Phần mềm vẫn tự chạy tiếp." }</span>
+                    </div>
+                    { if open { help_panel(scene, h) } else { html! {} }}
+                </>
+            }
+        }
+        None => html! {},
+    };
     html! {
         <article class="ns-card ns-scene" key={scene.scene_number}>
             { frame_html(scene) }
@@ -704,6 +815,7 @@ fn scene_card(scene: &StoryboardScene, in_review: bool) -> Html {
                     <Chip tone={AttrValue::from(img_tone)}>{ img_label }</Chip>
                     <Chip tone={AttrValue::from(vid_tone)}>{ vid_label }</Chip>
                 </div>
+                { helper }
             </div>
         </article>
     }
@@ -930,8 +1042,8 @@ struct GateReviewBody {
 
 #[derive(Serialize)]
 struct PublishBody {
-    thumbnail_variant: &'static str,
-    title_variant: &'static str,
+    thumbnail_variant: String,
+    title_variant: String,
     privacy: &'static str,
     schedule_vn_hour: u32,
 }
@@ -1044,6 +1156,28 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
     let note_ref = use_node_ref();
     let menu_open = use_state(|| false);
     let navigator = use_navigator();
+    // FIX-20: "Nhờ người làm giúp" — scene đang mở panel + task id do máy chủ tạo.
+    let help_scene = use_state(|| None::<i64>);
+    let help_task = use_state(String::new);
+    // FIX-22: biến thể ảnh bìa / tiêu đề gửi khi phát hành.
+    let thumb_variant = use_state(|| "a".to_string());
+    let title_variant = use_state(|| "a".to_string());
+    let on_thumb_variant = {
+        let thumb_variant = thumb_variant.clone();
+        Callback::from(move |e: Event| {
+            if let Some(sel) = e.target_dyn_into::<HtmlSelectElement>() {
+                thumb_variant.set(sel.value());
+            }
+        })
+    };
+    let on_title_variant = {
+        let title_variant = title_variant.clone();
+        Callback::from(move |e: Event| {
+            if let Some(sel) = e.target_dyn_into::<HtmlSelectElement>() {
+                title_variant.set(sel.value());
+            }
+        })
+    };
 
     let refreshers = vec![
         review.refresh.clone(),
@@ -1256,6 +1390,8 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
         let action_error = action_error.clone();
         let action_notice = action_notice.clone();
         let refreshers = refreshers.clone();
+        let thumb_variant = thumb_variant.clone();
+        let title_variant = title_variant.clone();
         Callback::from(move |_: MouseEvent| {
             if !busy.is_empty() {
                 return;
@@ -1277,6 +1413,8 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
             let action_error = action_error.clone();
             let action_notice = action_notice.clone();
             let refreshers = refreshers.clone();
+            let thumb = (*thumb_variant).clone();
+            let title_var = (*title_variant).clone();
             busy.set("publish".to_string());
             action_error.set(String::new());
             action_notice.set(String::new());
@@ -1296,8 +1434,8 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                 }
                 if err.is_empty() {
                     let body = PublishBody {
-                        thumbnail_variant: "a",
-                        title_variant: "a",
+                        thumbnail_variant: thumb,
+                        title_variant: title_var,
                         privacy: "private",
                         schedule_vn_hour: 17,
                     };
@@ -1353,6 +1491,110 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                 }
                 for r in refreshers {
                     r.emit(());
+                }
+                busy.set(String::new());
+            });
+        })
+    };
+
+    // FIX-20: mở task "người làm giúp" cho 1 scene (bấm lại để đóng panel).
+    let on_help = {
+        let id = id.clone();
+        let busy = busy.clone();
+        let action_error = action_error.clone();
+        let action_notice = action_notice.clone();
+        let help_scene = help_scene.clone();
+        let help_task = help_task.clone();
+        Callback::from(move |scene_number: i64| {
+            if !busy.is_empty() {
+                return;
+            }
+            if *help_scene == Some(scene_number) {
+                help_scene.set(None);
+                return;
+            }
+            let id = id.clone();
+            let busy = busy.clone();
+            let action_error = action_error.clone();
+            let action_notice = action_notice.clone();
+            let help_scene = help_scene.clone();
+            let help_task = help_task.clone();
+            busy.set(format!("help:{scene_number}"));
+            action_error.set(String::new());
+            action_notice.set(String::new());
+            spawn_local(async move {
+                match post_empty_json::<ManualTaskAck>(&format!(
+                    "episodes/{id}/mode-a-manual/scenes/{scene_number}"
+                ))
+                .await
+                {
+                    Ok(task) if !task.id.trim().is_empty() => {
+                        help_task.set(task.id);
+                        help_scene.set(Some(scene_number));
+                    }
+                    Ok(_) => action_error.set("Máy chủ không trả mã việc cho người giúp.".to_string()),
+                    Err(err) => action_error.set(err),
+                }
+                busy.set(String::new());
+            });
+        })
+    };
+
+    // FIX-20: tải tệp người giúp chọn lên task → xác nhận → làm mới storyboard.
+    let on_help_upload = {
+        let id = id.clone();
+        let busy = busy.clone();
+        let action_error = action_error.clone();
+        let action_notice = action_notice.clone();
+        let help_scene = help_scene.clone();
+        let help_task = help_task.clone();
+        let storyboard_refresh = storyboard.refresh.clone();
+        Callback::from(move |(scene_number, role, file): (i64, String, web_sys::File)| {
+            if !busy.is_empty() {
+                return;
+            }
+            let task_id = (*help_task).clone();
+            if task_id.is_empty() {
+                return;
+            }
+            let id = id.clone();
+            let busy = busy.clone();
+            let action_error = action_error.clone();
+            let action_notice = action_notice.clone();
+            let help_scene = help_scene.clone();
+            let help_task = help_task.clone();
+            let storyboard_refresh = storyboard_refresh.clone();
+            busy.set(format!("help-up:{scene_number}"));
+            action_error.set(String::new());
+            action_notice.set(String::new());
+            spawn_local(async move {
+                let form = match build_upload_form(&role, &file) {
+                    Ok(form) => form,
+                    Err(err) => {
+                        action_error.set(err);
+                        busy.set(String::new());
+                        return;
+                    }
+                };
+                let uploaded = post_form::<Value>(
+                    &format!("episodes/{id}/mode-a-manual/{task_id}/upload"),
+                    form,
+                )
+                .await;
+                match uploaded {
+                    Ok(_) => {
+                        let _ = post_empty_json::<Value>(&format!(
+                            "episodes/{id}/mode-a-manual/{task_id}/confirm"
+                        ))
+                        .await;
+                        help_scene.set(None);
+                        help_task.set(String::new());
+                        action_notice.set(format!(
+                            "Đã nhận media cho scene {scene_number} — phần mềm sẽ tự chạy tiếp."
+                        ));
+                        storyboard_refresh.emit(());
+                    }
+                    Err(err) => action_error.set(format!("Tải lên chưa được: {err}")),
                 }
                 busy.set(String::new());
             });
@@ -1423,6 +1665,21 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
         });
     }
     if publishable_status(&status) {
+        // FIX-22: chọn biến thể ảnh bìa / tiêu đề trước khi phát hành.
+        let thumb = (*thumb_variant).clone();
+        let title_var = (*title_variant).clone();
+        cta.push(html! {
+            <select class="ns-edit-input ns-variant-select" aria-label="Biến thể ảnh bìa (A/B)" value={thumb.clone()} onchange={on_thumb_variant.clone()}>
+                <option value="a" selected={thumb == "a"}>{ "Ảnh bìa A" }</option>
+                <option value="b" selected={thumb == "b"}>{ "Ảnh bìa B" }</option>
+            </select>
+        });
+        cta.push(html! {
+            <select class="ns-edit-input ns-variant-select" aria-label="Biến thể tiêu đề (A/B)" value={title_var.clone()} onchange={on_title_variant.clone()}>
+                <option value="a" selected={title_var == "a"}>{ "Tiêu đề A" }</option>
+                <option value="b" selected={title_var == "b"}>{ "Tiêu đề B" }</option>
+            </select>
+        });
         cta.push(html! {
             <button type="button" class="ns-btn ns-primary" disabled={is_busy} onclick={on_publish.clone()}>
                 { if busy.as_str() == "publish" { "Đang xử lý…" } else { "Duyệt & phát hành →" } }
@@ -1578,7 +1835,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                 { if picked.is_empty() {
                     html! { <p class="ns-note">{ "Chưa có scene nào trong storyboard." }</p> }
                 } else {
-                    html! { <div class="ns-scene-grid ns-four">{ for picked.iter().map(|s| scene_card(s, image_review)) }</div> }
+                    html! { <div class="ns-scene-grid ns-four">{ for picked.iter().map(|s| scene_card(s, image_review, None)) }</div> }
                 }}
             </section>
         }
@@ -1633,6 +1890,12 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
     };
 
     // ── tab: Storyboard / Ảnh / Video / Giọng đọc / QC ──────────────────────
+    let help_ui = HelpUi {
+        open_scene: *help_scene,
+        busy_key: (*busy).clone(),
+        on_help,
+        on_upload: on_help_upload,
+    };
     let main_col: Html = match active_tab {
         Tab::Overview => html! { <>{ overview_progress }{ overview_storyboard }</> },
         Tab::Storyboard => match sb_data {
@@ -1688,7 +1951,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                                 </div>
                             }
                         } else {
-                            html! { <div class="ns-scene-grid">{ for filtered.iter().map(|s| scene_card(s, image_review)) }</div> }
+                            html! { <div class="ns-scene-grid">{ for filtered.iter().map(|s| scene_card(s, image_review, Some(&help_ui))) }</div> }
                         }}
                     </section>
                 }
@@ -2459,6 +2722,11 @@ mod tests {
         let full = scene(9, true, true);
         assert_eq!(video_chip(&full), ("Video xong", "sage"));
         assert!(SbFilter::All.matches(&missing));
+        // FIX-20
+        assert_eq!(SbFilter::Manual.label(), "Cần người giúp");
+        assert!(scene_needs_helper(&missing));
+        assert!(scene_needs_helper(&s));
+        assert!(!scene_needs_helper(&full));
     }
 
     #[test]
@@ -2477,7 +2745,11 @@ mod tests {
         );
         assert_eq!(
             humanize_activity("blocked", "BLOCKED manual_media_required: scenes 16 have no starting frame", 0),
-            "Tạm dừng: thiếu ảnh nền — cần xử lý thủ công."
+            "Tạm dừng: thiếu ảnh nền — cần người giúp."
+        );
+        assert_eq!(
+            humanize_activity("info", "manual task created for scene 16", 0),
+            "Có scene cần người giúp — xem chi tiết kỹ thuật."
         );
         assert_eq!(
             humanize_activity("blocked", "BLOCKED mystery_code: something", 0),
