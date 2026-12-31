@@ -1062,3 +1062,101 @@ table.ns-table thead th { font-family: var(--mono); font-size: 10.5px; letter-sp
   .ns-t-row .ns-c-prog { display: flex; }
   .ns-t-row .ns-c-date { display: block; }
 }
+
+/* ---------- Mode B/C parity + inline audio ---------- */
+.ns-scene .ns-frame > img.ns-scene-char {
+  inset: auto 0 0 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: auto;
+  height: 92%;
+  max-width: 82%;
+  object-fit: contain;
+  pointer-events: none;
+  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.55));
+}
+.ns-scene-meta {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  letter-spacing: .04em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ns-scene-audio { margin-top: 2px; height: 32px; }
+
+.ns-voice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ns-voice-row {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(18, 16, 22, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ns-voice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ns-voice-text {
+  margin: 0;
+  font-family: var(--serif);
+  font-style: italic;
+  font-size: 14px;
+  line-height: 1.5;
+  color: #E3D9CA;
+}
+
+.ns-art-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 900px) { .ns-art-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .ns-art-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.ns-art-card { overflow: hidden; display: flex; flex-direction: column; }
+.ns-art-frame {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  background:
+    linear-gradient(45deg, rgba(242, 233, 220, 0.04) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(242, 233, 220, 0.04) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(242, 233, 220, 0.04) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(242, 233, 220, 0.04) 75%),
+    #14111a;
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.ns-art-frame > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ns-art-frame.ns-art-contain > img { object-fit: contain; padding: 6px; }
+.ns-art-cap {
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ns-art-cap b {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--paper);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

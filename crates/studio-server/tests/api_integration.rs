@@ -1720,6 +1720,202 @@ async fn storyboard_view_reports_missing_media_and_manual_tasks() {
 }
 
 #[tokio::test]
+async fn storyboard_view_resolves_mode_c_specs_assets_clips_and_audio() {
+    let h = make_harness();
+    let proj = h.state.repository.create_project("Mode C SB", "", "").unwrap();
+    let pid = proj["id"].as_str().unwrap().to_string();
+    let ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Subway Rule", "https://example.com/mc-sb", "Text", "gemini")
+        .unwrap();
+    let eid = ep["id"].as_str().unwrap().to_string();
+
+    let out_dir = h.state.outputs_root.join(&eid);
+    let assets_dir = out_dir.join("assets");
+    let audio_story_dir = out_dir.join("audio_story");
+    let clips_dir = out_dir.join("clips");
+    fs::create_dir_all(&assets_dir).unwrap();
+    fs::create_dir_all(&audio_story_dir).unwrap();
+    fs::create_dir_all(&clips_dir).unwrap();
+    let bg = assets_dir.join("background_bg_01_subway_tunnel.png");
+    let ch = assets_dir.join("character_jackson.png");
+    let clip = clips_dir.join("scene-001.mp4");
+    let aud = audio_story_dir.join("scene-001.mp3");
+    let master_aud = out_dir.join("master_story_voiceover.wav");
+    let master_vid = out_dir.join("final_master_with_voiceover.mp4");
+    fs::write(&bg, minimal_png_bytes()).unwrap();
+    fs::write(&ch, minimal_png_bytes()).unwrap();
+    fs::write(&clip, b"MP4").unwrap();
+    fs::write(&aud, b"ID3AUDIO").unwrap();
+    fs::write(&master_aud, b"RIFFWAVE").unwrap();
+    fs::write(&master_vid, b"MASTERMP4").unwrap();
+
+    h.state
+        .repository
+        .update_episode_storyboard(
+            &eid,
+            &json!([{
+                "number": 1,
+                "narration": "Jackson's mouth was open wide.",
+                "shot_type": "Medium shot",
+                "environment": "Subway tunnel",
+                "subject": "Jackson",
+                "visual_description": "Dark subway tunnel with amber emergency lights",
+                "audio_duration_seconds": 6.92,
+                "video_path": clip.to_string_lossy()
+            }]),
+        )
+        .unwrap();
+    h.state
+        .repository
+        .upsert_spec(
+            &eid,
+            1,
+            &json!({
+                "scene_number": 1,
+                "template": "comic_scene_v2.html",
+                "duration_seconds": 6.92,
+                "assets": {
+                    "background": "background_bg_01_subway_tunnel",
+                    "character": "character_jackson"
+                }
+            }),
+            "comic_scene_v2.html",
+        )
+        .unwrap();
+
+    let app = build_api_router(h.state.clone());
+    let (status, body) = send_json(&app, "GET", &format!("/api/episodes/{eid}/storyboard-view"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["production_mode"], json!("gemini"));
+    assert_eq!(body["total_scenes"], json!(1));
+    assert_eq!(body["missing_image_count"], json!(0));
+    assert_eq!(body["missing_video_count"], json!(0));
+    assert_eq!(body["missing_audio_count"], json!(0));
+    assert_eq!(
+        body["master_audio_url"],
+        json!(format!("/api/media/episode/{eid}/master_story_voiceover.wav"))
+    );
+    assert_eq!(
+        body["master_video_url"],
+        json!(format!("/api/media/episode/{eid}/final_master_with_voiceover.mp4"))
+    );
+    assert_eq!(body["art_assets"].as_array().unwrap().len(), 2);
+
+    let s1 = &body["scenes"][0];
+    assert_eq!(s1["image_missing"], json!(false));
+    assert_eq!(s1["video_missing"], json!(false));
+    assert_eq!(s1["audio_missing"], json!(false));
+    assert_eq!(
+        s1["image_url"],
+        json!(format!("/api/media/episode/{eid}/assets/background_bg_01_subway_tunnel.png"))
+    );
+    assert_eq!(
+        s1["character_image_url"],
+        json!(format!("/api/media/episode/{eid}/assets/character_jackson.png"))
+    );
+    assert_eq!(
+        s1["video_url"],
+        json!(format!("/api/media/episode/{eid}/clips/scene-001.mp4"))
+    );
+    assert_eq!(
+        s1["audio_url"],
+        json!(format!("/api/media/episode/{eid}/audio_story/scene-001.mp3"))
+    );
+    assert_eq!(s1["template"], json!("comic_scene_v2.html"));
+    assert_eq!(s1["environment"], json!("Subway tunnel"));
+    assert_eq!(s1["subject"], json!("Jackson"));
+}
+
+#[tokio::test]
+async fn storyboard_view_resolves_mode_b_png_specs_clips_voiced_and_audio() {
+    let h = make_harness();
+    let proj = h.state.repository.create_project("Mode B SB", "", "").unwrap();
+    let pid = proj["id"].as_str().unwrap().to_string();
+    let ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Beacon", "https://example.com/mb-sb", "Text", "code")
+        .unwrap();
+    let eid = ep["id"].as_str().unwrap().to_string();
+
+    let out_dir = h.state.outputs_root.join(&eid);
+    let assets_dir = out_dir.join("assets");
+    let audio_dir = out_dir.join("audio");
+    let clips_voiced_dir = out_dir.join("clips_voiced");
+    fs::create_dir_all(&assets_dir).unwrap();
+    fs::create_dir_all(&audio_dir).unwrap();
+    fs::create_dir_all(&clips_voiced_dir).unwrap();
+    fs::write(assets_dir.join("bg_study.png"), minimal_png_bytes()).unwrap();
+    fs::write(assets_dir.join("victor_closed.png"), minimal_png_bytes()).unwrap();
+    fs::write(clips_voiced_dir.join("scene-001.mp4"), b"VOICEDMP4").unwrap();
+    fs::write(audio_dir.join("scene-001.mp3"), b"ID3AUDIO").unwrap();
+    fs::write(out_dir.join("full_voiceover.mp3"), b"FULLAUDIO").unwrap();
+
+    h.state
+        .repository
+        .update_episode_storyboard(
+            &eid,
+            &json!([{
+                "scene_number": 1,
+                "narration": "People imagine lighthouses exist to warn ships.",
+                "background": "bg_study.png",
+                "target_duration": 7.82
+            }]),
+        )
+        .unwrap();
+    h.state
+        .repository
+        .upsert_spec(
+            &eid,
+            1,
+            &json!({
+                "scene_number": 1,
+                "template": "talking_character_v1.html",
+                "duration_seconds": 7.82,
+                "assets": {
+                    "background": "bg_study.png",
+                    "character": "victor_closed.png"
+                }
+            }),
+            "talking_character_v1.html",
+        )
+        .unwrap();
+
+    let app = build_api_router(h.state.clone());
+    let (status, body) = send_json(&app, "GET", &format!("/api/episodes/{eid}/storyboard-view"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["production_mode"], json!("code"));
+    assert_eq!(body["total_scenes"], json!(1));
+    assert_eq!(body["missing_image_count"], json!(0));
+    assert_eq!(body["missing_video_count"], json!(0));
+    assert_eq!(body["missing_audio_count"], json!(0));
+    assert_eq!(
+        body["master_audio_url"],
+        json!(format!("/api/media/episode/{eid}/full_voiceover.mp3"))
+    );
+    let s1 = &body["scenes"][0];
+    assert_eq!(
+        s1["image_url"],
+        json!(format!("/api/media/episode/{eid}/assets/bg_study.png"))
+    );
+    assert_eq!(
+        s1["character_image_url"],
+        json!(format!("/api/media/episode/{eid}/assets/victor_closed.png"))
+    );
+    assert_eq!(
+        s1["video_url"],
+        json!(format!("/api/media/episode/{eid}/clips_voiced/scene-001.mp4"))
+    );
+    assert_eq!(
+        s1["audio_url"],
+        json!(format!("/api/media/episode/{eid}/audio/scene-001.mp3"))
+    );
+    assert_eq!(s1["duration_seconds"], json!(7.82));
+}
+
+#[tokio::test]
 async fn episodes_payloads_always_include_blocked_reason_string() {
     let h = make_harness();
     let proj = h.state.repository.create_project("L5 Proj", "", "").unwrap();
@@ -2920,8 +3116,8 @@ async fn manual_run_now_success_repeatable_and_gate_blocked() {
     assert!(h.state.repository.list_episodes(None).unwrap().is_empty());
     h.state.repository.set_kill_switch(false, "").unwrap();
 
-    // pipeline_busy gate while another pipeline holds the guard.
-    let lease = h.state.try_lock_pipeline("other").expect("free guard");
+    // pipeline_busy gate while another pipeline in the SAME mode holds the guard.
+    let lease = h.state.try_lock_pipeline_for_mode("gemini", "other").expect("free gemini guard");
     let (st, body) = send_json(
         &app,
         "POST",
@@ -2933,6 +3129,23 @@ async fn manual_run_now_success_repeatable_and_gate_blocked() {
     assert_eq!(body["ok"], json!(false));
     assert_eq!(body["gate"]["code"], json!("pipeline_busy"));
     drop(lease);
+
+    // Holding Mode A ("flow") guard must NOT gate Mode C ("gemini") with pipeline_busy.
+    let flow_lease = h.state.try_lock_pipeline_for_mode("flow", "other-flow").expect("free flow guard");
+    let (st, body) = send_json(
+        &app,
+        "POST",
+        "/api/schedule/run",
+        Some(json!({"mode": "gemini"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_ne!(body["gate"]["code"], json!("pipeline_busy"), "{body}");
+    drop(flow_lease);
+    wait_pipeline_idle(&h.state).await;
+    if let Some(created_id) = body["run"]["episode_id"].as_str() {
+        let _ = h.state.repository.update_episode_status(created_id, "failed");
+    }
 
     // mode_in_flight gate for an active episode of the requested mode.
     let ep = h
@@ -2961,13 +3174,13 @@ async fn manual_run_now_success_repeatable_and_gate_blocked() {
     assert_eq!(body["ok"], json!(false));
     assert_eq!(body["gate"]["code"], json!("mode_in_flight"));
     assert!(body["gate"]["detail"].as_str().unwrap().contains(&ep_id));
-    // Manual runs are repeatable: each blocked attempt recorded its own manual row.
+    // Manual runs are repeatable: 3 blocked attempts + 1 succeeded run while Mode A held "flow".
     let runs = h
         .state
         .repository
         .list_schedule_runs(Some(&pid), Some("gemini"), 10)
         .unwrap();
-    assert_eq!(runs.len(), 3, "{runs:?}");
+    assert_eq!(runs.len(), 4, "{runs:?}");
     assert!(runs.iter().all(|r| r["trigger"] == json!("manual")));
     // Cleanup active episode/job so the success path is unblocked.
     h.state
@@ -3278,9 +3491,9 @@ async fn scheduler_discover_failure_then_success_creates_episode() {
 }
 
 #[tokio::test]
-async fn scheduler_multi_mode_same_hour_is_sequential_via_pipeline_guard() {
+async fn scheduler_mode_a_and_mode_c_same_hour_run_independently_in_parallel() {
     let h = make_harness();
-    let pid = h
+    let _pid = h
         .state
         .repository
         .create_project("Victor Kane Night Shift", "", "")
@@ -3295,41 +3508,201 @@ async fn scheduler_multi_mode_same_hour_is_sequential_via_pipeline_guard() {
     assert_eq!(out.len(), 2, "{out:?}");
     let flow = out.iter().find(|o| o["mode"] == json!("flow")).unwrap();
     let gem = out.iter().find(|o| o["mode"] == json!("gemini")).unwrap();
-    assert_eq!(flow["started"], json!(true), "{out:?}");
-    // Second mode in the same hour must wait on the shared guard, not run in parallel.
-    assert_eq!(gem["started"], json!(false), "{out:?}");
-    assert!(
-        matches!(
-            gem["gate"]["code"].as_str(),
-            Some("pipeline_busy") | Some("mode_in_flight")
-        ),
-        "{out:?}"
-    );
-    let gem_gate = gem["gate"]["code"].clone();
-    let gem_run_id = gem["run"]["id"].as_str().unwrap().to_string();
-
+    assert_eq!(flow["started"], json!(true), "flow must start: {out:?}");
+    assert_eq!(gem["started"], json!(true), "gemini must start independently in the same tick: {out:?}");
+    assert_ne!(flow["run"]["id"], gem["run"]["id"]);
     wait_pipeline_idle(&h.state).await;
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+}
 
-    let next_tick = chrono::Utc.with_ymd_and_hms(2026, 12, 30, 2, 1, 0).unwrap();
-    let out = studio_server::server::production_scheduler_tick(&h.state, next_tick, &cfg).await;
-    let gem = out.iter().find(|o| o["mode"] == json!("gemini"));
-    // Gemini either starts now or is still gated until the next retry; it must not duplicate the row.
-    if let Some(gem) = gem {
-        assert_eq!(gem["run"]["id"], json!(gem_run_id));
-        if gem_gate == json!("pipeline_busy") {
-            assert_eq!(gem["started"], json!(true), "{out:?}");
-            assert_eq!(gem["run"]["status"], json!("running"));
-        }
-    }
-    let runs = h
+#[tokio::test]
+async fn mode_a_resume_succeeds_while_mode_c_holds_pipeline_guard() {
+    let h = make_harness();
+    let app = build_api_router(h.state.clone());
+    let pid = h
         .state
         .repository
-        .list_schedule_runs(Some(&pid), Some("gemini"), 10)
+        .create_project("Independent Resume Proj", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let flow_ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Flow Ep", "https://example.com/ind-flow", "text", "flow")
         .unwrap();
-    assert_eq!(runs.len(), 1, "{runs:?}");
-    assert_eq!(runs[0]["id"], json!(gem_run_id));
+    let flow_id = flow_ep["id"].as_str().unwrap().to_string();
+    h.state.repository.update_episode_status(&flow_id, "audio_ready").unwrap();
+    h.state.repository.update_episode_storyboard(&flow_id, &json!([])).unwrap();
+
+    let gem_ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Gem Ep 2", "https://example.com/ind-gem", "text", "gemini")
+        .unwrap();
+    let gem_id = gem_ep["id"].as_str().unwrap().to_string();
+    h.state.repository.update_episode_status(&gem_id, "audio_ready").unwrap();
+
+    let _gem_lease = h.state.try_lock_pipeline_for_mode("gemini", "mc1").expect("gemini lane free");
+
+    // Second Mode C resume must conflict on the gemini lane.
+    let (st, body) = send_json(
+        &app,
+        "POST",
+        &format!("/api/episodes/{gem_id}/resume"),
+        Some(json!({ "approve_all": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+
+    // Mode A resume must succeed on the independent flow lane!
+    let (st, body) = send_json(
+        &app,
+        "POST",
+        &format!("/api/episodes/{flow_id}/resume"),
+        Some(json!({ "approve_all": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    drop(_gem_lease);
     wait_pipeline_idle(&h.state).await;
+}
+
+#[tokio::test]
+async fn quota_worker_resumes_mode_a_while_mode_c_is_running() {
+    let h = make_harness();
+    let pid = h
+        .state
+        .repository
+        .create_project("Quota Independent Proj", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let gem_ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Running Mode C", "https://example.com/q-gem", "text", "gemini")
+        .unwrap();
+    let gem_id = gem_ep["id"].as_str().unwrap().to_string();
+    let gem_job = h.state.repository.create_job(&gem_id, "assets", None, None, None).unwrap();
+    h.state
+        .repository
+        .update_job(gem_job["id"].as_str().unwrap(), Some("running"), None, None, None)
+        .unwrap();
+    let _gem_lease = h.state.try_lock_pipeline_for_mode("gemini", &gem_id).expect("gemini lane free");
+
+    let flow_ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Due Flow Quota", "https://example.com/q-flow", "text", "flow")
+        .unwrap();
+    let flow_id = flow_ep["id"].as_str().unwrap().to_string();
+    h.state.repository.update_episode_status(&flow_id, "audio_ready").unwrap();
+    h.state.repository.update_episode_storyboard(&flow_id, &json!([])).unwrap();
+    h.state
+        .repository
+        .set_episode_blocked_reason(&flow_id, "flow_quota_wait:video:100")
+        .unwrap();
+
+    let mut cooldowns = std::collections::HashMap::new();
+    let did = studio_server::quota_worker::quota_worker_tick(
+        &h.state,
+        &mut cooldowns,
+        std::time::Duration::from_secs(60),
+    )
+    .await;
+    assert!(did, "quota worker must resume Mode A even while Mode C is running");
+    let acts = h.state.repository.list_activity(&flow_id).unwrap();
+    assert!(
+        acts.iter().any(|e| e["level"] == json!("quota_worker")),
+        "expected quota_worker activity for {flow_id}: {acts:?}"
+    );
+}
+
+#[tokio::test]
+async fn recovery_worker_resumes_mode_a_while_mode_c_is_running() {
+    let h = make_harness();
+    let pid = h
+        .state
+        .repository
+        .create_project("Recovery Independent Proj", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let gem_ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Running Mode C", "https://example.com/r-gem", "text", "gemini")
+        .unwrap();
+    let gem_id = gem_ep["id"].as_str().unwrap().to_string();
+    let gem_job = h.state.repository.create_job(&gem_id, "assets", None, None, None).unwrap();
+    h.state
+        .repository
+        .update_job(gem_job["id"].as_str().unwrap(), Some("running"), None, None, None)
+        .unwrap();
+    let _gem_lease = h.state.try_lock_pipeline_for_mode("gemini", &gem_id).expect("gemini lane free");
+
+    let flow_ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Stalled Flow", "https://example.com/r-flow", "text", "flow")
+        .unwrap();
+    let flow_id = flow_ep["id"].as_str().unwrap().to_string();
+    h.state.repository.update_episode_status(&flow_id, "audio_ready").unwrap();
+    h.state.repository.update_episode_storyboard(&flow_id, &json!([])).unwrap();
+
+    let mut cooldowns = std::collections::HashMap::new();
+    let did = studio_server::server::recovery_worker_tick(
+        &h.state,
+        &mut cooldowns,
+        std::time::Instant::now(),
+    )
+    .await;
+    assert!(did, "recovery worker must resume Mode A even while Mode C is running");
+    let acts = h.state.repository.list_activity(&flow_id).unwrap();
+    assert!(
+        acts.iter().any(|e| e["level"] == json!("recovery_worker")),
+        "expected recovery_worker activity for {flow_id}: {acts:?}"
+    );
+}
+
+#[tokio::test]
+async fn recovery_worker_skips_published_episode_with_stale_status() {
+    let h = make_harness();
+    let pid = h
+        .state
+        .repository
+        .create_project("Published Guard Proj", "", "")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ep = h
+        .state
+        .repository
+        .create_episode(&pid, "Already Published", "https://example.com/stale-pub", "text", "gemini")
+        .unwrap();
+    let ep_id = ep["id"].as_str().unwrap().to_string();
+    h.state.repository.update_episode_status(&ep_id, "assets_ready").unwrap();
+    let out_dir = h.state.outputs_root.join(&ep_id);
+    fs::create_dir_all(&out_dir).unwrap();
+    fs::write(
+        out_dir.join("youtube_publication.json"),
+        serde_json::to_string(&json!({ "youtube_video_id": "abc123XYZ" })).unwrap(),
+    )
+    .unwrap();
+
+    let mut cooldowns = std::collections::HashMap::new();
+    let did = studio_server::server::recovery_worker_tick(
+        &h.state,
+        &mut cooldowns,
+        std::time::Instant::now(),
+    )
+    .await;
+    assert!(!did, "recovery worker must skip stale episode already published on YouTube");
+    assert!(h.state.repository.list_jobs(&ep_id).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -3493,4 +3866,59 @@ async fn scheduled_run_at_final_approved_surfaces_auto_publish_disabled_reason()
     assert_eq!(flow["state"], json!("succeeded"));
     assert_eq!(flow["gate"], Value::Null);
     assert_eq!(flow["last_run"]["error"], json!("auto-publish disabled"));
+}
+
+#[tokio::test]
+async fn delete_episode_removes_rows_outputs_and_guards_active_jobs() {
+    let h = make_harness();
+    let app = build_api_router(h.state.clone());
+
+    let (st, proj) = send_json(
+        &app,
+        "POST",
+        "/api/projects",
+        Some(json!({ "name": "Delete Project" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let project_id = proj["id"].as_str().unwrap().to_string();
+
+    let (st, ep) = send_json(
+        &app,
+        "POST",
+        "/api/episodes",
+        Some(json!({ "project_id": project_id, "title": "To Delete", "production_mode": "gemini" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let ep_id = ep["id"].as_str().unwrap().to_string();
+
+    // Unknown id -> 404.
+    let (st, _) = send_json(&app, "DELETE", "/api/episodes/does-not-exist", None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Queued job -> 409 and nothing removed.
+    let job = h.state.repository.create_job(&ep_id, "video", None, None, None).unwrap();
+    let (st, _) = send_json(&app, "DELETE", &format!("/api/episodes/{ep_id}"), None).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert!(h.state.repository.get_episode(&ep_id).unwrap().is_some());
+    h.state
+        .repository
+        .update_job(job["id"].as_str().unwrap(), Some("failed"), None, None, None)
+        .unwrap();
+
+    // No active jobs -> 200, DB row gone, outputs dir gone.
+    let outputs_dir = h.state.outputs_root.join(&ep_id);
+    fs::create_dir_all(outputs_dir.join("clips")).unwrap();
+    fs::write(outputs_dir.join("clips").join("scene-001.mp4"), b"clip").unwrap();
+    let (st, body) = send_json(&app, "DELETE", &format!("/api/episodes/{ep_id}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["deleted"], json!(true));
+    assert_eq!(body["episode_id"], json!(ep_id));
+    assert_eq!(body["outputs_removed"], json!(true));
+    assert!(!outputs_dir.exists());
+    let (st, _) = send_json(&app, "GET", &format!("/api/episodes/{ep_id}"), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = send_json(&app, "DELETE", &format!("/api/episodes/{ep_id}"), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
 }

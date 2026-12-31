@@ -274,6 +274,7 @@ pub struct QcVerdict {
 #[serde(default)]
 pub struct EpisodeMediaSummary {
     pub master_video_url: Option<String>,
+    pub master_audio_url: Option<String>,
     pub thumbnail_url: Option<String>,
     pub backup_thumbnail_url: Option<String>,
     pub qc_frames: Vec<String>,

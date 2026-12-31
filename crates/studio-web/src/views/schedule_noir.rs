@@ -171,7 +171,7 @@ fn gate_label(code: &str) -> &'static str {
     match code {
         "kill_switch" => "Công tắc dừng khẩn đang bật",
         "invalid_cron" => "Cron không hợp lệ",
-        "pipeline_busy" => "Pipeline khác đang chạy",
+        "pipeline_busy" => "Mode này đang có tập chạy",
         "mode_in_flight" => "Mode đang có episode chạy",
         "discover_failed" => "Không tìm được nguồn truyện",
         "starting" => "Đang khởi động",
@@ -192,7 +192,7 @@ pub(crate) fn gate_text(gate: &AutomationGate) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty());
     match code {
-        Some("pipeline_busy") => Some("Pipeline khác đang chạy — tự chạy khi xong".to_string()),
+        Some("pipeline_busy") => Some("Mode này đang có tập chạy — tự chạy khi xong".to_string()),
         Some("flow_quota_wait") => Some("Chờ quota Google Flow".to_string()),
         Some(c) => detail
             .filter(|d| d.chars().any(|ch| !ch.is_ascii()))
@@ -2028,7 +2028,7 @@ mod tests {
         };
         assert_eq!(
             gate_text(&busy).as_deref(),
-            Some("Pipeline khác đang chạy — tự chạy khi xong")
+            Some("Mode này đang có tập chạy — tự chạy khi xong")
         );
         let quota = AutomationGate {
             code: Some("flow_quota_wait".to_string()),
@@ -2245,7 +2245,7 @@ mod tests {
             "gate": { "code": "pipeline_busy", "detail": "mode flow đang giữ guard" }
         }))
         .expect_err("must be blocked");
-        assert!(blocked.contains("Pipeline khác đang chạy"));
+        assert!(blocked.contains("Mode này đang có tập chạy"));
         assert!(blocked.contains("mode flow đang giữ guard"));
         assert!(run_now_verdict(&json!({ "gate_code": "kill_switch" }))
             .expect_err("must be blocked")

@@ -193,6 +193,11 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
+fn local_gpu_tts_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 fn target_word_count() -> usize {
     std::env::var("NIGHTMARE_SCRIPT_TARGET_WORDS")
         .ok()
@@ -2438,6 +2443,11 @@ impl JobRunner {
         let provider: Arc<dyn AudioProvider> = match &self.audio_provider {
             Some(p) => Arc::clone(p),
             None => self.effective_capabilities().resolve_audio()?,
+        };
+        let _local_gpu_tts_guard = if provider.name().eq_ignore_ascii_case("voice_studio") {
+            Some(local_gpu_tts_lock().lock().await)
+        } else {
+            None
         };
 
         let mut scenes = episode

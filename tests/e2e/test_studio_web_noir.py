@@ -243,3 +243,171 @@ def test_skip_link_is_first_focusable_and_targets_main(studio):
         assert errors == []
     finally:
         page.close()
+
+
+@pytest.mark.parametrize(
+    ("ep_id", "mode", "title", "audio_path"),
+    [
+        (
+            "e505c019-8d8b-4723-aeba-0788bbc72b93",
+            "gemini",
+            "We were given one rule before entering the abandoned subway line: Do not whistle.",
+            "full_voiceover.mp3",
+        ),
+        (
+            "d9baaf30-af09-4a82-8c5f-803db899d5bc",
+            "code",
+            "The Marrow Point Beacon",
+            "master_story_voiceover.wav",
+        ),
+    ],
+)
+def test_mode_b_and_c_episodes_render_all_tabs_with_audio_and_media(studio, ep_id, mode, title, audio_path):
+    browser, base, shared = studio
+    state = _State(host=shared.host)
+    page = browser.new_page()
+    console_errors: list[str] = []
+
+    def on_console(msg):
+        if msg.type == "error":
+            text = msg.text
+            if any(noise in text for noise in ("net::ERR", "Failed to load resource", "ERR_FAILED")):
+                return
+            console_errors.append(text)
+
+    review_payload = {
+        "generated_at": "2027-01-01T00:00:00Z",
+        "episode": {
+            "id": ep_id,
+            "project_id": "p1",
+            "title": title,
+            "status": "published" if mode == "code" else "final_approved",
+            "production_mode": mode,
+            "blocked_reason": "",
+            "updated_at": "2026-12-30T13:46:38+00:00",
+        },
+        "media": {
+            "master_video_url": f"/api/media/episode/{ep_id}/final_master_with_voiceover.mp4",
+            "master_audio_url": f"/api/media/episode/{ep_id}/{audio_path}",
+            "thumbnail_url": f"/api/media/episode/{ep_id}/thumbnail_a.jpg",
+            "qc_frames": [],
+            "scene_count": 1,
+            "duration_seconds": 6.9,
+        },
+        "decisions": [],
+        "reviews": [],
+        "jobs": [],
+        "activity": [],
+    }
+    sb_payload = {
+        "episode_id": ep_id,
+        "title": title,
+        "production_mode": mode,
+        "total_scenes": 1,
+        "complete_scenes": 1,
+        "missing_image_count": 0,
+        "missing_video_count": 0,
+        "missing_audio_count": 0,
+        "master_audio_url": f"/api/media/episode/{ep_id}/{audio_path}",
+        "master_video_url": f"/api/media/episode/{ep_id}/final_master_with_voiceover.mp4",
+        "art_assets": [
+            {
+                "kind": "background",
+                "label": "bg 01 tunnel",
+                "filename": "bg_01_tunnel.png",
+                "image_url": f"/api/media/episode/{ep_id}/assets/bg_01_tunnel.png",
+            },
+            {
+                "kind": "character",
+                "label": "character jackson",
+                "filename": "character_jackson.png",
+                "image_url": f"/api/media/episode/{ep_id}/assets/character_jackson.png",
+            },
+        ],
+        "scenes": [
+            {
+                "scene_number": 1,
+                "shot": "Medium shot",
+                "narration": "Jackson stood silent in the tunnel.",
+                "duration_seconds": 6.92,
+                "image_url": f"/api/media/episode/{ep_id}/assets/bg_01_tunnel.png",
+                "image_missing": False,
+                "character_image_url": f"/api/media/episode/{ep_id}/assets/character_jackson.png",
+                "image_prompt": "dark tunnel",
+                "video_url": f"/api/media/episode/{ep_id}/clips/scene-001.mp4",
+                "video_missing": False,
+                "video_prompt": "slow push",
+                "audio_url": f"/api/media/episode/{ep_id}/audio/scene-001.mp3",
+                "audio_missing": False,
+                "template": "comic_scene_v2.html",
+                "environment": "Subway tunnel",
+                "subject": "Jackson",
+                "needs_manual": False,
+            }
+        ],
+    }
+
+    def custom_handler(route):
+        request = route.request
+        parts = urlsplit(request.url)
+        if parts.netloc != shared.host:
+            route.abort()
+            return
+        if parts.path == f"/api/episodes/{ep_id}/review":
+            route.fulfill(status=200, headers={"content-type": "application/json"}, body=json.dumps(review_payload))
+            return
+        if parts.path == f"/api/episodes/{ep_id}/storyboard-view":
+            route.fulfill(status=200, headers={"content-type": "application/json"}, body=json.dumps(sb_payload))
+            return
+        if parts.path.startswith("/api/media/"):
+            route.abort()
+            return
+        state.handler(route)
+
+    page.on("console", on_console)
+    page.on("pageerror", lambda exc: console_errors.append(f"pageerror: {exc}"))
+    page.route("**/*", custom_handler)
+    try:
+        page.goto(f"{base}/episodes/{ep_id}", wait_until="load")
+        page.locator(".ns-ep-title").wait_for(state="visible", timeout=20_000)
+        page.wait_for_timeout(300)
+
+        # Tổng quan: master audio player + storyboard preview
+        body_text = page.locator("main#main").inner_text()
+        assert "chỉ có cho tập Mode A" not in body_text
+        assert "chưa trả" not in body_text
+        assert page.locator("main#main audio[controls]").count() >= 1
+        assert page.locator("main#main img").count() >= 1
+
+        # Storyboard: scene image + inline audio, no "Cần người giúp" filter on Mode B/C
+        page.get_by_role("tab", name=re.compile(r"^Storyboard")).click()
+        page.wait_for_timeout(150)
+        sb_text = page.locator("main#main").inner_text()
+        assert "Cần người giúp" not in sb_text
+        assert "Subway tunnel" in sb_text
+        assert page.locator("main#main img").count() >= 2
+        assert page.locator("main#main audio[controls]").count() >= 1
+
+        # Ảnh: scene tile + art assets card
+        page.get_by_role("tab", name=re.compile(r"^Ảnh")).click()
+        page.wait_for_timeout(150)
+        assert "Tài sản mỹ thuật & Ảnh bìa" in page.locator("main#main").inner_text()
+        assert page.locator("main#main img").count() >= 3
+
+        # Video: master video + scene clip video
+        page.get_by_role("tab", name=re.compile(r"^Video")).click()
+        page.wait_for_timeout(150)
+        assert "Video tổng (Master)" in page.locator("main#main").inner_text()
+        assert page.locator("main#main video[controls]").count() == 2
+
+        # Giọng đọc: master audio + per-scene narration audio
+        page.get_by_role("tab", name=re.compile(r"^Giọng đọc")).click()
+        page.wait_for_timeout(150)
+        voice_text = page.locator("main#main").inner_text()
+        assert "Giọng đọc toàn tập" in voice_text
+        assert "Jackson stood silent in the tunnel." in voice_text
+        assert page.locator("main#main audio[controls]").count() == 2
+
+        assert console_errors == [], f"console errors on {mode}: {console_errors}"
+    finally:
+        page.close()

@@ -1227,3 +1227,42 @@ fn production_schedule_runs_persist_are_unique_for_cron_and_repeatable_for_manua
 fn dir_path(p: &Path) -> std::path::PathBuf {
     p.join("studio.db")
 }
+
+#[test]
+fn delete_episode_cascades_and_cleans_non_fk_references() {
+    let (_dir, repo) = temp_repo();
+    let project = repo.create_project("P", "", "").expect("project");
+    let pid = project["id"].as_str().unwrap().to_string();
+    let ep = repo
+        .create_episode(&pid, "Target", "", "text", "flow")
+        .expect("episode");
+    let eid = ep["id"].as_str().unwrap().to_string();
+    let other = repo
+        .create_episode(&pid, "Keep", "", "text", "flow")
+        .expect("other episode");
+    let oid = other["id"].as_str().unwrap().to_string();
+
+    repo.create_job(&eid, "video", None, None, None).expect("job");
+    repo.save_rule_finding("R1", "error", "msg", "video", "scene", &eid, "", None)
+        .expect("finding");
+    let run = repo
+        .create_manual_schedule_run(&pid, "flow", "2026-12-31")
+        .expect("run");
+    repo.update_schedule_run(run["id"].as_str().unwrap(), &json!({ "episode_id": eid }))
+        .expect("assign run");
+    repo.create_episode_batch(&pid, &[eid.clone(), oid.clone()], "B", "flow", "serialized")
+        .expect("batch");
+
+    assert!(repo.episode_has_active_jobs(&eid).unwrap(), "queued job counts as active");
+    assert!(repo.delete_episode(&eid).unwrap());
+    assert!(!repo.delete_episode(&eid).unwrap());
+
+    assert!(repo.get_episode(&eid).unwrap().is_none());
+    assert!(repo.list_jobs(&eid).unwrap().is_empty());
+    assert!(repo.list_rule_findings(Some(&eid), 10).unwrap().is_empty());
+    let runs = repo.list_schedule_runs(Some(&pid), Some("flow"), 10).unwrap();
+    assert_eq!(runs[0]["episode_id"], json!(null));
+    let batches = repo.list_episode_batches(Some(&pid), 10).unwrap();
+    assert_eq!(batches[0]["episode_ids"], json!([oid.clone()]));
+    assert!(repo.get_episode(&oid).unwrap().is_some());
+}

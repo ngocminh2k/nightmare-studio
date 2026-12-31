@@ -114,9 +114,17 @@ pub async fn quota_worker_tick(
     }
     cooldowns.retain(|_, since| since.elapsed() < cooldown_window);
 
-    // Any running job anywhere blocks starting another episode (protects GPU/VoiceStudio).
+    // Only running jobs in Mode A ("flow") block resuming another Mode A episode;
+    // Mode C / Mode B never block Mode A.
     if let Ok(all_eps) = state.repository.list_episodes(None) {
         for ep in &all_eps {
+            let mode = ep
+                .get("production_mode")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if crate::state::normalize_pipeline_mode(mode) != "flow" {
+                continue;
+            }
             let id = ep.get("id").and_then(Value::as_str).unwrap_or("");
             if id.is_empty() {
                 continue;
@@ -135,15 +143,16 @@ pub async fn quota_worker_tick(
         }
     }
 
-    let Some(lease) = state.try_lock_pipeline("") else {
+    let Some(lease) = state.try_lock_pipeline_for_mode("flow", "") else {
         return false;
     };
     let Ok(episodes) = state.repository.list_episodes(None) else {
         return false;
     };
     let now = chrono::Utc::now().timestamp();
-    let Some((ep_id, _wait)) =
-        due_quota_wait_episodes(&episodes, now, cooldowns).into_iter().next()
+    let Some((ep_id, _wait)) = due_quota_wait_episodes(&episodes, now, cooldowns)
+        .into_iter()
+        .find(|(id, _)| !state.episode_has_publication(id))
     else {
         return false;
     };

@@ -155,7 +155,16 @@ mod tests {
     }
 }
 
-// ── Storyboard view (docs/product/STORYBOARD_VIEW_SPEC.md) ─────────────────
+// ── Storyboard view (docs/product/STORYBOARD_VIEW_SPEC.md + MODE_BC_PARITY_AND_CONCURRENCY_SPEC.md) ─────────────────
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StoryboardArtAsset {
+    pub kind: String,
+    pub label: String,
+    pub filename: String,
+    pub image_url: String,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -175,10 +184,16 @@ pub struct StoryboardScene {
     pub duration_seconds: Option<f64>,
     pub image_url: Option<String>,
     pub image_missing: bool,
+    pub character_image_url: Option<String>,
     pub image_prompt: String,
     pub video_url: Option<String>,
     pub video_missing: bool,
     pub video_prompt: String,
+    pub audio_url: Option<String>,
+    pub audio_missing: bool,
+    pub template: String,
+    pub environment: String,
+    pub subject: String,
     pub manual_task: Option<StoryboardManualTask>,
     pub needs_manual: bool,
 }
@@ -188,9 +203,14 @@ pub struct StoryboardScene {
 pub struct StoryboardView {
     pub episode_id: String,
     pub title: String,
+    pub production_mode: String,
     pub total_scenes: u64,
     pub complete_scenes: u64,
     pub missing_image_count: u64,
     pub missing_video_count: u64,
+    pub missing_audio_count: u64,
+    pub master_audio_url: Option<String>,
+    pub master_video_url: Option<String>,
+    pub art_assets: Vec<StoryboardArtAsset>,
     pub scenes: Vec<StoryboardScene>,
 }

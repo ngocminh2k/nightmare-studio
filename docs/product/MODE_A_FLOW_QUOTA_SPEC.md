@@ -1836,3 +1836,77 @@ Trạng thái tập `666382b2` sau thử nghiệm: `audio_ready`, `clips/` rỗn
 Lưu ý vận hành: `data/rerender_character_videos.py` (Mode C) đang chạy nền giữ server cũ trên :8010
 và chiếm `target/release/nightmare-studio.exe` ⇒ chưa thể build lại binary release; bản sửa L1–L6
 hiện chạy bằng binary debug (`target/debug/nightmare-studio.exe`).
+
+
+## 13. REVISED 4 — Xoá tập (`DELETE /api/episodes/{id}`) + dọn 8 tập cũ (PO yêu cầu 2026-12-31)
+
+### 13.1 Mục tiêu & phạm vi
+
+- Thêm chức năng **xoá vĩnh viễn một tập** khỏi DB + media đầu ra (outputs), dùng cho mọi tập
+  (`flow` / `code` / `gemini`), từ API và UI.
+- Dọn 8 tập cũ trong `data/studio.db` bằng đúng API này:
+  `aa207463-c652-495c-a275-61272ccc0915`, `6fb2a4e5-…`, `812b393b-…`, `e82f170f-…`,
+  `a87b7580-…`, `ae61c2f4-…`, `c02ad948-…`, `e54b54cb-…` (uuid đầy đủ tra trong DB trước khi xoá).
+- Không áp dụng cho 3 tập còn lại (`666382b2`, `d61b0c1f`, `4cf20a30`).
+
+### 13.2 API
+
+`DELETE /api/episodes/{episode_id}`
+
+| Trường hợp | Mã | Body |
+|---|---|---|
+| Tập không tồn tại | 404 | `{"detail": "Episode not found"}` (format lỗi hiện có) |
+| Có job `running`/`queued` của tập đó | 409 | `{"detail": "Episode has running or queued jobs — stop/cancel them first"}` |
+| Thành công | 200 | `{"deleted": true, "episode_id": "<id>", "outputs_removed": true|false}` |
+
+- Guard 409 kiểm tra `jobs` của tập có `status IN ('running','queued')`; job `done/failed/cancelled`
+  không chặn. Không đụng job của tập khác.
+- Xoá DB trong **một transaction**: `DELETE FROM episodes WHERE id = ?` (cascade xoá `reviews`,
+  `jobs`, `episode_events`, `assets`, `starting_frames`, `scene_specs`, `llm_call_traces`,
+  `canon_entries`, `character_digest_entries`, `agent_tasks`, `agent_decisions`, `quality_reports`,
+  `video_metrics`, `acting_directions`, `channel_packaging_reviews`, `video_checkpoints`,
+  `channel_learnings`, `episode_casts`, `episode_packages`, `manual_tasks`, `manual_artifacts`;
+  `acp_sessions.episode_id` ⇒ `NULL`), kèm dọn các bảng **không** có FK cascade:
+  - `DELETE FROM rule_findings WHERE episode_id = ?`
+  - `UPDATE production_schedule_runs SET episode_id = NULL WHERE episode_id = ?`
+  - `episode_batches.episode_ids_json`: bỏ id khỏi mảng JSON (nếu có), giữ nguyên các id khác.
+- Xoá đĩa: `outputs_root/<episode_id>` (mặc định `data/outputs/<episode_id>`) — chỉ xoá khi đường
+  dẫn nằm trong `outputs_root` và là directory; lỗi xoá file không rollback DB nhưng trả
+  `outputs_removed: false` + log warning (DB đã xoá là kết quả chính).
+- Không có khôi phục (hard delete). UI phải hỏi xác nhận trước khi gọi.
+
+### 13.3 UI
+
+- `/mode-a`: mỗi thẻ tập Mode A thêm nút `Xoá tập` (tone nguy hiểm) cạnh `Mở xem & Hậu kiểm`.
+- `/review` toolbar: thêm nút `Xoá tập` cho tập đang chọn.
+- Bấm nút ⇒ `window.confirm("Xoá vĩnh viễn tập …? Không thể hoàn tác.")`; đồng ý ⇒ gọi
+  `DELETE episodes/{id}`; xong ⇒ refresh danh sách (`control` ở `/mode-a`; `episodes` + `review`
+  ở `/review`, tập đang chọn chuyển sang tập kế tiếp hoặc rỗng). Lỗi (409/404/500) hiển thị ở
+  `ErrorNote` sẵn có của màn hình, không đổi trang.
+
+### 13.4 Acceptance Criteria (REVISED 4)
+
+| ID | Given | When | Then |
+|---|---|---|---|
+| AC-54 | Tập có jobs/manual_tasks/events/reviews | `DELETE /api/episodes/{id}` | 200 `deleted=true`; `GET /api/episodes/{id}` ⇒ 404; không còn row nào của id trong các bảng `episode_id` (kể cả `rule_findings`, `episode_batches.episode_ids_json` không chứa id, `production_schedule_runs.episode_id` NULL); thư mục `outputs/<id>` không còn |
+| AC-55 | Tập có job `running`/`queued` | `DELETE /api/episodes/{id}` | 409; episode + jobs + outputs còn nguyên |
+| AC-56 | Id không tồn tại | `DELETE /api/episodes/{id}` | 404; không 500 |
+| AC-57 | Mở `/mode-a` hoặc `/review` | Bấm `Xoá tập`, xác nhận | Gọi DELETE, danh sách tải lại không còn tập đó; huỷ confirm ⇒ không gọi API |
+
+### 13.5 File cần sửa/thêm
+
+| File | Thay đổi |
+|---|---|
+| `crates/studio-db/src/repo.rs` | `delete_episode`: transaction + dọn `rule_findings`, `production_schedule_runs`, `episode_batches.episode_ids_json`; thêm `episode_has_active_jobs(id)` |
+| `crates/studio-server/src/routes_core.rs` | route `DELETE /api/episodes/{episode_id}` (`delete_episode` handler): 404/409/200 + xoá outputs dir |
+| `crates/studio-web/src/views/mode_a.rs` | nút `Xoá tập` + confirm + `delete_json` + refresh `control` |
+| `crates/studio-web/src/views/review.rs` | nút `Xoá tập` + confirm + `delete_json` + refresh `episodes`/`review` |
+| tests | `studio-db` unit test delete cascade + cleanup; `studio-server` handler test 200/404/409; `studio-web` pure test confirm text (nếu có helper thuần) |
+
+### 13.6 Dọn 8 tập (chạy sau khi build xong)
+
+1. Backup JSON các row `episodes` (id, title, status) + list outputs dir vào
+   `data/backups/deleted-episodes-20261231.json` (không copy DB/media).
+2. Gọi `DELETE /api/episodes/{id}` cho từng id trong danh sách 13.1 (hoặc cùng logic repo nếu
+   server chưa restart); kiểm tra 8 id không còn trong `episodes`, outputs dir đã xoá, các tập khác
+   (`666382b2`, `d61b0c1f`, `4cf20a30`) còn nguyên.

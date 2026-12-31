@@ -23,10 +23,12 @@ use yew_router::prelude::use_navigator;
 use crate::api::{delete_json, post_empty_json, post_form, post_json, use_query_param, use_resource};
 use crate::components::app_shell::AppLink;
 use crate::components::ui::noir::{
-    status_label, Chip, EmptyNote, ErrorNote, LoadingNote, StatusChip,
+    status_label, Chip, ErrorNote, LoadingNote, StatusChip,
 };
 use crate::format::{format_vn_int, label_for, label_for_job, quota_wait_parts};
-use crate::mode_a::{manual_role, scene_brief, ManualTaskAck, StoryboardScene, StoryboardView};
+use crate::mode_a::{
+    manual_role, scene_brief, ManualTaskAck, StoryboardArtAsset, StoryboardScene, StoryboardView,
+};
 use crate::routes::Route;
 use crate::types::{
     ActivityEntry, ControlPayload, Episode, EpisodeBrief, EpisodeMediaSummary, Job, Review,
@@ -82,7 +84,7 @@ impl Tab {
             "storyboard" => Self::Storyboard,
             "anh" | "images" => Self::Images,
             "video" => Self::Video,
-            "gioongdoc" | "voice" => Self::Voice,
+            "gioongdoc" | "giongdoc" | "voice" => Self::Voice,
             "qc" | "review" => Self::Qc,
             _ => Self::Overview,
         }
@@ -94,22 +96,38 @@ enum SbFilter {
     All,
     MissingImage,
     MissingVideo,
+    MissingAudio,
     Manual,
 }
 
 impl SbFilter {
-    const ALL: [SbFilter; 4] = [
-        Self::All,
-        Self::MissingImage,
-        Self::MissingVideo,
-        Self::Manual,
-    ];
+    fn filters_for(mode: Option<&str>) -> &'static [SbFilter] {
+        const MODE_A: [SbFilter; 5] = [
+            SbFilter::All,
+            SbFilter::MissingImage,
+            SbFilter::MissingVideo,
+            SbFilter::MissingAudio,
+            SbFilter::Manual,
+        ];
+        const OTHER: [SbFilter; 4] = [
+            SbFilter::All,
+            SbFilter::MissingImage,
+            SbFilter::MissingVideo,
+            SbFilter::MissingAudio,
+        ];
+        if is_mode_a(mode) {
+            &MODE_A
+        } else {
+            &OTHER
+        }
+    }
 
     fn label(self) -> &'static str {
         match self {
             Self::All => "Tất cả",
             Self::MissingImage => "Thiếu ảnh",
             Self::MissingVideo => "Thiếu video",
+            Self::MissingAudio => "Thiếu giọng",
             Self::Manual => "Cần người giúp",
         }
     }
@@ -119,9 +137,41 @@ impl SbFilter {
             Self::All => true,
             Self::MissingImage => usable_image(s).is_none(),
             Self::MissingVideo => usable_video(s).is_none(),
+            Self::MissingAudio => usable_audio(s).is_none(),
             Self::Manual => s.needs_manual,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VoiceFilter {
+    All,
+    HasAudio,
+    MissingAudio,
+}
+
+impl VoiceFilter {
+    const ALL: [VoiceFilter; 3] = [Self::All, Self::HasAudio, Self::MissingAudio];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "Tất cả",
+            Self::HasAudio => "Có giọng",
+            Self::MissingAudio => "Thiếu giọng",
+        }
+    }
+
+    fn matches(self, s: &StoryboardScene) -> bool {
+        match self {
+            Self::All => true,
+            Self::HasAudio => usable_audio(s).is_some(),
+            Self::MissingAudio => usable_audio(s).is_none(),
+        }
+    }
+}
+
+fn is_mode_a(mode: Option<&str>) -> bool {
+    matches!(mode.unwrap_or("flow").trim().to_ascii_lowercase().as_str(), "" | "flow")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,12 +232,13 @@ fn stage_steps(
             let t = v.total_scenes;
             (
                 t.saturating_sub(v.missing_image_count),
+                t.saturating_sub(v.missing_audio_count),
                 t,
                 t.saturating_sub(v.missing_video_count),
             )
         })
-        .filter(|(_, t, _)| *t > 0);
-    if let Some((img_done, total, vid_done)) = sb_ctx {
+        .filter(|(_, _, t, _)| *t > 0);
+    if let Some((img_done, _aud_done, total, vid_done)) = sb_ctx {
         if states[1] == Active {
             states[1] = Done;
         }
@@ -219,9 +270,10 @@ fn stage_steps(
         blocked_text = "chờ duyệt";
     }
 
-    let scene_n = sb_ctx.map(|(_, t, _)| t).unwrap_or(episode_scene_count);
-    let img_sub = sb_ctx.map(|(d, t, _)| format!("{d}/{t} ảnh"));
-    let vid_sub = sb_ctx.map(|(_, t, d)| format!("{d}/{t} video"));
+    let scene_n = sb_ctx.map(|(_, _, t, _)| t).unwrap_or(episode_scene_count);
+    let img_sub = sb_ctx.map(|(d, _, t, _)| format!("{d}/{t} ảnh"));
+    let aud_sub = sb_ctx.map(|(_, a, t, _)| format!("{a}/{t} giọng"));
+    let vid_sub = sb_ctx.map(|(_, _, t, d)| format!("{d}/{t} video"));
     let sub_for = |i: usize, state: StageState| -> String {
         match state {
             Blocked => blocked_text.to_string(),
@@ -233,6 +285,7 @@ fn stage_steps(
             Done => match i {
                 1 if scene_n > 0 => format!("{scene_n} scene"),
                 2 => img_sub.clone().unwrap_or_else(|| "xong".to_string()),
+                3 => aud_sub.clone().unwrap_or_else(|| "xong".to_string()),
                 4 => vid_sub.clone().unwrap_or_else(|| "xong".to_string()),
                 5 => "EDL".to_string(),
                 _ => "xong".to_string(),
@@ -247,7 +300,7 @@ fn stage_steps(
                     }
                 }
                 2 => img_sub.clone().unwrap_or_else(|| "đang tạo".to_string()),
-                3 => "đang tạo".to_string(),
+                3 => aud_sub.clone().unwrap_or_else(|| "đang tạo".to_string()),
                 4 => vid_sub.clone().unwrap_or_else(|| "đang render".to_string()),
                 5 => "EDL".to_string(),
                 _ => "SEO".to_string(),
@@ -267,6 +320,60 @@ fn usable_image(scene: &StoryboardScene) -> Option<&str> {
         .as_deref()
         .map(str::trim)
         .filter(|u| !u.is_empty() && !scene.image_missing)
+}
+
+fn usable_character_image(scene: &StoryboardScene) -> Option<&str> {
+    scene
+        .character_image_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+}
+
+fn usable_audio(scene: &StoryboardScene) -> Option<&str> {
+    scene
+        .audio_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && !scene.audio_missing)
+}
+
+fn audio_chip(scene: &StoryboardScene) -> (&'static str, &'static str) {
+    if usable_audio(scene).is_some() {
+        ("Giọng xong", "sage")
+    } else {
+        ("Chưa có giọng", "muted")
+    }
+}
+
+fn resolved_master_audio<'a>(
+    sb: Option<&'a StoryboardView>,
+    media: Option<&'a EpisodeMediaSummary>,
+) -> Option<&'a str> {
+    sb.and_then(|v| v.master_audio_url.as_deref())
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .or_else(|| {
+            media
+                .and_then(|m| m.master_audio_url.as_deref())
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+        })
+}
+
+fn resolved_master_video<'a>(
+    sb: Option<&'a StoryboardView>,
+    media: Option<&'a EpisodeMediaSummary>,
+) -> Option<&'a str> {
+    sb.and_then(|v| v.master_video_url.as_deref())
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .or_else(|| {
+            media
+                .and_then(|m| m.master_video_url.as_deref())
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+        })
 }
 
 fn usable_video(scene: &StoryboardScene) -> Option<&str> {
@@ -691,6 +798,16 @@ fn kv_row(label: &str, value: String, class: Option<&'static str>) -> Html {
 
 fn frame_html(scene: &StoryboardScene) -> Html {
     if let Some(url) = usable_image(scene) {
+        let char_overlay = usable_character_image(scene).map(|char_url| {
+            html! {
+                <img
+                    class="ns-scene-char"
+                    src={char_url.to_string()}
+                    alt={format!("Nhân vật scene {}", scene.scene_number)}
+                    loading="lazy"
+                />
+            }
+        });
         html! {
             <div class="ns-frame ns-scene-img">
                 <img
@@ -698,6 +815,7 @@ fn frame_html(scene: &StoryboardScene) -> Html {
                     alt={format!("Ảnh scene {}", scene.scene_number)}
                     loading="lazy"
                 />
+                { char_overlay.unwrap_or_default() }
             </div>
         }
     } else {
@@ -783,9 +901,39 @@ fn help_panel(scene: &StoryboardScene, help: &HelpUi) -> Html {
     }
 }
 
+fn scene_meta_line(scene: &StoryboardScene) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    let env = scene.environment.trim();
+    if !env.is_empty() {
+        parts.push(env);
+    }
+    let subj = scene.subject.trim();
+    if !subj.is_empty() {
+        parts.push(subj);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
+    }
+}
+
 fn scene_card(scene: &StoryboardScene, in_review: bool, help: Option<&HelpUi>) -> Html {
     let (img_label, img_tone) = image_chip(scene, in_review);
     let (vid_label, vid_tone) = video_chip(scene);
+    let (aud_label, aud_tone) = audio_chip(scene);
+    let meta_line = scene_meta_line(scene);
+    let audio_player = usable_audio(scene).map(|url| {
+        html! {
+            <audio
+                class="ns-audio ns-scene-audio"
+                controls={true}
+                preload="none"
+                src={url.to_string()}
+                aria-label={format!("Giọng đọc scene {}", scene.scene_number)}
+            ></audio>
+        }
+    });
     let helper = match help.filter(|_| scene_needs_helper(scene)) {
         Some(h) => {
             let scene_number = scene.scene_number;
@@ -823,10 +971,17 @@ fn scene_card(scene: &StoryboardScene, in_review: bool, help: Option<&HelpUi>) -
                     <span class="ns-scene-no">{ format!("SCENE {}", scene.scene_number) }</span>
                     <span class="ns-scene-dur">{ format_scene_duration(scene.duration_seconds) }</span>
                 </div>
+                { if let Some(line) = meta_line {
+                    html! { <div class="ns-scene-meta">{ line }</div> }
+                } else {
+                    html! {}
+                }}
                 <p class="ns-scene-text">{ truncate_excerpt(&scene.narration, 180) }</p>
+                { audio_player.unwrap_or_default() }
                 <div class="ns-scene-foot">
                     <Chip tone={AttrValue::from(img_tone)}>{ img_label }</Chip>
                     <Chip tone={AttrValue::from(vid_tone)}>{ vid_label }</Chip>
+                    <Chip tone={AttrValue::from(aud_tone)}>{ aud_label }</Chip>
                 </div>
                 { helper }
             </div>
@@ -875,129 +1030,88 @@ fn video_tile(scene: &StoryboardScene) -> Html {
     }
 }
 
-const MODE_B_STORYBOARD: &str =
-    "Mode B dựng storyboard trong bước Code — chưa có bảng cảnh xem chi tiết ở màn này.";
-const MODE_B_IMAGES: &str = "Mode B chưa trả danh sách ảnh cho màn này.";
-const MODE_B_VIDEO: &str = "Mode B chưa trả clip xem trước cho màn này.";
-
-/// Mode B ("code") tabs have no scene-level payload; each tab gets its own hint + way out.
-fn mode_b_hint(tab: Tab) -> Option<(&'static str, Tab, &'static str)> {
-    match tab {
-        Tab::Storyboard => Some((MODE_B_STORYBOARD, Tab::Overview, "Về Tổng quan")),
-        Tab::Images => Some((MODE_B_IMAGES, Tab::Qc, "Xem QC")),
-        Tab::Video => Some((MODE_B_VIDEO, Tab::Overview, "Về Tổng quan")),
-        _ => None,
-    }
-}
-
-fn empty_with_link(message: &'static str, target: Tab, link: &'static str, on_pick: &Callback<Tab>) -> Html {
-    let onclick = {
-        let on_pick = on_pick.clone();
-        Callback::from(move |e: MouseEvent| {
-            e.prevent_default();
-            on_pick.emit(target);
-        })
-    };
-    html! {
-        <div class="ns-empty">
-            <strong>{ message }</strong>
-            <p><a class="ns-link" href={format!("?tab={}", target.slug())} onclick={onclick}>{ link }</a></p>
-        </div>
-    }
-}
-
-fn storyboard_unavailable(
-    tab: Tab,
-    active_tab: Tab,
-    mode: Option<&str>,
-    loading: bool,
-    err: &str,
-    on_pick: &Callback<Tab>,
-) -> Html {
+fn storyboard_unavailable(loading: bool, err: &str) -> Html {
     if loading && err.is_empty() {
         return html! { <LoadingNote /> };
     }
-    if mode == Some("code") {
-        let Some((message, target, link)) = mode_b_hint(tab) else {
-            return html! {};
-        };
-        if target == active_tab {
-            return html! { <div class="ns-empty"><strong>{ message }</strong></div> };
-        }
-        return empty_with_link(message, target, link, on_pick);
+    if !err.is_empty() {
+        return html! { <ErrorNote message={AttrValue::from(err.to_string())} /> };
     }
-    if err.is_empty() {
-        return html! {};
-    }
-    if matches!(mode, Some(m) if m != "flow") {
-        return html! {
-            <EmptyNote
-                title="Không có storyboard chi tiết cho mode này"
-                hint={Some(AttrValue::from("Dữ liệu chi tiết theo scene chỉ có cho tập Mode A · Flow."))}
-            />
-        };
-    }
-    html! { <ErrorNote message={AttrValue::from(err.to_string())} /> }
+    html! { <p class="ns-note">{ "Chưa có dữ liệu storyboard cho tập này." }</p> }
 }
 
-fn mode_b_images(media: Option<&EpisodeMediaSummary>, on_pick: &Callback<Tab>) -> Html {
-    let mut urls: Vec<&str> = Vec::new();
+fn asset_kind_label(kind: &str) -> (&'static str, &'static str) {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "background" => ("Nền", "steel"),
+        "character" => ("Nhân vật", "violet"),
+        "prop" => ("Đạo cụ", "gold"),
+        "thumbnail" => ("Ảnh bìa", "ember"),
+        "qc" => ("QC", "sage"),
+        _ => ("Tài sản", "muted"),
+    }
+}
+
+fn art_assets_card(
+    art_assets: &[StoryboardArtAsset],
+    media: Option<&EpisodeMediaSummary>,
+) -> Html {
+    let mut extras: Vec<(&'static str, String, &str, bool)> = Vec::new();
     if let Some(m) = media {
-        for u in [m.thumbnail_url.as_deref(), m.backup_thumbnail_url.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            if !u.trim().is_empty() {
-                urls.push(u);
-            }
+        if let Some(u) = m.thumbnail_url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+            extras.push(("thumbnail", "Ảnh bìa A".to_string(), u, false));
         }
-        for u in &m.qc_frames {
-            if !u.trim().is_empty() {
-                urls.push(u);
+        if let Some(u) = m.backup_thumbnail_url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+            extras.push(("thumbnail", "Ảnh bìa B".to_string(), u, false));
+        }
+        for (i, u) in m.qc_frames.iter().enumerate() {
+            let trimmed = u.trim();
+            if !trimmed.is_empty() {
+                extras.push(("qc", format!("Khung QC {}", i + 1), trimmed, false));
             }
         }
     }
-    if urls.is_empty() {
-        return html! {
-            <section class="ns-card ns-card-pad">
-                <div class="ns-section-head"><h2 class="ns-h2">{ "Ảnh" }</h2></div>
-                { empty_with_link(MODE_B_IMAGES, Tab::Qc, "Xem QC", on_pick) }
-            </section>
-        };
+    let total = extras.len() + art_assets.len();
+    if total == 0 {
+        return html! {};
     }
     html! {
         <section class="ns-card ns-card-pad">
             <div class="ns-tab-bar">
-                <span class="ns-eyebrow">{ format!("{} ảnh từ bản dựng", urls.len()) }</span>
+                <h2 class="ns-h2">{ "Tài sản mỹ thuật & Ảnh bìa" }</h2>
+                <span class="ns-eyebrow">{ format!("{} tài sản", format_vn_int(total)) }</span>
             </div>
-            <div class="ns-scene-grid ns-four">
-                { for urls.into_iter().enumerate().map(|(i, u)| html! {
-                    <div class="ns-frame ns-scene-img" key={i}>
-                        <img src={u.to_string()} alt={format!("Ảnh {}", i + 1)} loading="lazy" />
-                    </div>
+            <div class="ns-art-grid">
+                { for extras.into_iter().enumerate().map(|(i, (kind, label, url, contain))| {
+                    let (klabel, ktone) = asset_kind_label(kind);
+                    html! {
+                        <article class="ns-card ns-art-card" key={format!("extra-{i}")}>
+                            <div class={classes!("ns-art-frame", contain.then_some("ns-art-contain"))}>
+                                <img src={url.to_string()} alt={label.clone()} loading="lazy" />
+                            </div>
+                            <div class="ns-art-cap">
+                                <Chip tone={AttrValue::from(ktone)}>{ klabel }</Chip>
+                                <b title={label.clone()}>{ label }</b>
+                            </div>
+                        </article>
+                    }
+                })}
+                { for art_assets.iter().map(|a| {
+                    let (klabel, ktone) = asset_kind_label(&a.kind);
+                    let contain = matches!(a.kind.as_str(), "character" | "prop");
+                    html! {
+                        <article class="ns-card ns-art-card" key={a.filename.clone()}>
+                            <div class={classes!("ns-art-frame", contain.then_some("ns-art-contain"))}>
+                                <img src={a.image_url.clone()} alt={a.label.clone()} loading="lazy" />
+                            </div>
+                            <div class="ns-art-cap">
+                                <Chip tone={AttrValue::from(ktone)}>{ klabel }</Chip>
+                                <b title={a.filename.clone()}>{ a.label.clone() }</b>
+                            </div>
+                        </article>
+                    }
                 })}
             </div>
         </section>
-    }
-}
-
-fn mode_b_video(media: Option<&EpisodeMediaSummary>, on_pick: &Callback<Tab>) -> Html {
-    match media
-        .and_then(|m| m.master_video_url.as_deref())
-        .filter(|u| !u.trim().is_empty())
-    {
-        Some(url) => html! {
-            <section class="ns-card ns-card-pad">
-                <div class="ns-tab-bar"><span class="ns-eyebrow">{ "Video tổng" }</span></div>
-                <video class="ns-video-full" controls={true} preload="metadata" src={url.to_string()}></video>
-            </section>
-        },
-        None => html! {
-            <section class="ns-card ns-card-pad">
-                <div class="ns-section-head"><h2 class="ns-h2">{ "Video" }</h2></div>
-                { empty_with_link(MODE_B_VIDEO, Tab::Overview, "Về Tổng quan", on_pick) }
-            </section>
-        },
     }
 }
 
@@ -1162,6 +1276,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
     }
     let active_tab = *tab;
     let sb_filter = use_state(|| SbFilter::All);
+    let voice_filter = use_state(|| VoiceFilter::All);
     let note = use_state(String::new);
     let busy = use_state(String::new);
     let action_error = use_state(String::new);
@@ -1752,6 +1867,9 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
     let sb_video = sb_data
         .filter(|s| s.total_scenes > 0)
         .map(|s| (s.total_scenes.saturating_sub(s.missing_video_count), s.total_scenes));
+    let sb_audio = sb_data
+        .filter(|s| s.total_scenes > 0)
+        .map(|s| (s.total_scenes.saturating_sub(s.missing_audio_count), s.total_scenes));
     let tabs_html = html! {
         <>
             <nav class="ns-tabs2" role="tablist" aria-label="Mục của tập">
@@ -1759,7 +1877,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                 { tab_anchor(Tab::Storyboard, active_tab, sb_total.map(|n| format_vn_int(n as usize)), &on_pick) }
                 { tab_anchor(Tab::Images, active_tab, sb_total.map(|n| format_vn_int(n as usize)), &on_pick) }
                 { tab_anchor(Tab::Video, active_tab, sb_video.map(|(d, t)| format!("{d}/{t}")), &on_pick) }
-                { tab_anchor(Tab::Voice, active_tab, None, &on_pick) }
+                { tab_anchor(Tab::Voice, active_tab, sb_audio.map(|(d, t)| format!("{d}/{t}")), &on_pick) }
                 { tab_anchor(Tab::Qc, active_tab, qc_overall.map(|s| format!("{s:.1}")), &on_pick) }
             </nav>
             <span class="ns-swipe-hint" aria-hidden="true">{ "vuốt ngang →" }</span>
@@ -1821,6 +1939,35 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
         </section>
     };
 
+    let review_media = review.data.as_ref().and_then(|p| p.media.as_ref());
+    let master_audio_url = resolved_master_audio(sb_data, review_media);
+    let master_video_url = resolved_master_video(sb_data, review_media);
+
+    let overview_audio = master_audio_url.map(|url| {
+        let goto_voice = {
+            let on_pick = on_pick.clone();
+            Callback::from(move |e: MouseEvent| {
+                e.prevent_default();
+                on_pick.emit(Tab::Voice);
+            })
+        };
+        html! {
+            <section class="ns-card ns-card-pad">
+                <div class="ns-section-head">
+                    <h2 class="ns-h2">{ "Nghe giọng đọc toàn tập" }</h2>
+                    <a class="ns-link" href="?tab=gioongdoc" onclick={goto_voice}>{ "Mở giọng đọc từng scene →" }</a>
+                </div>
+                <audio
+                    class="ns-audio"
+                    controls={true}
+                    preload="metadata"
+                    src={url.to_string()}
+                    aria-label="Giọng đọc toàn tập"
+                ></audio>
+            </section>
+        }
+    });
+
     let overview_storyboard = if let Some(sb) = sb_data {
         let picked = pick_focus_scenes(&sb.scenes, 4);
         let heading = match focus_scene_number(&sb.scenes) {
@@ -1854,7 +2001,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
         html! {
             <section class="ns-card ns-card-pad">
                 <div class="ns-section-head"><h2 class="ns-h2">{ "Storyboard" }</h2></div>
-                { storyboard_unavailable(Tab::Storyboard, active_tab, mode.as_deref(), storyboard.loading, &storyboard.error, &on_pick) }
+                { storyboard_unavailable(storyboard.loading, &storyboard.error) }
             </section>
         }
     };
@@ -1907,17 +2054,23 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
         on_help,
         on_upload: on_help_upload,
     };
+    let mode_a = is_mode_a(mode.as_deref());
     let main_col: Html = match active_tab {
-        Tab::Overview => html! { <>{ overview_progress }{ overview_storyboard }</> },
+        Tab::Overview => html! { <>{ overview_progress }{ overview_audio.unwrap_or_default() }{ overview_storyboard }</> },
         Tab::Storyboard => match sb_data {
             None => html! {
                 <section class="ns-card ns-card-pad">
                     <div class="ns-section-head"><h2 class="ns-h2">{ "Storyboard" }</h2></div>
-                    { storyboard_unavailable(Tab::Storyboard, active_tab, mode.as_deref(), storyboard.loading, &storyboard.error, &on_pick) }
+                    { storyboard_unavailable(storyboard.loading, &storyboard.error) }
                 </section>
             },
             Some(sb) => {
-                let filter = *sb_filter;
+                let filters = SbFilter::filters_for(mode.as_deref());
+                let filter = if filters.contains(&*sb_filter) {
+                    *sb_filter
+                } else {
+                    SbFilter::All
+                };
                 let filtered: Vec<&StoryboardScene> =
                     sb.scenes.iter().filter(|s| filter.matches(s)).collect();
                 let count_text = format!(
@@ -1927,7 +2080,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                 );
                 let filters_html = html! {
                     <div class="ns-seg" role="group" aria-label="Lọc scene">
-                        { for SbFilter::ALL.iter().map(|f| {
+                        { for filters.iter().map(|f| {
                             let on = filter == *f;
                             let onclick = {
                                 let sb_filter = sb_filter.clone();
@@ -1948,6 +2101,7 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                         })}
                     </div>
                 };
+                let help_opt = mode_a.then_some(&help_ui);
                 html! {
                     <section class="ns-card ns-card-pad">
                         <div class="ns-tab-bar">
@@ -1962,24 +2116,21 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                                 </div>
                             }
                         } else {
-                            html! { <div class="ns-scene-grid">{ for filtered.iter().map(|s| scene_card(s, image_review, Some(&help_ui))) }</div> }
+                            html! { <div class="ns-scene-grid">{ for filtered.iter().map(|s| scene_card(s, image_review, help_opt)) }</div> }
                         }}
                     </section>
                 }
             }
         },
         Tab::Images => match sb_data {
-            None if mode.as_deref() == Some("code") => {
-                let media = review.data.as_ref().and_then(|p| p.media.as_ref());
-                mode_b_images(media, &on_pick)
-            }
             None => html! {
                 <>
                     { assets_gate.clone() }
                     <section class="ns-card ns-card-pad">
                         <div class="ns-section-head"><h2 class="ns-h2">{ "Ảnh" }</h2></div>
-                        { storyboard_unavailable(Tab::Images, active_tab, mode.as_deref(), storyboard.loading, &storyboard.error, &on_pick) }
+                        { storyboard_unavailable(storyboard.loading, &storyboard.error) }
                     </section>
+                    { art_assets_card(&[], review_media) }
                 </>
             },
             Some(sb) => {
@@ -2012,124 +2163,241 @@ pub fn episode_detail_view(props: &EpisodeDetailProps) -> Html {
                                 html! { <div class="ns-scene-grid ns-four">{ for sb.scenes.iter().map(|s| image_tile(s, image_review)) }</div> }
                             }}
                         </section>
+                        { art_assets_card(&sb.art_assets, review_media) }
                     </>
                 }
             }
         },
-        Tab::Video => match sb_data {
-            None if mode.as_deref() == Some("code") => {
-                let media = review.data.as_ref().and_then(|p| p.media.as_ref());
-                mode_b_video(media, &on_pick)
-            }
-            None => html! {
-                <section class="ns-card ns-card-pad">
-                    <div class="ns-section-head"><h2 class="ns-h2">{ "Video" }</h2></div>
-                    { storyboard_unavailable(Tab::Video, active_tab, mode.as_deref(), storyboard.loading, &storyboard.error, &on_pick) }
-                </section>
-            },
-            Some(sb) => {
-                let done = sb.total_scenes.saturating_sub(sb.missing_video_count);
-                let stats = format!(
-                    "{}/{} video · {} thiếu",
-                    format_vn_int(done as usize),
-                    format_vn_int(sb.total_scenes as usize),
-                    format_vn_int(sb.missing_video_count as usize)
-                );
+        Tab::Video => {
+            let master_card = master_video_url.map(|url| {
                 html! {
                     <section class="ns-card ns-card-pad">
                         <div class="ns-tab-bar">
-                            <span class="ns-eyebrow">{ stats }</span>
+                            <h2 class="ns-h2">{ "Video tổng (Master)" }</h2>
                         </div>
-                        { if sb.scenes.is_empty() {
-                            html! { <p class="ns-note">{ "Chưa có scene nào trong storyboard." }</p> }
-                        } else {
-                            html! { <div class="ns-scene-grid">{ for sb.scenes.iter().map(video_tile) }</div> }
-                        }}
+                        <video class="ns-video-full" controls={true} preload="metadata" src={url.to_string()}></video>
                     </section>
                 }
-            }
-        },
-        Tab::Voice => match review.data.as_ref() {
-            None => html! {
-                <section class="ns-card ns-card-pad">
-                    <div class="ns-section-head"><h2 class="ns-h2">{ "Giọng đọc" }</h2></div>
-                    { if review.loading {
-                        html! { <LoadingNote /> }
-                    } else if !review.error.is_empty() {
-                        html! { <ErrorNote message={AttrValue::from(review.error.clone())} /> }
-                    } else {
-                        html! { <p class="ns-note">{ "Chưa có dữ liệu giọng đọc cho tập này." }</p> }
-                    }}
-                </section>
-            },
-            Some(payload) => {
-                let ad = payload.acting_direction.as_ref();
-                let media = payload.media.as_ref();
-                let mut kv: Vec<Html> = Vec::new();
-                let mut scene_listed = false;
-                if let Some(ad) = ad {
-                    if !ad.summary.trim().is_empty() {
-                        kv.push(kv_row("Tóm tắt", ad.summary.trim().to_string(), None));
-                    }
-                    if ad.scene_count > 0 {
-                        kv.push(kv_row("Số scene", format_vn_int(ad.scene_count as usize), None));
-                        scene_listed = true;
-                    }
-                    if !ad.rig_counts.is_empty() {
-                        let mut rigs: Vec<(&String, &u64)> = ad.rig_counts.iter().collect();
-                        rigs.sort_by(|a, b| a.0.cmp(b.0));
-                        let joined = rigs
-                            .iter()
-                            .map(|(k, v)| format!("{k} ×{v}"))
-                            .collect::<Vec<_>>()
-                            .join(" · ");
-                        kv.push(kv_row("Rig", joined, None));
-                    }
-                }
-                if let Some(d) = duration {
-                    kv.push(kv_row("Thời lượng", format_duration(d), None));
-                }
-                if !scene_listed && scene_count > 0 {
-                    kv.push(kv_row("Số scene", format_vn_int(scene_count as usize), None));
-                }
-                kv.push(kv_row("Trạng thái", status_label(&status), None));
-                match media
-                    .and_then(|m| m.master_video_url.as_deref())
-                    .filter(|u| !u.trim().is_empty())
-                {
-                    Some(_) => kv.push(kv_row("Master video", "Đã dựng".to_string(), Some("ns-good"))),
-                    None => kv.push(kv_row("Master video", "Chưa dựng".to_string(), None)),
-                }
-                if let Some(url) = media
-                    .and_then(|m| m.youtube.as_ref())
-                    .and_then(|y| y.watch_url.as_deref())
-                    .filter(|u| !u.trim().is_empty())
-                {
-                    kv.push(html! {
-                        <li>
-                            <span>{ "YouTube" }</span>
-                            <a class="ns-link" href={url.to_string()} target="_blank" rel="noopener noreferrer">
-                                { "Xem video ↗" }
-                            </a>
-                        </li>
-                    });
-                }
-                html! {
+            });
+            let clips_card = match sb_data {
+                None => html! {
                     <section class="ns-card ns-card-pad">
-                        <div class="ns-section-head">
-                            <h2 class="ns-h2">{ "Giọng đọc" }</h2>
-                            <span class="ns-eyebrow">{ "chỉ đọc" }</span>
-                        </div>
-                        { if ad.is_none() {
-                            html! { <p class="ns-note">{ "Chưa có dữ liệu giọng đọc cho tập này. Dưới đây là những thông tin hiện có của tập." }</p> }
-                        } else {
-                            html! {}
-                        }}
-                        <ul class="ns-kv">{ for kv }</ul>
+                        <div class="ns-section-head"><h2 class="ns-h2">{ "Clip từng scene" }</h2></div>
+                        { storyboard_unavailable(storyboard.loading, &storyboard.error) }
                     </section>
+                },
+                Some(sb) => {
+                    let done = sb.total_scenes.saturating_sub(sb.missing_video_count);
+                    let stats = format!(
+                        "{}/{} video · {} thiếu",
+                        format_vn_int(done as usize),
+                        format_vn_int(sb.total_scenes as usize),
+                        format_vn_int(sb.missing_video_count as usize)
+                    );
+                    html! {
+                        <section class="ns-card ns-card-pad">
+                            <div class="ns-tab-bar">
+                                <h2 class="ns-h2">{ "Clip từng scene" }</h2>
+                                <span class="ns-eyebrow">{ stats }</span>
+                            </div>
+                            { if sb.scenes.is_empty() {
+                                html! { <p class="ns-note">{ "Chưa có scene nào trong storyboard." }</p> }
+                            } else {
+                                html! { <div class="ns-scene-grid">{ for sb.scenes.iter().map(video_tile) }</div> }
+                            }}
+                        </section>
+                    }
+                }
+            };
+            html! { <>{ master_card.unwrap_or_default() }{ clips_card }</> }
+        }
+        Tab::Voice => {
+            let ad = review.data.as_ref().and_then(|p| p.acting_direction.as_ref());
+            let mut kv: Vec<Html> = Vec::new();
+            let mut scene_listed = false;
+            if let Some(sb) = sb_data.filter(|s| s.total_scenes > 0) {
+                let aud_done = sb.total_scenes.saturating_sub(sb.missing_audio_count);
+                kv.push(kv_row(
+                    "Độ phủ giọng đọc",
+                    format!(
+                        "{}/{} scene",
+                        format_vn_int(aud_done as usize),
+                        format_vn_int(sb.total_scenes as usize)
+                    ),
+                    Some(if sb.missing_audio_count == 0 { "ns-good" } else { "ns-warn" }),
+                ));
+                scene_listed = true;
+            }
+            if let Some(ad) = ad {
+                if !ad.summary.trim().is_empty() {
+                    kv.push(kv_row("Tóm tắt diễn xuất", ad.summary.trim().to_string(), None));
+                }
+                if !scene_listed && ad.scene_count > 0 {
+                    kv.push(kv_row("Số scene", format_vn_int(ad.scene_count as usize), None));
+                    scene_listed = true;
+                }
+                if !ad.rig_counts.is_empty() {
+                    let mut rigs: Vec<(&String, &u64)> = ad.rig_counts.iter().collect();
+                    rigs.sort_by(|a, b| a.0.cmp(b.0));
+                    let joined = rigs
+                        .iter()
+                        .map(|(k, v)| format!("{k} ×{v}"))
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    kv.push(kv_row("Rig", joined, None));
                 }
             }
-        },
+            if let Some(d) = duration {
+                kv.push(kv_row("Thời lượng", format_duration(d), None));
+            }
+            if !scene_listed && scene_count > 0 {
+                kv.push(kv_row("Số scene", format_vn_int(scene_count as usize), None));
+            }
+            kv.push(kv_row("Trạng thái", status_label(&status), None));
+            if let Some(url) = review_media
+                .and_then(|m| m.youtube.as_ref())
+                .and_then(|y| y.watch_url.as_deref())
+                .filter(|u| !u.trim().is_empty())
+            {
+                kv.push(html! {
+                    <li>
+                        <span>{ "YouTube" }</span>
+                        <a class="ns-link" href={url.to_string()} target="_blank" rel="noopener noreferrer">
+                            { "Xem video ↗" }
+                        </a>
+                    </li>
+                });
+            }
+
+            let has_any_scene_audio = sb_data
+                .is_some_and(|sb| sb.scenes.iter().any(|s| usable_audio(s).is_some()));
+
+            let master_voice_card = html! {
+                <section class="ns-card ns-card-pad">
+                    <div class="ns-section-head">
+                        <h2 class="ns-h2">{ "Giọng đọc toàn tập" }</h2>
+                    </div>
+                    { if let Some(url) = master_audio_url {
+                        html! {
+                            <audio
+                                class="ns-audio"
+                                controls={true}
+                                preload="metadata"
+                                src={url.to_string()}
+                                aria-label="Giọng đọc toàn tập"
+                                style="margin-bottom:12px"
+                            ></audio>
+                        }
+                    } else if has_any_scene_audio {
+                        html! {
+                            <p class="ns-note">{ "Chưa có tệp giọng đọc gộp — nghe trực tiếp từng scene bên dưới." }</p>
+                        }
+                    } else {
+                        html! {
+                            <p class="ns-note">{ "Chưa có tệp giọng đọc cho tập này." }</p>
+                        }
+                    }}
+                    <ul class="ns-kv">{ for kv }</ul>
+                </section>
+            };
+
+            let scene_voice_card = match sb_data.filter(|sb| !sb.scenes.is_empty()) {
+                None => html! {},
+                Some(sb) => {
+                    let vf = *voice_filter;
+                    let filtered: Vec<&StoryboardScene> =
+                        sb.scenes.iter().filter(|s| vf.matches(s)).collect();
+                    let count_text = format!(
+                        "Hiển thị {} / {} scene",
+                        format_vn_int(filtered.len()),
+                        format_vn_int(sb.total_scenes as usize)
+                    );
+                    let vfilters_html = html! {
+                        <div class="ns-seg" role="group" aria-label="Lọc giọng đọc">
+                            { for VoiceFilter::ALL.iter().map(|f| {
+                                let on = vf == *f;
+                                let onclick = {
+                                    let voice_filter = voice_filter.clone();
+                                    let f = *f;
+                                    Callback::from(move |_: MouseEvent| voice_filter.set(f))
+                                };
+                                html! {
+                                    <button
+                                        key={f.label()}
+                                        type="button"
+                                        class={classes!(on.then_some("ns-on"))}
+                                        aria-pressed={on.to_string()}
+                                        onclick={onclick}
+                                    >
+                                        { f.label() }
+                                    </button>
+                                }
+                            })}
+                        </div>
+                    };
+                    html! {
+                        <section class="ns-card ns-card-pad">
+                            <div class="ns-tab-bar">
+                                <h2 class="ns-h2">{ "Giọng đọc từng scene" }</h2>
+                                <div class="ns-head-right">
+                                    <span class="ns-eyebrow">{ count_text }</span>
+                                    { vfilters_html }
+                                </div>
+                            </div>
+                            { if filtered.is_empty() {
+                                html! {
+                                    <div class="ns-empty">
+                                        <strong>{ "Không có scene nào khớp bộ lọc" }</strong>
+                                        <p>{ "Chọn bộ lọc khác để nghe toàn bộ scene." }</p>
+                                    </div>
+                                }
+                            } else {
+                                html! {
+                                    <div class="ns-voice-list">
+                                        { for filtered.iter().map(|s| {
+                                            let (alabel, atone) = audio_chip(s);
+                                            let meta_line = scene_meta_line(s);
+                                            html! {
+                                                <article class="ns-voice-row" key={s.scene_number}>
+                                                    <div class="ns-voice-head">
+                                                        <div class="ns-head-right">
+                                                            <span class="ns-scene-no">{ format!("SCENE {}", s.scene_number) }</span>
+                                                            <span class="ns-scene-dur">{ format_scene_duration(s.duration_seconds) }</span>
+                                                            { if let Some(line) = meta_line {
+                                                                html! { <span class="ns-scene-meta">{ line }</span> }
+                                                            } else {
+                                                                html! {}
+                                                            }}
+                                                        </div>
+                                                        <Chip tone={AttrValue::from(atone)}>{ alabel }</Chip>
+                                                    </div>
+                                                    <p class="ns-voice-text">{ s.narration.clone() }</p>
+                                                    { if let Some(url) = usable_audio(s) {
+                                                        html! {
+                                                            <audio
+                                                                class="ns-audio"
+                                                                controls={true}
+                                                                preload="none"
+                                                                src={url.to_string()}
+                                                                aria-label={format!("Nghe giọng đọc scene {}", s.scene_number)}
+                                                            ></audio>
+                                                        }
+                                                    } else {
+                                                        html! {}
+                                                    }}
+                                                </article>
+                                            }
+                                        })}
+                                    </div>
+                                }
+                            }}
+                        </section>
+                    }
+                }
+            };
+
+            html! { <>{ master_voice_card }{ scene_voice_card }</> }
+        }
         Tab::Qc => match review.data.as_ref() {
             None => html! {
                 <section class="ns-card ns-card-pad">
@@ -2808,22 +3076,46 @@ mod tests {
     }
 
     #[test]
-    fn mode_b_tabs_have_distinct_empty_states_with_links() {
-        let sb = mode_b_hint(Tab::Storyboard).unwrap();
-        let img = mode_b_hint(Tab::Images).unwrap();
-        let vid = mode_b_hint(Tab::Video).unwrap();
-        assert_ne!(sb.0, img.0);
-        assert_ne!(img.0, vid.0);
-        assert_ne!(sb.0, vid.0);
-        for (msg, _, _) in [sb, img, vid] {
-            assert!(msg.starts_with("Mode B"));
-            assert!(!msg.to_ascii_lowercase().contains("endpoint"));
-        }
-        assert_eq!(sb.1, Tab::Overview);
-        assert_eq!(img.1, Tab::Qc);
-        assert_eq!(vid.1, Tab::Overview);
-        assert_eq!(mode_b_hint(Tab::Overview), None);
-        assert_eq!(mode_b_hint(Tab::Voice), None);
-        assert_eq!(mode_b_hint(Tab::Qc), None);
+    fn unified_audio_helpers_and_mode_filters() {
+        assert_eq!(Tab::from_param("giongdoc"), Tab::Voice);
+        assert_eq!(Tab::from_param("gioongdoc"), Tab::Voice);
+        assert!(is_mode_a(None));
+        assert!(is_mode_a(Some("flow")));
+        assert!(!is_mode_a(Some("code")));
+        assert!(!is_mode_a(Some("gemini")));
+
+        assert!(SbFilter::filters_for(Some("flow")).contains(&SbFilter::Manual));
+        assert!(!SbFilter::filters_for(Some("code")).contains(&SbFilter::Manual));
+        assert!(!SbFilter::filters_for(Some("gemini")).contains(&SbFilter::Manual));
+        assert!(SbFilter::filters_for(Some("gemini")).contains(&SbFilter::MissingAudio));
+
+        let mut s = scene(1, true, true);
+        assert_eq!(usable_audio(&s), None);
+        assert_eq!(audio_chip(&s), ("Chưa có giọng", "muted"));
+        assert!(SbFilter::MissingAudio.matches(&s));
+        assert!(VoiceFilter::MissingAudio.matches(&s));
+        assert!(!VoiceFilter::HasAudio.matches(&s));
+
+        s.audio_url = Some("/api/media/episode/e1/audio/scene-001.mp3".to_string());
+        s.audio_missing = false;
+        assert_eq!(usable_audio(&s), Some("/api/media/episode/e1/audio/scene-001.mp3"));
+        assert_eq!(audio_chip(&s), ("Giọng xong", "sage"));
+        assert!(!SbFilter::MissingAudio.matches(&s));
+        assert!(VoiceFilter::HasAudio.matches(&s));
+
+        let sb_with_master = StoryboardView {
+            master_audio_url: Some("/sb/audio.mp3".to_string()),
+            master_video_url: Some("/sb/video.mp4".to_string()),
+            ..Default::default()
+        };
+        let media = EpisodeMediaSummary {
+            master_audio_url: Some("/media/audio.mp3".to_string()),
+            master_video_url: Some("/media/video.mp4".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(resolved_master_audio(Some(&sb_with_master), Some(&media)), Some("/sb/audio.mp3"));
+        assert_eq!(resolved_master_audio(None, Some(&media)), Some("/media/audio.mp3"));
+        assert_eq!(resolved_master_video(Some(&sb_with_master), Some(&media)), Some("/sb/video.mp4"));
+        assert_eq!(resolved_master_video(None, Some(&media)), Some("/media/video.mp4"));
     }
 }

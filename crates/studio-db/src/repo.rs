@@ -382,9 +382,50 @@ impl StudioRepository {
 
     pub fn delete_episode(&self, episode_id: &str) -> DbResult<bool> {
         self.with_conn_mut(|conn| {
-            let changed =
-                conn.execute("DELETE FROM episodes WHERE id = ?1", params![episode_id])?;
+            let tx = conn.unchecked_transaction()?;
+            // Tables without ON DELETE CASCADE but keyed by episode_id.
+            tx.execute(
+                "DELETE FROM rule_findings WHERE episode_id = ?1",
+                params![episode_id],
+            )?;
+            tx.execute(
+                "UPDATE production_schedule_runs SET episode_id = NULL WHERE episode_id = ?1",
+                params![episode_id],
+            )?;
+            {
+                let mut stmt = tx.prepare("SELECT id, episode_ids_json FROM episode_batches")?;
+                let batches: Vec<(String, String)> = stmt
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<_, _>>()?;
+                drop(stmt);
+                for (batch_id, raw) in batches {
+                    let Ok(mut ids) = serde_json::from_str::<Vec<String>>(&raw) else {
+                        continue;
+                    };
+                    let before = ids.len();
+                    ids.retain(|id| id != episode_id);
+                    if ids.len() != before {
+                        tx.execute(
+                            "UPDATE episode_batches SET episode_ids_json = ?1 WHERE id = ?2",
+                            params![json!(ids).to_string(), batch_id],
+                        )?;
+                    }
+                }
+            }
+            let changed = tx.execute("DELETE FROM episodes WHERE id = ?1", params![episode_id])?;
+            tx.commit()?;
             Ok(changed > 0)
+        })
+    }
+
+    pub fn episode_has_active_jobs(&self, episode_id: &str) -> DbResult<bool> {
+        self.with_conn(|conn| {
+            let n: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM jobs WHERE episode_id = ?1 AND status IN ('running','queued')",
+                params![episode_id],
+                |row| row.get(0),
+            )?;
+            Ok(n > 0)
         })
     }
 

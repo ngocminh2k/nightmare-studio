@@ -80,11 +80,12 @@ pub enum EpisodeActivityClass {
     Terminal,
 }
 
-/// Episode plus whether it currently has a queued/running job.
+/// Episode plus whether it currently has a queued/running job or verified publication.
 #[derive(Debug, Clone)]
 pub struct EpisodeSnapshot {
     pub episode: Value,
     pub has_active_job: bool,
+    pub has_publication: bool,
 }
 
 /// Jobs left `running` without a lease can only be orphans from a previous server process
@@ -183,7 +184,18 @@ fn episode_has_active_job(state: &AppState, episode_id: &str) -> bool {
         })
 }
 
-/// Snapshot every episode with its current queued/running job flag.
+/// Classify an episode snapshot, forcing already-published episodes to `Terminal`.
+pub fn classify_snapshot(
+    s: &EpisodeSnapshot,
+    pipeline_owner: Option<&str>,
+) -> EpisodeActivityClass {
+    if s.has_publication {
+        return EpisodeActivityClass::Terminal;
+    }
+    classify_episode(&s.episode, s.has_active_job, pipeline_owner)
+}
+
+/// Snapshot every episode with its current queued/running job and publication flags.
 pub fn episode_snapshots(state: &AppState) -> Vec<EpisodeSnapshot> {
     let episodes = state.repository.list_episodes(None).unwrap_or_default();
     episodes
@@ -196,6 +208,7 @@ pub fn episode_snapshots(state: &AppState) -> Vec<EpisodeSnapshot> {
                 .to_string();
             EpisodeSnapshot {
                 has_active_job: episode_has_active_job(state, &id),
+                has_publication: !id.is_empty() && state.episode_has_publication(&id),
                 episode,
             }
         })
@@ -220,10 +233,7 @@ pub fn active_in_flight_for_mode(
     let mut matches: Vec<&EpisodeSnapshot> = snapshots
         .iter()
         .filter(|s| episode_mode(&s.episode) == target)
-        .filter(|s| {
-            classify_episode(&s.episode, s.has_active_job, pipeline_owner)
-                == EpisodeActivityClass::ActiveInFlight
-        })
+        .filter(|s| classify_snapshot(s, pipeline_owner) == EpisodeActivityClass::ActiveInFlight)
         .collect();
     matches.sort_by(|a, b| {
         episode_updated_at(&b.episode)
@@ -243,10 +253,7 @@ pub fn stalled_episodes_for_mode(
     let mut out: Vec<Value> = snapshots
         .iter()
         .filter(|s| episode_mode(&s.episode) == target)
-        .filter(|s| {
-            classify_episode(&s.episode, s.has_active_job, pipeline_owner)
-                == EpisodeActivityClass::Stalled
-        })
+        .filter(|s| classify_snapshot(s, pipeline_owner) == EpisodeActivityClass::Stalled)
         .map(|s| s.episode.clone())
         .collect();
     out.sort_by(|a, b| {
@@ -332,7 +339,8 @@ pub fn evaluate_schedule_gates(
     Ok(())
 }
 
-/// Advance the oldest queued/running `episode_batches` row by one episode step.
+/// Advance the oldest runnable queued/running `episode_batches` row by one episode step,
+/// respecting per-mode lanes so Mode A never waits on Mode C or Mode B.
 /// Returns `true` when it marked a batch completed or ran `production.resume` on an episode.
 pub async fn process_one_queued_batch_step(
     state: &AppState,
@@ -348,139 +356,150 @@ pub async fn process_one_queued_batch_step(
         return false;
     }
 
-    let Some(pipeline_lease) = state.try_lock_pipeline("") else {
-        return false;
-    };
-
     let batches = match state.repository.list_episode_batches(None, 20) {
         Ok(b) => b,
         Err(_) => return false,
     };
-    let Some(batch) = batches.into_iter().rev().find(|b| {
-        matches!(
-            b.get("status").and_then(|v| v.as_str()).unwrap_or(""),
-            "queued" | "running"
-        )
-    }) else {
-        return false;
-    };
-
-    let batch_id = batch
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let batch_status = batch
-        .get("status")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let ep_ids: Vec<String> = batch
-        .get("episode_ids")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    if batch_id.is_empty() || ep_ids.is_empty() {
-        return false;
-    }
-
-    // Strictly 1 active episode job at a time across the DB (protects GPU/VoiceStudio).
-    if let Ok(all_eps) = state.repository.list_episodes(None) {
-        for ep in &all_eps {
-            let id = ep.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            if id.is_empty() {
-                continue;
-            }
-            if state
-                .repository
-                .list_jobs(id)
-                .ok()
-                .is_some_and(|jobs| {
-                    jobs.iter()
-                        .any(|j| j.get("status").and_then(|s| s.as_str()) == Some("running"))
-                })
-            {
-                return false;
-            }
-        }
-    }
-
+    let all_eps = state.repository.list_episodes(None).unwrap_or_default();
     cooldowns.retain(|_, since| since.elapsed() < BATCH_EP_FAILURE_COOLDOWN);
-    let mut all_terminal = true;
-    let mut next_ep: Option<(String, String)> = None;
-    for eid in &ep_ids {
-        let Ok(Some(ep)) = state.repository.get_episode(eid) else {
-            continue;
-        };
-        let st = ep
+
+    for batch in batches.into_iter().rev() {
+        let batch_status = batch
             .get("status")
             .and_then(|v| v.as_str())
             .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if TERMINAL_BATCH_EP_STATUSES.contains(&st.as_str()) {
+            .to_string();
+        if !matches!(batch_status.as_str(), "queued" | "running") {
             continue;
         }
-        all_terminal = false;
-        let blocked = ep
-            .get("blocked_reason")
+        let batch_id = batch
+            .get("id")
             .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if blocked.eq_ignore_ascii_case("manual_hold")
-            || blocked.eq_ignore_ascii_case("manual_media_required")
-            || blocked.starts_with("flow_quota_wait:")
-            || cooldowns.contains_key(eid)
-        {
+            .unwrap_or("")
+            .to_string();
+        let ep_ids: Vec<String> = batch
+            .get("episode_ids")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if batch_id.is_empty() || ep_ids.is_empty() {
             continue;
         }
-        next_ep = Some((eid.clone(), st));
-        break;
-    }
 
-    if all_terminal {
-        let _ = state
-            .repository
-            .update_episode_batch_status(&batch_id, "completed");
-        tracing::info!(batch_id = %batch_id, "Autonomous batch worker completed batch");
+        let batch_mode = crate::state::normalize_pipeline_mode(
+            batch
+                .get("production_mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        );
+        // Only running jobs in the SAME mode block this batch.
+        let mode_busy = all_eps.iter().any(|ep| {
+            let mode = ep
+                .get("production_mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if crate::state::normalize_pipeline_mode(mode) != batch_mode {
+                return false;
+            }
+            let id = ep.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            !id.is_empty()
+                && state
+                    .repository
+                    .list_jobs(id)
+                    .ok()
+                    .is_some_and(|jobs| {
+                        jobs.iter()
+                            .any(|j| j.get("status").and_then(|s| s.as_str()) == Some("running"))
+                    })
+        });
+        if mode_busy {
+            continue;
+        }
+
+        let Some(pipeline_lease) = state.try_lock_pipeline_for_mode(batch_mode, "") else {
+            continue;
+        };
+
+        let mut all_terminal = true;
+        let mut next_ep: Option<(String, String)> = None;
+        for eid in &ep_ids {
+            let Ok(Some(ep)) = state.repository.get_episode(eid) else {
+                continue;
+            };
+            let st = ep
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if TERMINAL_BATCH_EP_STATUSES.contains(&st.as_str())
+                || state.episode_has_publication(eid)
+            {
+                continue;
+            }
+            all_terminal = false;
+            let blocked = ep
+                .get("blocked_reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if blocked.eq_ignore_ascii_case("manual_hold")
+                || blocked.eq_ignore_ascii_case("manual_media_required")
+                || blocked.starts_with("flow_quota_wait:")
+                || cooldowns.contains_key(eid)
+            {
+                continue;
+            }
+            next_ep = Some((eid.clone(), st));
+            break;
+        }
+
+        if all_terminal {
+            let _ = state
+                .repository
+                .update_episode_batch_status(&batch_id, "completed");
+            tracing::info!(batch_id = %batch_id, mode = %batch_mode, "Autonomous batch worker completed batch");
+            return true;
+        }
+        let Some((ep_id, ep_status)) = next_ep else {
+            continue;
+        };
+
+        pipeline_lease.set_episode(&ep_id);
+        if ep_status == "discovered" {
+            let _ = state.repository.update_episode_status(&ep_id, "selected");
+        }
+        if batch_status == "queued" {
+            let _ = state
+                .repository
+                .update_episode_batch_status(&batch_id, "running");
+        }
+        tracing::info!(
+            batch_id = %batch_id,
+            mode = %batch_mode,
+            episode_id = %ep_id,
+            "Autonomous batch worker starting episode"
+        );
+        if let Err(err) = state.production.resume(&ep_id, true).await {
+            let msg = crate::error::scrub_secret_text(&err.to_string());
+            tracing::error!(
+                batch_id = %batch_id,
+                mode = %batch_mode,
+                episode_id = %ep_id,
+                error = %msg,
+                "Autonomous batch worker episode failed; cooling down 15m"
+            );
+            let _ = state
+                .repository
+                .add_activity(&ep_id, "batch_worker", &format!("Auto-batch error: {msg}"));
+            cooldowns.insert(ep_id, Instant::now());
+        }
         return true;
     }
-    let Some((ep_id, ep_status)) = next_ep else {
-        return false;
-    };
-
-    pipeline_lease.set_episode(&ep_id);
-    if ep_status == "discovered" {
-        let _ = state.repository.update_episode_status(&ep_id, "selected");
-    }
-
-    if batch_status == "queued" {
-        let _ = state
-            .repository
-            .update_episode_batch_status(&batch_id, "running");
-    }
-    tracing::info!(
-        batch_id = %batch_id,
-        episode_id = %ep_id,
-        "Autonomous batch worker starting episode"
-    );
-    if let Err(err) = state.production.resume(&ep_id, true).await {
-        let msg = crate::error::scrub_secret_text(&err.to_string());
-        tracing::error!(
-            batch_id = %batch_id,
-            episode_id = %ep_id,
-            error = %msg,
-            "Autonomous batch worker episode failed; cooling down 15m"
-        );
-        let _ = state
-            .repository
-            .add_activity(&ep_id, "batch_worker", &format!("Auto-batch error: {msg}"));
-        cooldowns.insert(ep_id, Instant::now());
-    }
-    true
+    false
 }
 
 fn env_u64_or(key: &str, default: u64) -> u64 {
@@ -609,17 +628,17 @@ pub async fn attempt_schedule_run(
         return gate_outcome(state, run, gate);
     }
 
-    let Some(lease) = state.try_lock_pipeline("") else {
+    let Some(lease) = state.try_lock_pipeline_for_mode(mode, "") else {
         let gate = GateBlock {
             code: "pipeline_busy".to_string(),
-            detail: "Một pipeline khác đang giữ guard.".to_string(),
+            detail: format!("Mode {mode} đang có một pipeline chạy."),
             retry_at: None,
         };
         return gate_outcome(state, run, gate);
     };
 
     let snapshots = episode_snapshots(state);
-    let owner = state.pipeline_owner_episode();
+    let owner = state.pipeline_owner_for_mode(mode);
     if let Some(active) = active_in_flight_for_mode(&snapshots, mode, owner.as_deref()) {
         drop(lease);
         let gate = evaluate_schedule_gates(false, cron_local, true, Some(&active))
@@ -999,10 +1018,7 @@ pub fn next_recovery_candidate(
 ) -> Option<Value> {
     let mut candidates: Vec<&Value> = snapshots
         .iter()
-        .filter(|s| {
-            classify_episode(&s.episode, s.has_active_job, pipeline_owner)
-                == EpisodeActivityClass::Stalled
-        })
+        .filter(|s| classify_snapshot(s, pipeline_owner) == EpisodeActivityClass::Stalled)
         .filter(|s| {
             let id = episode_id(&s.episode);
             !id.is_empty()
@@ -1020,43 +1036,43 @@ pub fn next_recovery_candidate(
     candidates.first().map(|ep| (*ep).clone())
 }
 
-/// One recovery tick: resume at most one oldest stalled episode with `approve_all=true`.
-/// Returns `true` when it attempted to resume an episode.
-pub async fn recovery_worker_tick(
-    state: &AppState,
-    cooldowns: &mut HashMap<String, RecoveryCooldown>,
+/// Oldest stalled episode for a specific production mode lane, not in cooldown.
+pub fn next_recovery_candidate_for_mode(
+    snapshots: &[EpisodeSnapshot],
+    mode: &str,
+    cooldowns: &HashMap<String, RecoveryCooldown>,
     now: Instant,
-) -> bool {
-    if kill_switch_active(state) {
-        return false;
-    }
-    {
-        let mut rs = state.recovery_state.write().await;
-        rs.last_scan_at = Some(utc_now_py_iso());
-    }
-    let snapshots = episode_snapshots(state);
-    if snapshots.iter().any(|s| s.has_active_job) {
-        return false;
-    }
-    let Some(lease) = state.try_lock_pipeline("") else {
-        return false;
-    };
-    let owner = state.pipeline_owner_episode();
-    let Some(episode) = next_recovery_candidate(&snapshots, cooldowns, now, owner.as_deref())
-    else {
-        return false;
-    };
-    let ep_id = episode_id(&episode).to_string();
-    let status = episode
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    lease.set_episode(&ep_id);
+    mode_owner: Option<&str>,
+) -> Option<Value> {
+    let target = normalize_episode_mode(mode);
+    let mut candidates: Vec<&Value> = snapshots
+        .iter()
+        .filter(|s| episode_mode(&s.episode) == target)
+        .filter(|s| classify_snapshot(s, mode_owner) == EpisodeActivityClass::Stalled)
+        .filter(|s| {
+            let id = episode_id(&s.episode);
+            !id.is_empty() && cooldowns.get(id).is_none_or(|cd| cd.until <= now)
+        })
+        .map(|s| &s.episode)
+        .collect();
+    candidates.sort_by(|a, b| {
+        episode_updated_at(a)
+            .cmp(episode_updated_at(b))
+            .then_with(|| episode_id(a).cmp(episode_id(b)))
+    });
+    candidates.first().map(|ep| (*ep).clone())
+}
+
+async fn run_recovery_for_episode(
+    state: AppState,
+    lease: PipelineLease,
+    ep_id: String,
+    status: String,
+) -> (String, String, Result<(), String>) {
+    let _lease = lease;
     let at = utc_now_py_iso();
     match state.production.resume(&ep_id, true).await {
         Ok(_) => {
-            cooldowns.remove(&ep_id);
             let _ = state.repository.add_activity(
                 &ep_id,
                 "recovery_worker",
@@ -1071,7 +1087,7 @@ pub async fn recovery_worker_tick(
                 "at": at,
             }));
             rs.last_error.clear();
-            true
+            (ep_id, at, Ok(()))
         }
         Err(err) => {
             let msg = crate::error::scrub_secret_text(&err.to_string());
@@ -1081,18 +1097,6 @@ pub async fn recovery_worker_tick(
                 &format!("Lỗi tự phục hồi episode {ep_id}: {msg}"),
             );
             tracing::error!(episode_id = %ep_id, error = %msg, "recovery worker resume failed; cooling down");
-            let failures = cooldowns
-                .get(&ep_id)
-                .map(|cd| cd.failures.saturating_add(1))
-                .unwrap_or(1);
-            let cooldown = recovery_cooldown_for_failures(failures);
-            cooldowns.insert(
-                ep_id.clone(),
-                RecoveryCooldown {
-                    failures,
-                    until: now + cooldown,
-                },
-            );
             let mut rs = state.recovery_state.write().await;
             rs.last_action = Some(json!({
                 "action": "resume_episode",
@@ -1101,10 +1105,93 @@ pub async fn recovery_worker_tick(
                 "error": msg,
                 "at": at,
             }));
-            rs.last_error = msg;
-            true
+            rs.last_error = msg.clone();
+            (ep_id, at, Err(msg))
         }
     }
+}
+
+fn apply_recovery_cooldown(
+    cooldowns: &mut HashMap<String, RecoveryCooldown>,
+    ep_id: String,
+    outcome: &Result<(), String>,
+    now: Instant,
+) {
+    match outcome {
+        Ok(()) => {
+            cooldowns.remove(&ep_id);
+        }
+        Err(_) => {
+            let failures = cooldowns
+                .get(&ep_id)
+                .map(|cd| cd.failures.saturating_add(1))
+                .unwrap_or(1);
+            let cooldown = recovery_cooldown_for_failures(failures);
+            cooldowns.insert(
+                ep_id,
+                RecoveryCooldown {
+                    failures,
+                    until: now + cooldown,
+                },
+            );
+        }
+    }
+}
+
+/// One recovery tick: evaluate every mode lane independently and run each free mode's oldest
+/// stalled episode concurrently via `JoinSet`. Returns `true` when at least one mode ran.
+pub async fn recovery_worker_tick(
+    state: &AppState,
+    cooldowns: &mut HashMap<String, RecoveryCooldown>,
+    now: Instant,
+) -> bool {
+    if kill_switch_active(state) {
+        return false;
+    }
+    {
+        let mut rs = state.recovery_state.write().await;
+        rs.last_scan_at = Some(utc_now_py_iso());
+    }
+    let snapshots = episode_snapshots(state);
+    let mut work: Vec<(PipelineLease, String, String)> = Vec::new();
+    for mode in SCHEDULE_MODES {
+        let mode_has_active_job = snapshots
+            .iter()
+            .any(|s| episode_mode(&s.episode) == mode && s.has_active_job);
+        if mode_has_active_job {
+            continue;
+        }
+        let Some(lease) = state.try_lock_pipeline_for_mode(mode, "") else {
+            continue;
+        };
+        let Some(episode) = next_recovery_candidate_for_mode(&snapshots, mode, cooldowns, now, None)
+        else {
+            continue;
+        };
+        let ep_id = episode_id(&episode).to_string();
+        let status = episode
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        lease.set_episode(&ep_id);
+        work.push((lease, ep_id, status));
+    }
+    if work.is_empty() {
+        return false;
+    }
+
+    let mut set = tokio::task::JoinSet::new();
+    for (lease, ep_id, status) in work {
+        let st = state.clone();
+        set.spawn(async move { run_recovery_for_episode(st, lease, ep_id, status).await });
+    }
+    while let Some(joined) = set.join_next().await {
+        if let Ok((ep_id, _at, outcome)) = joined {
+            apply_recovery_cooldown(cooldowns, ep_id, &outcome, now);
+        }
+    }
+    true
 }
 
 pub fn spawn_recovery_worker(
@@ -1119,7 +1206,9 @@ pub fn spawn_recovery_worker(
         return None;
     }
     Some(tokio::spawn(async move {
-        let mut cooldowns: HashMap<String, RecoveryCooldown> = HashMap::new();
+        let cooldowns = std::sync::Arc::new(tokio::sync::Mutex::new(
+            HashMap::<String, RecoveryCooldown>::new(),
+        ));
         tokio::select! {
             _ = &mut stop_rx => return,
             _ = tokio::time::sleep(Duration::from_secs(10)) => {}
@@ -1129,7 +1218,48 @@ pub fn spawn_recovery_worker(
             tokio::select! {
                 _ = &mut stop_rx => break,
                 _ = ticker.tick() => {
-                    recovery_worker_tick(&state, &mut cooldowns, Instant::now()).await;
+                    if kill_switch_active(&state) {
+                        continue;
+                    }
+                    {
+                        let mut rs = state.recovery_state.write().await;
+                        rs.last_scan_at = Some(utc_now_py_iso());
+                    }
+                    let snapshots = episode_snapshots(&state);
+                    let now = Instant::now();
+                    for mode in SCHEDULE_MODES {
+                        let mode_has_active_job = snapshots
+                            .iter()
+                            .any(|s| episode_mode(&s.episode) == mode && s.has_active_job);
+                        if mode_has_active_job {
+                            continue;
+                        }
+                        let Some(lease) = state.try_lock_pipeline_for_mode(mode, "") else {
+                            continue;
+                        };
+                        let candidate = {
+                            let guard = cooldowns.lock().await;
+                            next_recovery_candidate_for_mode(&snapshots, mode, &guard, now, None)
+                        };
+                        let Some(episode) = candidate else {
+                            continue;
+                        };
+                        let ep_id = episode_id(&episode).to_string();
+                        let status = episode
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        lease.set_episode(&ep_id);
+                        let st = state.clone();
+                        let cds = cooldowns.clone();
+                        tokio::spawn(async move {
+                            let (ep_id, _at, outcome) =
+                                run_recovery_for_episode(st, lease, ep_id, status).await;
+                            let mut guard = cds.lock().await;
+                            apply_recovery_cooldown(&mut guard, ep_id, &outcome, Instant::now());
+                        });
+                    }
                 }
             }
         }
@@ -1388,26 +1518,32 @@ mod scheduler_tests {
             EpisodeSnapshot {
                 episode: json!({"id": "old","production_mode":"flow","status":"audio_ready","blocked_reason":"","updated_at":"2026-12-30T00:00:01Z"}),
                 has_active_job: false,
+                has_publication: false,
             },
             EpisodeSnapshot {
                 episode: json!({"id": "new","production_mode":"","status":"audio_ready","blocked_reason":"","updated_at":"2026-12-30T00:00:05Z"}),
                 has_active_job: false,
+                has_publication: false,
             },
             EpisodeSnapshot {
                 episode: json!({"id": "active","production_mode":"flow","status":"audio_ready","blocked_reason":"","updated_at":"2026-12-30T00:00:09Z"}),
                 has_active_job: true,
+                has_publication: false,
             },
             EpisodeSnapshot {
                 episode: json!({"id": "parked","production_mode":"flow","status":"audio_ready","blocked_reason":"manual_hold","updated_at":"2026-12-29T23:00:00Z"}),
                 has_active_job: false,
+                has_publication: false,
             },
             EpisodeSnapshot {
                 episode: json!({"id": "gem","production_mode":"gemini","status":"awaiting_final_review","blocked_reason":"","updated_at":"2026-12-29T22:00:00Z"}),
                 has_active_job: false,
+                has_publication: false,
             },
             EpisodeSnapshot {
                 episode: json!({"id": "gemstall","production_mode":"gemini","status":"audio_ready","blocked_reason":"","updated_at":"2026-12-29T22:00:00Z"}),
                 has_active_job: false,
+                has_publication: false,
             },
         ];
         // Flow has an active in-flight episode (not blocked by parked/stalled).
@@ -1470,26 +1606,32 @@ mod scheduler_tests {
             EpisodeSnapshot {
                 episode: json!({"id": "parked","production_mode":"flow","status":"awaiting_script_review","blocked_reason":"","updated_at":"2026-12-29T00:00:00Z"}),
                 has_active_job: false,
+                has_publication: false,
             },
             EpisodeSnapshot {
                 episode: json!({"id": "quota","production_mode":"flow","status":"video_ready","blocked_reason":"flow_quota_wait:1","updated_at":"2026-12-29T00:00:00Z"}),
                 has_active_job: false,
+                has_publication: false,
             },
             EpisodeSnapshot {
                 episode: json!({"id": "active","production_mode":"flow","status":"audio_ready","blocked_reason":"","updated_at":"2026-12-29T00:00:00Z"}),
                 has_active_job: true,
+                has_publication: false,
             },
             EpisodeSnapshot {
                 episode: json!({"id": "cool","production_mode":"flow","status":"audio_ready","blocked_reason":"","updated_at":"2026-12-29T00:00:01Z"}),
                 has_active_job: false,
+                has_publication: false,
             },
             EpisodeSnapshot {
                 episode: json!({"id": "stalled-old","production_mode":"flow","status":"audio_ready","blocked_reason":"","updated_at":"2026-12-29T00:00:02Z"}),
                 has_active_job: false,
+                has_publication: false,
             },
             EpisodeSnapshot {
                 episode: json!({"id": "stalled-new","production_mode":"gemini","status":"audio_ready","blocked_reason":"","updated_at":"2026-12-29T00:00:03Z"}),
                 has_active_job: false,
+                has_publication: false,
             },
         ];
         let mut cooldowns = HashMap::new();
@@ -1510,6 +1652,7 @@ mod scheduler_tests {
         let only_active = vec![EpisodeSnapshot {
             episode: json!({"id": "owned","production_mode":"flow","status":"audio_ready","blocked_reason":"","updated_at":"2026-12-29T00:00:00Z"}),
             has_active_job: false,
+            has_publication: false,
         }];
         assert!(next_recovery_candidate(&only_active, &HashMap::new(), now, Some("owned")).is_none());
     }

@@ -1070,10 +1070,10 @@ fn build_automation_block(state: &AppState, policy: &Value) -> Value {
     let projects = state.repository.list_projects().unwrap_or_default();
     let project_id = state.preferred_project_id(&projects, None);
     let snapshots = episode_snapshots(state);
-    let owner = state.pipeline_owner_episode();
     let mut modes = Vec::new();
 
     for (mode_key, label) in PRODUCTION_MODE_LABELS {
+        let mode_owner = state.pipeline_owner_for_mode(mode_key);
         let entry = schedules.iter().find(|e| e.mode == mode_key);
         let enabled = entry.map(|e| e.enabled).unwrap_or(false);
         let cron = entry.map(|e| e.cron_local.clone()).unwrap_or_default();
@@ -1162,7 +1162,7 @@ fn build_automation_block(state: &AppState, policy: &Value) -> Value {
             .and_then(|r| r.get("episode_id").and_then(Value::as_str))
             .filter(|s| !s.is_empty())
             .and_then(|id| state.repository.get_episode(id).ok().flatten())
-            .or_else(|| active_in_flight_for_mode(&snapshots, mode_key, owner.as_deref()));
+            .or_else(|| active_in_flight_for_mode(&snapshots, mode_key, mode_owner.as_deref()));
         let current_episode = current_episode_obj.as_ref().map(|ep| {
             let id = ep.get("id").and_then(Value::as_str).unwrap_or("").to_string();
             let title = ep.get("title").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1181,7 +1181,7 @@ fn build_automation_block(state: &AppState, policy: &Value) -> Value {
             })
         });
 
-        let stalled_episodes: Vec<Value> = stalled_episodes_for_mode(&snapshots, mode_key, owner.as_deref())
+        let stalled_episodes: Vec<Value> = stalled_episodes_for_mode(&snapshots, mode_key, mode_owner.as_deref())
             .into_iter()
             .map(|ep| {
                 json!({
