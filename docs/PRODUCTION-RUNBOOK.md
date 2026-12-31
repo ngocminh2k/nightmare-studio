@@ -11,15 +11,12 @@ Tài liệu này là quy trình vận hành đã chạy thật cho tập `a87b75
 
 | Service | Port | Kiểm tra |
 |---|---|---|
-| flowkit (1 instance duy nhất) | 8100 / 9222 | `Invoke-RestMethod http://127.0.0.1:8100/health` |
+| muse2api (gateway ảnh + video) | 18610 | `Invoke-RestMethod http://127.0.0.1:18610/healthz` |
 | VoiceStudio (OmniVoice, CUDA) | 3900 | `Invoke-RestMethod http://127.0.0.1:3900/health` |
 | LLM router 9Router | 20128 | `Invoke-RestMethod http://127.0.0.1:20128/v1/models` |
-| Chrome extension | WS 9222 | `.\scripts\switch-account.ps1 -List` |
 
 ```powershell
 cd F:\truyen_ma\nightmare_studio
-# Nếu flowkit chưa chạy (mở 1 terminal riêng, giữ terminal này):
-cd F:\truyen_ma\flowkit; python -m agent.main
 ```
 
 **Không chạy game/ứng dụng nặng song song** — GTX 1050 Ti chỉ 4GB VRAM, OmniVoice sẽ bị đẩy sang RAM hệ thống
@@ -53,7 +50,7 @@ Chuỗi stage trong `app/production.py::resume`:
 |---|---|---|---|
 | 1 | `rewrite` | `app/jobs.py` | Kịch bản tiếng Anh (voice Victor Kane) |
 | 2 | `storyboard` | `app/jobs.py` | 155 scene: prompt ảnh, narration, shot, target duration |
-| 3 | `assets` | `app/jobs.py` | Ảnh tĩnh mỗi scene qua flowkit (Nano Banana 2 + reference) |
+| 3 | `assets` | `app/jobs.py` | Ảnh tĩnh mỗi scene qua muse2api |
 | 4 | `audio` | `app/jobs.py` | `audio/scene-XXX.mp3` (giọng mrkane, chưa warm) |
 | 5 | `video` | `app/jobs.py` | `clips/scene-XXX.mp4` (Omni 1.1 Flash 360p 6s) + `edit_decision_list.json` + `final_no_voiceover.mp4` |
 | 6 | quality gate | `app/quality_gate.py` | Điểm 5 dimension, ngưỡng pass 8.0/10 |
@@ -170,7 +167,7 @@ Ngưỡng tham chiếu của tập `a87b7580`:
 | Lời bị cắt giữa câu | Chưa chạy bước 3 | Chạy `resegment-narration.py` **trước** khi synth voice |
 | TTS lỗi chính tả tiếng Anh | Thiếu `language=en` | Kiểm tra `.env`: `NIGHTMARE_AUDIO_LANGUAGE=en` |
 | FFmpeg concat fail trên Windows | Đường dẫn tương đối trong file concat | Script đã dùng `resolve().as_posix()` — đừng sửa lại thành `name` |
-| `PUBLIC_ERROR_UNUSUAL_ACTIVITY` | Google Flow throttle account | `.\scripts\switch-account.ps1 -Account 2` |
+| `PUBLIC_ERROR_UNUSUAL_ACTIVITY` | Google Flow throttle account | Kiểm tra account/key muse2api (`NIGHTMARE_MUSE2API_URL`, `MUSE2API_KEY`) |
 | Quality gate < 8.0 | Scene yếu (prompt ngắn, thiếu beat, pacing lệch) | Xem `data/quality_patches.jsonl`, re-render scene vi phạm, chạy lại `rate` |
 
 ---
@@ -179,12 +176,7 @@ Ngưỡng tham chiếu của tập `a87b7580`:
 
 ```powershell
 # Bật services
-cd F:\truyen_ma\flowkit; python -m agent.main      # terminal riêng
 cd F:\truyen_ma\nightmare_studio; .\scripts\start_studio.ps1
-
-# Đổi account
-.\scripts\switch-account.ps1 -List
-.\scripts\switch-account.ps1 -Account 2
 
 # Pipeline
 $EP = "<EPISODE_ID>"

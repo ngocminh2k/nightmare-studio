@@ -136,8 +136,8 @@ def test_strategic_values(config):
 
 def test_resources_match_platform_architecture_5_3(config):
     assert set(config.resources) == {
-        "flow.render",
-        "flow.image",
+        "muse.video",
+        "muse.image",
         "tts.gpu",
         "code.render",
         "gemini.api",
@@ -145,8 +145,8 @@ def test_resources_match_platform_architecture_5_3(config):
         "sqlite.write",
         "publish",
     }
-    assert config.resources["flow.render"].concurrency == 1
-    assert config.resources["flow.image"].concurrency == 1
+    assert config.resources["muse.video"].concurrency == 1
+    assert config.resources["muse.image"].concurrency == 1
     assert config.resources["tts.gpu"].concurrency == 1
     assert config.resources["code.render"].concurrency == 2
     assert config.resources["ffmpeg.mix"].concurrency == 2
@@ -155,25 +155,25 @@ def test_resources_match_platform_architecture_5_3(config):
     # D-138: Gemini API là nút thắt RPM của Mode C — 1 lời gọi tại 1 thời điểm.
     assert config.resources["gemini.api"].concurrency == 1
     assert config.resources["gemini.api"].cooldown_s == 2
-    # Fairness (§5.4): a flow.render job must give the resource back after a batch.
-    assert config.resources["flow.render"].batch_size == 20
-    assert config.resources["flow.image"].shared_lease_with == ("flow.render",)
+    # Fairness (§5.4): a muse.video job must give the resource back after a batch.
+    assert config.resources["muse.video"].batch_size == 20
+    assert config.resources["muse.image"].shared_lease_with == ("muse.video",)
     assert config.resources["tts.gpu"].cooldown_s == 5
     assert all(resource.reason for resource in config.resources.values())
 
 
-def test_providers_declare_flowkit_and_voicestudio(config):
-    assert set(config.providers) == {"flowkit", "voicestudio", "gemini", "router_text"}
+def test_providers_declare_muse2api_and_voicestudio(config):
+    assert set(config.providers) == {"muse_llm", "voicestudio", "gemini", "router_text", "muse2api"}
 
-    flowkit = config.providers["flowkit"]
-    assert flowkit.kind in ADAPTER_KINDS
-    assert "video" in flowkit.capabilities
-    assert flowkit.base_url == "http://127.0.0.1:8100"
-    assert flowkit.limits["concurrency"] == 1
-    assert flowkit.limits["timeout_s"] == 600
-    assert flowkit.cooldown["seconds"] == 1800
-    assert flowkit.health["path"] == "/health"
-    assert flowkit.request["video"]["path"] == "/api/flow/generate-video"
+    muse = config.providers["muse2api"]
+    assert muse.kind in ADAPTER_KINDS
+    assert "video" in muse.capabilities
+    assert muse.base_url == "http://127.0.0.1:18610"
+    assert muse.limits["concurrency"] == 1
+    assert muse.limits["timeout_s"] == 600
+    assert muse.cooldown["seconds"] == 1800
+    assert muse.health["path"] == "/healthz"
+    assert muse.request["video"]["path"] == "/v1/videos"
 
     voice = config.providers["voicestudio"]
     assert voice.kind == "openai_compatible"
@@ -187,11 +187,12 @@ def test_providers_declare_flowkit_and_voicestudio(config):
 
 def test_every_capability_fallback_is_empty(config):
     # P-5 / D-101: no silent fallback to another vendor or to synthetic media.
-    assert set(config.capabilities) == {"video", "image", "tts"}
+    assert set(config.capabilities) == {"llm_text", "video", "image", "tts"}
     for route in config.capabilities.values():
         assert route.fallback == ()
-    assert config.capabilities["video"].primary == "flowkit"
-    assert config.capabilities["image"].primary == "flowkit"
+    assert config.capabilities["llm_text"].primary == "muse_llm"
+    assert config.capabilities["video"].primary == "muse2api"
+    assert config.capabilities["image"].primary == "muse2api"
     assert config.capabilities["tts"].primary == "voicestudio"
 
 
@@ -346,9 +347,9 @@ def test_pacing_word_matching_is_whole_word(config):
 
 
 def test_env_default_is_used_when_variable_is_unset(config_copy: Path, monkeypatch):
-    monkeypatch.delenv("NIGHTMARE_FLOWKIT_URL", raising=False)
+    monkeypatch.delenv("NIGHTMARE_MUSE2API_URL", raising=False)
     config = load_config(config_copy)
-    assert config.providers["flowkit"].base_url == "http://127.0.0.1:8100"
+    assert config.providers["muse2api"].base_url == "http://127.0.0.1:18610"
 
 
 def test_env_override_is_applied(config_copy: Path, monkeypatch):
@@ -358,23 +359,23 @@ def test_env_override_is_applied(config_copy: Path, monkeypatch):
 
 
 def test_missing_env_variable_without_default_warns(config_copy: Path, monkeypatch):
-    monkeypatch.delenv("NIGHTMARE_FLOWKIT_TOKEN", raising=False)
+    monkeypatch.delenv("NIGHTMARE_MUSE2API_TOKEN", raising=False)
     providers = config_copy / "providers.yaml"
     providers.write_text(
         providers.read_text(encoding="utf-8").replace(
-            'base_url: "${NIGHTMARE_FLOWKIT_URL:-http://127.0.0.1:8100}"',
-            'base_url: "${NIGHTMARE_FLOWKIT_TOKEN}"',
+            'base_url: "${NIGHTMARE_MUSE2API_URL:-http://127.0.0.1:18610}"',
+            'base_url: "${NIGHTMARE_MUSE2API_TOKEN}"',
         ),
         encoding="utf-8",
     )
     config = load_config(config_copy)
-    assert config.providers["flowkit"].base_url == ""
-    assert any("NIGHTMARE_FLOWKIT_TOKEN" in warning for warning in config.warnings)
+    assert config.providers["muse2api"].base_url == ""
+    assert any("NIGHTMARE_MUSE2API_TOKEN" in warning for warning in config.warnings)
 
 
 def test_lowercase_placeholders_are_templates_not_env(config):
     # providers.yaml uses "${request_id}" as a response template — it must survive.
-    assert config.providers["flowkit"].response["poll"] == "${request_id}"
+    assert config.providers["muse2api"].response["poll"] == "${task_id}"
 
 
 # ---------------------------------------------------------------------------
@@ -401,11 +402,11 @@ def test_cache_reloads_when_a_file_changes(config_copy: Path):
 
 
 def test_cache_reloads_when_a_used_env_variable_changes(config_copy: Path, monkeypatch):
-    monkeypatch.setenv("NIGHTMARE_FLOWKIT_URL", "http://127.0.0.1:8100")
+    monkeypatch.setenv("NIGHTMARE_MUSE2API_URL", "http://127.0.0.1:8100")
     first = load_config(config_copy)
-    monkeypatch.setenv("NIGHTMARE_FLOWKIT_URL", "http://127.0.0.1:9999")
+    monkeypatch.setenv("NIGHTMARE_MUSE2API_URL", "http://127.0.0.1:9999")
     second = load_config(config_copy)
-    assert second.providers["flowkit"].base_url == "http://127.0.0.1:9999"
+    assert second.providers["muse2api"].base_url == "http://127.0.0.1:9999"
     assert first is not second
 
 
@@ -492,7 +493,7 @@ def test_unknown_adapter_kind_raises(config_copy: Path):
     with pytest.raises(ConfigError) as excinfo:
         load_config(config_copy)
     message = str(excinfo.value)
-    assert "flowkit" in message
+    assert "muse2api" in message
     assert "grpc_magic" in message
     assert "http_json" in message
 
@@ -595,27 +596,27 @@ def test_missing_required_file_raises(config_copy: Path):
 # ---------------------------------------------------------------------------
 
 
-_FLOWKIT_HEALTH = "    health:\n      path: /health\n      expect_status: 200\n"
+_MUSE2API_BLOCK = "  muse2api:\n    kind: http_json\n"
 
 
 def _add_api_key(config_copy: Path) -> None:
     _rewrite(
         config_copy / "providers.yaml",
-        _FLOWKIT_HEALTH,
-        _FLOWKIT_HEALTH + '    api_key: "${NIGHTMARE_FLOWKIT_API_KEY}"\n',
+        _MUSE2API_BLOCK,
+        '  muse2api:\n    api_key: "${NIGHTMARE_MUSE2API_API_KEY}"\n    kind: http_json\n',
     )
 
 
 def test_secrets_are_masked_in_repr(config_copy: Path, monkeypatch):
-    monkeypatch.setenv("NIGHTMARE_FLOWKIT_API_KEY", "sk-super-secret-value")
+    monkeypatch.setenv("NIGHTMARE_MUSE2API_API_KEY", "sk-super-secret-value")
     _add_api_key(config_copy)
     config = load_config(config_copy)
     assert "sk-super-secret-value" not in repr(config)
-    assert "sk-super-secret-value" not in repr(config.providers["flowkit"])
+    assert "sk-super-secret-value" not in repr(config.providers["muse2api"])
 
 
 def test_secrets_are_masked_in_validation_errors(config_copy: Path, monkeypatch):
-    monkeypatch.setenv("NIGHTMARE_FLOWKIT_API_KEY", "sk-super-secret-value")
+    monkeypatch.setenv("NIGHTMARE_MUSE2API_API_KEY", "sk-super-secret-value")
     _add_api_key(config_copy)
     _rewrite(config_copy / "providers.yaml", "kind: http_json", "kind: grpc_magic")
     with pytest.raises(ConfigError) as excinfo:
@@ -624,12 +625,12 @@ def test_secrets_are_masked_in_validation_errors(config_copy: Path, monkeypatch)
 
 
 def test_masked_mapping_hides_secret_values(config_copy: Path, monkeypatch):
-    monkeypatch.setenv("NIGHTMARE_FLOWKIT_API_KEY", "sk-super-secret-value")
+    monkeypatch.setenv("NIGHTMARE_MUSE2API_API_KEY", "sk-super-secret-value")
     _add_api_key(config_copy)
     config = load_config(config_copy)
-    flowkit = config.providers["flowkit"]
-    assert flowkit.setting("api_key") == "sk-super-secret-value"
-    assert flowkit.masked_settings()["api_key"] == "***"
+    muse = config.providers["muse2api"]
+    assert muse.setting("api_key") == "sk-super-secret-value"
+    assert muse.masked_settings()["api_key"] == "***"
 
 
 # ---------------------------------------------------------------------------
@@ -683,8 +684,8 @@ def test_synthetic_provider_is_rejected(config_copy: Path, monkeypatch):
     _rewrite(config_copy / "providers.yaml", "primary: voicestudio", "primary: deterministic")
     _rewrite(
         config_copy / "providers.yaml",
-        "providers:\n  flowkit:",
-        "providers:\n  deterministic:\n    kind: command\n    capabilities: [tts]\n    argv: [pink-noise]\n\n  flowkit:",
+        "providers:\n  muse_llm:",
+        "providers:\n  deterministic:\n    kind: command\n    capabilities: [tts]\n    argv: [pink-noise]\n\n  muse_llm:",
     )
     with pytest.raises(ConfigError) as excinfo:
         load_config(config_copy)
@@ -696,8 +697,8 @@ def test_synthetic_provider_is_rejected(config_copy: Path, monkeypatch):
 def test_command_kind_requires_argv(config_copy: Path):
     _rewrite(
         config_copy / "providers.yaml",
-        "providers:\n  flowkit:",
-        "providers:\n  edge_tts:\n    kind: command\n    capabilities: [tts]\n\n  flowkit:",
+        "providers:\n  muse_llm:",
+        "providers:\n  edge_tts:\n    kind: command\n    capabilities: [tts]\n\n  muse_llm:",
     )
     with pytest.raises(ConfigError) as excinfo:
         load_config(config_copy)
@@ -721,10 +722,10 @@ def test_invalid_scope_raises(config_copy: Path):
 
 
 def test_resource_cannot_share_a_lease_with_an_unknown_resource(config_copy: Path):
-    _rewrite(config_copy / "resources.yaml", "    shared_lease_with: flow.render", "    shared_lease_with: flow.nope")
+    _rewrite(config_copy / "resources.yaml", "    shared_lease_with: muse.video", "    shared_lease_with: muse.nope")
     with pytest.raises(ConfigError) as excinfo:
         load_config(config_copy)
-    assert "flow.nope" in str(excinfo.value)
+    assert "muse.nope" in str(excinfo.value)
 
 
 def test_inverted_scene_range_raises(config_copy: Path):
@@ -751,7 +752,7 @@ def test_tts_voice_must_point_at_a_tts_provider(config_copy: Path):
                 chain: "highpass=f=80"
             voices:
               mrkane:
-                provider: flowkit
+                provider: muse2api
                 dsp: warm_broadcast_v1
             """
         ).strip()

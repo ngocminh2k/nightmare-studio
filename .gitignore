@@ -18,6 +18,7 @@ test-results/
 # Environments & Secrets
 .env
 .env.local
+.env.bak-*
 *.env
 !.env.example
 

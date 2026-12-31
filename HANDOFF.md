@@ -23,20 +23,11 @@
 ### Services (phải bật lại sau mỗi lần reboot)
 | Service | Port | Khởi động |
 |---|---|---|
-| flowkit (instance duy nhất) | 8100 (API), 9222 (WS) | `cd F:\truyen_ma\flowkit; python -m agent.main` |
+| muse2api (gateway ảnh + video) | 18610 | chạy ngoài repo (`NIGHTMARE_MUSE2API_URL`) |
 | MCP server studio | 8200 | `.\scripts\start_studio.ps1` |
 | VoiceStudio (OmniVoice CUDA) | 3900 | mở app VoiceStudio |
 
-Chrome extension: profile riêng cho từng account tại `F:\truyen_ma\chrome-profiles\account-NN`.
-
-> **Một** flowkit + đổi account **tuần tự**. `app/pool_manager.py` đã bị xoá (code chết).
-
-### Đổi Google Flow account
-```powershell
-.\scripts\switch-account.ps1 -List        # registry + account đang active
-.\scripts\switch-account.ps1 -Account 2   # restart Chromium profile account-NN, tạo project nếu cần
-```
-Account mới: đăng nhập Google trong cửa sổ Chromium của profile `account-NN`, script tự retry.
+> Flowkit đã bị xoá khỏi repo; media đi qua muse2api. Một tài khoản Google Flow tại một thời điểm.
 
 ---
 
@@ -69,7 +60,7 @@ Không còn hằng số `EPISODE_ID` hardcode trong các script này.
    `python -m app.cli queue <url>` với URL cụ thể.
 2. **Reddit discovery hết story** — `data/studio.db` đã biết hết story top tháng → queue URL thủ công.
 3. **Account Google Flow bị throttle** — account 1 còn ~57 credit và từng bị `PUBLIC_ERROR_UNUSUAL_ACTIVITY`
-   (hold 3600s trong flowkit). Cần account 2: `.\scripts\switch-account.ps1 -Account 2`.
+   (hold 3600s). Cần kiểm tra/xử lý account trong muse2api.
 4. **GPU 1050 Ti 4GB** — đừng chạy app nặng song song khi synth; nếu TTS treo, restart VoiceStudio
    (xoá hàng đợi worker) thay vì retry liên tục.
 5. **Quality gate chỉ chạy khi gọi `rate`** — muốn auto-block publish thì gọi `run_quality_gate()`
@@ -80,10 +71,9 @@ Không còn hằng số `EPISODE_ID` hardcode trong các script này.
 ## Test nhanh
 
 ```powershell
-Invoke-RestMethod http://127.0.0.1:8100/health
+Invoke-RestMethod http://127.0.0.1:18610/healthz
 Invoke-RestMethod http://127.0.0.1:3900/health
 Invoke-RestMethod http://127.0.0.1:8200/
-.\scripts\switch-account.ps1 -List
 python -m app.cli status --limit 5
 python -m app.cli rate a87b7580-84af-49b8-a658-36e94a851352
 ```

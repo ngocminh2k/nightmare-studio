@@ -103,7 +103,7 @@ STAGE_COMPLETION_STATUS: Mapping[str, str] = {
 #: `gemini.api` (Mode C) CỐ Ý KHÔNG có ở đây: `config/providers.yaml` chưa khai báo
 #: route `llm` nào (chỉ có `video`/`image`/`tts`), và thêm route mới sẽ phá hợp đồng
 #: capability-set của platform ⇒ không map. Map sang `video`/`image` cũng SAI về
-#: ngữ nghĩa: nó lấy cost spec của flowkit (`credit`/giây) trong khi Gemini khai
+#: ngữ nghĩa: nó lấy cost spec của provider video (`credit`/giây) trong khi Gemini khai
 #: báo `credit`/lần gọi ⇒ tính tiền sai. Hệ quả: lời gọi Gemini không tự suy ra
 #: đơn vị chi phí từ resource — job Mode C phải khai báo `cost` trong result
 #: (`_cost_of` ưu tiên cost đã khai báo).
@@ -181,7 +181,7 @@ VIDEO_CONCURRENCY_ENV = "NIGHTMARE_VIDEO_CONCURRENCY"
 def video_concurrency(config: StudioConfig | None = None) -> int:
     """Số clip render đồng thời — đọc `config/resources.yaml` (D-105).
 
-    `flow.render.concurrency = 1` là nguồn sự thật (1 Google account, 1 flowkit,
+    `flow.render.concurrency = 1` là nguồn sự thật (1 Google account,
     1 Chrome — AGENTS §4.5). `NIGHTMARE_VIDEO_CONCURRENCY` chỉ còn là **override
     khi debug**; giá trị mặc định của nó **không** quyết định nữa.
     """

@@ -350,12 +350,7 @@ fn service_state(configured: Option<bool>) -> &'static str {
     }
 }
 
-fn service_rows(providers: &Providers, flow: Option<&FlowAccountsState>) -> Vec<ServiceRow> {
-    let flow_account = flow
-        .and_then(|f| f.active_account.as_ref())
-        .and_then(value_text);
-    let flow_configured =
-        provider_configured(providers, &["flowkit", "google_flow"]) || flow_account.is_some();
+fn service_rows(providers: &Providers) -> Vec<ServiceRow> {
     let audio_configured = if providers.get("audio").is_some() || providers.get("local").is_some() {
         Some(tts_state(providers).0)
     } else {
@@ -368,16 +363,6 @@ fn service_rows(providers: &Providers, flow: Option<&FlowAccountsState>) -> Vec<
     let router_configured = providers.get("9router").and_then(|p| p.configured);
 
     vec![
-        ServiceRow {
-            port: "8100",
-            name: "flowkit",
-            detail: match &flow_account {
-                Some(acc) => format!("Chrome CDP 9222 · 1 instance · tài khoản #{acc} · cấu hình trong .env"),
-                None => "Chrome CDP 9222 · 1 instance · cấu hình trong .env".to_string(),
-            },
-            configured: Some(flow_configured),
-            state: service_state(Some(flow_configured)),
-        },
         ServiceRow {
             port: "3900",
             name: "VoiceStudio / OmniVoice",
@@ -1364,10 +1349,7 @@ pub fn settings_noir_view() -> Html {
     // ── tabs ────────────────────────────────────────────────────────────────
     let provider_tab = {
         let rows = provider_rows(&form_cfg, &providers, model_opt);
-        let svc_rows = service_rows(
-            &providers,
-            settings.data.as_ref().and_then(|s| s.flow_accounts.as_ref()),
-        );
+        let svc_rows = service_rows(&providers);
         let llm_ids = model_option_ids(model_opt, ModelKind::Llm, &form_cfg.mode_a_llm_model);
         let img_ids = model_option_ids(model_opt, ModelKind::Image, &form_cfg.mode_a_image_model);
         let vid_ids = model_option_ids(model_opt, ModelKind::Video, &form_cfg.mode_a_video_model);
@@ -2373,28 +2355,20 @@ mod tests {
     }
 
     #[test]
-    fn service_rows_list_four_ports_and_states() {
+    fn service_rows_list_three_ports_and_states() {
         let mut providers = HashMap::new();
         providers.insert("audio".to_string(), state(Some(false), None, None));
         providers.insert("muse2api".to_string(), state(Some(true), None, None));
-        let flow = FlowAccountsState {
-            state: "ok".to_string(),
-            active_account: Some(Value::Number(7.into())),
-            total: Some(7),
-            accounts: None,
-        };
-        let rows = service_rows(&providers, Some(&flow));
-        assert_eq!(rows.len(), 4);
-        assert_eq!(rows.iter().map(|r| r.port).collect::<Vec<_>>(), vec!["8100", "3900", "18610", "20128"]);
-        assert_eq!(rows[0].state, "Có cấu hình");
-        assert!(rows[0].detail.contains("tài khoản #7"));
-        assert_eq!(rows[1].state, "Chưa cấu hình");
-        assert_eq!(rows[2].state, "Có cấu hình");
-        assert_eq!(rows[3].configured, None);
-        assert_eq!(rows[3].state, "Không theo dõi");
+        let rows = service_rows(&providers);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.iter().map(|r| r.port).collect::<Vec<_>>(), vec!["3900", "18610", "20128"]);
+        assert_eq!(rows[0].state, "Chưa cấu hình");
+        assert_eq!(rows[1].state, "Có cấu hình");
+        assert_eq!(rows[2].configured, None);
+        assert_eq!(rows[2].state, "Không theo dõi");
 
-        let no_flow = service_rows(&HashMap::new(), None);
-        assert_eq!(no_flow[0].state, "Chưa cấu hình");
+        let no_flow = service_rows(&HashMap::new());
+        assert_eq!(no_flow[0].state, "Không theo dõi");
         assert_eq!(no_flow[1].state, "Không theo dõi");
         assert_eq!(no_flow[2].state, "Không theo dõi");
     }

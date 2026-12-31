@@ -7,10 +7,6 @@
 #
 # Profiles live in $ProfileRoot\chromium-NN and are reused on the next launch
 # (cookies / Google sign-in persist). Each instance gets its own CDP port.
-#
-# The FlowKit extension is deliberately NOT loaded: FlowKit is a single-instance
-# bridge (one ws server at :8100), so 10 extensions would fight over it. Use
-# .\scripts\switch-account.ps1 for the pipeline's signed-in instance.
 
 param(
     [int]$Count     = 10,

@@ -200,8 +200,8 @@ capabilities:
 
 # Media mode cũ — mỗi mode là một provider riêng, khai báo ở đây thay vì nằm trong
 # map Python (D-101, P-4). `kind: media_class` = dùng class Python đã có trong
-# app/media.py; `class:` là tên class. Không provider nào bị xoá (D-70: flowkit chỉ
-# là MỘT option) và `kira_api` vẫn còn dù D-22 đã loại nó làm provider mới.
+# app/media.py; `class:` là tên class. `kira_api` vẫn còn dù D-22 đã loại nó
+# làm provider mới.
 media_modes:
   canvas_cdp:
     kind: media_class
